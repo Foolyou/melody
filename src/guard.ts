@@ -33,7 +33,13 @@ export function sanitized(event: Update): Update {
     return { ...event, error: event.error ? redact(event.error) : undefined }
   if (event.kind === 'ask') {
     const q = event.request
-    if (q.kind === 'dispatch' || (q.kind === 'approval' && redact(q.detail) !== q.detail)) {
+    if (
+      q.kind === 'dispatch' ||
+      (q.kind === 'approval' &&
+        (!q.detail.trim() ||
+          redact(q.detail) !== q.detail ||
+          (q.folder && redact(q.folder) !== q.folder)))
+    ) {
       return { kind: 'unknown', text: '无法安全展示审批内容，请在执行设备核实' }
     }
     return {
@@ -42,6 +48,7 @@ export function sanitized(event: Update): Update {
         ...q,
         title: redact(q.title),
         detail: redact(q.detail),
+        reason: q.reason ? redact(q.reason) : undefined,
         questions: q.questions?.map((v) => ({
           ...v,
           label: redact(v.label),

@@ -48,12 +48,13 @@ export function checkPrivatePaths(roots: Record<string, string>, protectedPaths:
   }
 }
 
-export function commandDirectory(root: string, value: unknown) {
-  if (typeof value !== 'string' || !isAbsolute(value)) return false
+export function commandFolder(root: string, value: unknown) {
+  if (typeof value !== 'string' || !isAbsolute(value)) return ''
   try {
-    return inside(root, realpathSync(value))
+    const absolute = realpathSync(value)
+    return inside(root, absolute) ? relative(root, absolute) || '.' : ''
   } catch {
-    return false
+    return ''
   }
 }
 

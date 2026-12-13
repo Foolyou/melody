@@ -15,7 +15,7 @@ import {
   type RpcId,
 } from './rpc.js'
 import type { Engine, Report } from './engine.js'
-import { commandDirectory, permissionProfile, verifyProfile } from './permissions.js'
+import { commandFolder, permissionProfile, verifyProfile } from './permissions.js'
 import { readDesktop } from './native.js'
 import { inputSchema, instructions, outputSchema, planFrom, promptFor } from './planner.js'
 
@@ -345,11 +345,14 @@ export class Codex implements Engine {
       method === 'item/fileChange/requestApproval'
     ) {
       const command = string(p.command)
-      const detail = [string(p.reason), command].filter(Boolean).join('\n')
+      const reason = string(p.reason)
+      const folder = commandFolder(state.dir, p.cwd)
+      const detail = [reason, folder, command].join('\n')
       const permitted =
         method === 'item/commandExecution/requestApproval' &&
-        !!command &&
-        commandDirectory(state.dir, p.cwd) &&
+        !!command.trim() &&
+        !!folder &&
+        folder.length <= 500 &&
         (!p.kind || p.kind === 'command') &&
         !/[\p{Cf}\x00-\x08\x0b-\x1f\x7f]/u.test(detail)
       if (
@@ -368,7 +371,9 @@ export class Codex implements Engine {
         kind: 'approval',
         id: id(),
         title: '允许本次命令？',
-        detail,
+        detail: command,
+        folder,
+        reason,
       }
     } else if (method === 'item/tool/requestUserInput') {
       const parsed = inputSchema.safeParse(p.questions)

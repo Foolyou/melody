@@ -130,6 +130,8 @@ const request = z.strictObject({
   kind: z.enum(['approval', 'input', 'dispatch']),
   title: z.string().max(200),
   detail: z.string().max(8000),
+  reason: z.string().max(7800).optional(),
+  folder: z.string().max(500).optional(),
   questions: z
     .array(
       z.strictObject({

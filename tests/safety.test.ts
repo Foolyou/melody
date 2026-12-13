@@ -11,7 +11,7 @@ import { Vault, id } from '../src/storage.js'
 import { redact, requireSafe } from '../src/guard.js'
 import { runtimeEnvironment, type Json } from '../src/manager/rpc.js'
 import { readDesktop } from '../src/manager/native.js'
-import { commandDirectory, verifyProfile, checkScope } from '../src/manager/permissions.js'
+import { commandFolder, verifyProfile, checkScope } from '../src/manager/permissions.js'
 import { planFrom } from '../src/manager/planner.js'
 import type { Assignment, Update } from '../src/model.js'
 
@@ -157,8 +157,8 @@ test('运行时工作根、审批人、联网权限与写入策略必须全部�
   const dir = fixture.path
   assert.throws(() => checkScope(homedir()), /主目录/)
   assert.throws(() => checkScope(parse(dir).root), /根目录/)
-  assert.equal(commandDirectory(dir, tmpdir()), false)
-  assert.equal(commandDirectory(dir, dir), true)
+  assert.equal(commandFolder(dir, tmpdir()), '')
+  assert.equal(commandFolder(dir, dir), '.')
   const result = {
     activePermissionProfile: { id: 'test' },
     runtimeWorkspaceRoots: [dir],

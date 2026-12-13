@@ -57,13 +57,17 @@ export type LogEntry = {
   text: string
   run?: string
   source?: string
+  approval?: CommandRecord
 }
 export type Question = { id: string; label: string; options: string[] }
+export type CommandRecord = { command: string; folder?: string }
 export type Request = {
   id: string
   kind: 'approval' | 'input' | 'dispatch'
   title: string
   detail: string
+  reason?: string
+  folder?: string
   questions?: Question[]
 }
 export type Reply = { requestId: string; accept: boolean; answers?: Record<string, string> }
@@ -127,7 +131,7 @@ export type Work = {
   selected?: string
   dispatchRequires?: string[]
   scope?: string
-  control?: { key: string; actor: string; action: Control; until: number }
+  control?: { key: string; actor: string; action: Control; until: number; approval?: CommandRecord }
   allowed: string[]
   plan?: Step[]
   children: string[]

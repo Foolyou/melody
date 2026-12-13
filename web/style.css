@@ -1340,10 +1340,28 @@ code {
 .decision li + li {
   margin-top: 12px;
 }
+.command-reason {
+  font-size: 14px;
+  white-space: pre-wrap;
+}
+.command-record {
+  max-width: 100%;
+  color: var(--muted);
+  font-size: 13px;
+  margin-block: 4px;
+}
+.command-record summary {
+  cursor: pointer;
+  text-align: right;
+}
+.command-record pre,
 .decision pre {
   white-space: pre-wrap;
-  max-height: 36vh;
-  overflow: auto;
+  overflow-wrap: anywhere;
+  padding: 10px 13px;
+  color: var(--ink);
+  border-radius: 8px;
+  background: #182a2409;
   font-size: 13px;
 }
 .decision footer {
@@ -2074,9 +2092,6 @@ dialog::backdrop {
   .decision .primary,
   .decision .outline {
     padding-inline: 12px;
-  }
-  .decision pre {
-    max-height: 28dvh;
   }
   .composer {
     padding: 8px 11px calc(10px + var(--bottom-pad));

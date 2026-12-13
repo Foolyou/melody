@@ -41,7 +41,7 @@ export class Controlled implements Engine {
     entry.finish()
   }
 
-  ask(id: string, input = false) {
+  ask(id: string, input = false, command = 'node --version') {
     const entry = this.live.get(id)
     if (!entry) throw new Error('Missing task')
     entry.report({
@@ -54,7 +54,14 @@ export class Controlled implements Engine {
             detail: '',
             questions: [{ id: 'scope', label: '在哪个平台验证？', options: ['桌面', '手机'] }],
           }
-        : { id: randomUUID(), kind: 'approval', title: '确认运行检查', detail: '仅验证指定版本' },
+        : {
+            id: randomUUID(),
+            kind: 'approval',
+            title: '确认运行检查',
+            reason: '仅验证指定版本',
+            detail: command,
+            folder: '.',
+          },
     })
   }
 

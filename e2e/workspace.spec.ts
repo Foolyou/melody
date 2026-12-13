@@ -35,7 +35,7 @@ async function fit(p: Page) {
     [
       document.documentElement,
       ...document.querySelectorAll(
-        '.shell, .side, .chat, .messages, .form-body, .manage, .compose-box, .session-list, .decision',
+        '.shell, .side, .chat, .messages, .form-body, .manage, .compose-box, .session-list, .decision, .decision pre, .command-record, .command-record pre',
       ),
     ]
       .filter((el) => el.clientWidth && el.scrollWidth > el.clientWidth + 2)
@@ -123,12 +123,20 @@ test('电脑发起，另一浏览器补充要求、处理审批和输入，原�
     await expect(chat(pc).getByText('请加入窄屏场景。')).toBeVisible()
     if (isMobile) await button(page, '返回会话列表').click()
     await navigate(page, '待处理').click()
-    engine.ask(id)
+    const command = 'git rev-parse --verify ' + 'a'.repeat(160)
+    engine.ask(id, false, command)
     await page.locator('.list-row').filter({ hasText: '移动端验收' }).click()
     await expect(button(chat(pc), '批准本次')).toBeVisible()
+    await expect(chat(page).locator('.decision pre')).toHaveText(command)
+    await expect(chat(page).locator('.command-reason')).toHaveText('仅验证指定版本')
     await fit(page)
     await button(chat(page), '批准本次').click()
     await expect(chat(pc).getByText('已批准本次操作')).toBeVisible()
+    await chat(pc).getByText('查看命令').click()
+    await expect(chat(pc).locator('.command-record pre')).toHaveText(command)
+    await chat(page).getByText('查看命令').click()
+    await expect(chat(page).locator('.command-record pre')).toHaveText(command)
+    await fit(page)
     await expect(button(chat(pc), '批准本次')).toHaveCount(0)
     engine.ask(id, true)
     await button(chat(page), '手机').click()

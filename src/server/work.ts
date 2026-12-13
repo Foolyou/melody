@@ -32,10 +32,11 @@ export function record(
   text: string,
   run?: string,
   source?: string,
+  approval?: LogEntry['approval'],
 ) {
   if (!text.trim()) return
   c.updated = Date.now()
-  c.messages.push({ id: id(), time: c.updated, text: redact(text), role, run, source })
+  c.messages.push({ id: id(), time: c.updated, text: redact(text), role, run, source, approval })
 }
 
 export function openSession(
@@ -446,6 +447,8 @@ export function applyUpdate(s: Space, w: Work, event: Update) {
             ? '已批准本次操作'
             : '已拒绝本次操作',
         w.id,
+        undefined,
+        pending.approval,
       )
     }
     return

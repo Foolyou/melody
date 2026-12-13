@@ -72,6 +72,15 @@ function Message({ entry, b, main }: { entry: LogEntry; b?: Bot; main: boolean }
         ) : (
           <div className="bubble">{entry.text}</div>
         )}
+        {entry.approval && (
+          <details className="command-record">
+            <summary>查看命令</summary>
+            {entry.approval.folder && (
+              <small>{entry.approval.folder === '.' ? '项目根目录' : entry.approval.folder}</small>
+            )}
+            <pre dir="ltr">{entry.approval.command}</pre>
+          </details>
+        )}
         {entry.role === 'user' && <time>{time(entry.time)}</time>}
       </div>
     </article>
@@ -237,13 +246,18 @@ function Decision({
         {request.title}
       </h3>
       {request.kind === 'approval' && (
-        <p className="hint">
-          {space.machines.find((m) => m.id === w.node)?.name} · {w.project}
-          <br />
-          请核对完整命令。批准后可能在沙箱外运行，只批准你信任的操作。
-        </p>
+        <>
+          <p className="hint">
+            {space.machines.find((m) => m.id === w.node)?.name} · {w.project}
+            {request.folder && request.folder !== '.' && ' / ' + request.folder}
+          </p>
+          {request.reason && <p className="command-reason">{request.reason}</p>}
+        </>
       )}
       {!plan && request.detail && <pre dir="ltr">{request.detail}</pre>}
+      {request.kind === 'approval' && (
+        <p className="hint">请核对完整命令。批准后可能在沙箱外运行，只批准你信任的操作。</p>
+      )}
       {plan && (
         <ol>
           {w.plan?.map((step) => {

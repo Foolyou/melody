@@ -131,9 +131,12 @@ test('Codex 仅回复当前轮的单次审批，拒绝外部目录、扩权和�
     f.events.some((e) => e.kind === 'ask'),
     false,
   )
-  f.notify(method, action, 7)
+  f.notify(method, { ...action, reason: '需要确认本机版本' }, 7)
   const request = f.events.at(-1)!
   assert.equal(request.kind, 'ask')
+  assert.equal(request.request.detail, action.command)
+  assert.equal(request.request.reason, '需要确认本机版本')
+  assert.equal(request.request.folder, '.')
   const reply = { kind: 'answer' as const, reply: { requestId: request.request.id, accept: true } }
   await f.agent.control(f.job.id, reply)
   await assert.rejects(f.agent.control(f.job.id, reply), /审批/)

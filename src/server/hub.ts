@@ -523,7 +523,11 @@ export class Hub {
     }
     requireThat(!w.control || w.control.until < Date.now(), '操作已发送，请等待确认', 409)
     const key = id()
-    w.control = { key, action, until: Date.now() + 30000, actor: me.id }
+    const approval =
+      a.type === 'answer' && c.ask?.kind === 'approval'
+        ? { command: c.ask.detail, folder: c.ask.folder }
+        : undefined
+    w.control = { key, action, until: Date.now() + 30000, actor: me.id, approval }
     effects.push(() => {
       link.socket.send({ type: 'command', id: w.id, key, action })
     })
