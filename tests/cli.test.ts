@@ -3,7 +3,7 @@ import assert from 'node:assert/strict'
 import { spawn, execFile } from 'node:child_process'
 import { promisify } from 'node:util'
 import { X509Certificate } from 'node:crypto'
-import { mkdtempDisposableSync, readFileSync } from 'node:fs'
+import { mkdtempDisposableSync, readFileSync, existsSync, mkdirSync, symlinkSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { setTimeout as delay } from 'node:timers/promises'
@@ -121,6 +121,43 @@ test(
     }
   },
 )
+
+test('命令行拒绝状态、密钥与能力信号藏在项目目录中，拒绝前不生成密钥', async () => {
+  using fixture = mkdtempDisposableSync(join(tmpdir(), 'melody-private-'))
+  const dir = join(fixture.path, 'project')
+  const alias = join(fixture.path, 'link')
+  mkdirSync(dir)
+  symlinkSync(dir, alias, 'junction')
+  for (const type of ['state', 'key', 'signal']) {
+    const state = type === 'state' ? join(alias, 'private') : join(fixture.path, 'state')
+    const env = { ...process.env }
+    delete env.MELODY_MANAGER_KEY_FILE
+    delete env.MELODY_SERVER_KEY_FILE
+    const extra = type === 'signal' ? ['--capability', '校验=' + join(alias, 'ready')] : []
+    if (type === 'key') env.MELODY_MANAGER_KEY_FILE = join(alias, 'key')
+    await assert.rejects(
+      promisify(execFile)(
+        process.execPath,
+        [
+          'dist/src/cli.js',
+          'start',
+          '--port',
+          '0',
+          '--project',
+          'lab=' + dir,
+          '--state',
+          state,
+          ...extra,
+        ],
+        { env, timeout: 8000, windowsHide: true },
+      ),
+      (error: { code: number; stderr: string }) =>
+        error.code === 1 && error.stderr.includes('不可与服务数据'),
+    )
+    assert.equal(existsSync(state), false)
+    assert.equal(existsSync(join(dir, 'key')), false)
+  }
+})
 
 test('监听地址改变时匹配新证书，切回原入口仍沿用原证书', async () => {
   const state = mkdtempDisposableSync(join(tmpdir(), 'melody-tls-'))

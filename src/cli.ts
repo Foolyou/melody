@@ -12,6 +12,7 @@ import { startServer } from './server/http.js'
 import { stopServer } from './server/local.js'
 import { Registry } from './server/registry.js'
 import { startManager } from './manager/link.js'
+import { checkPrivatePaths } from './manager/permissions.js'
 
 function options() {
   try {
@@ -78,6 +79,43 @@ async function joinCode() {
     process.stdout.write('\n')
   }
 }
+function managerConfig() {
+  const roots: Record<string, string> = {}
+  for (const value of values.project ?? []) {
+    const split = value.indexOf('=')
+    const name = value.slice(0, split)
+    requireThat(split > 0 && value.slice(split + 1) && !(name in roots), '需要唯一代号和本机目录')
+    roots[name] = resolve(value.slice(split + 1))
+  }
+  if (!Object.keys(roots).length) roots.inbox = ensureDir(join(root, 'inbox'))
+  const tags: string[] = []
+  const probes: Record<string, string> = {}
+  for (const value of values.capability ?? []) {
+    const split = value.indexOf('=')
+    const tag = (split === -1 ? value : value.slice(0, split)).trim()
+    requireSafe(tag)
+    requireThat(tag && !tags.includes(tag) && !(tag in probes), '请提供唯一的能力名称')
+    tags.push(tag)
+    if (split !== -1) {
+      const filename = value.slice(split + 1)
+      requireThat(filename.trim(), '请指定能力状态文件')
+      probes[tag] = resolve(filename)
+    }
+  }
+
+  const protect = [values.key, process.env.MELODY_SERVER_KEY_FILE]
+    .filter((item): item is string => !!item)
+    .map((p) => resolve(p))
+  const storageKey = process.env.MELODY_MANAGER_KEY_FILE
+  checkPrivatePaths(roots, [
+    agentDir,
+    serverDir,
+    ...protect,
+    ...Object.values(probes),
+    ...(storageKey ? [storageKey] : []),
+  ])
+  return { roots, tags, probes, protect, storageKey }
+}
 async function main() {
   if (values.help || !['start', 'server', 'manager', 'pair', 'stop'].includes(action)) {
     console.log('melody start | server | manager | pair | stop')
@@ -115,6 +153,7 @@ async function main() {
   requireThat(Boolean(values.cert) === Boolean(values.key), '证书和私钥文件需同时提供')
   requireSafe(values.name)
   requireThat(values.name.toLowerCase() !== hostname().toLowerCase(), '请使用设备别名')
+  const managerOptions = action === 'server' ? undefined : managerConfig()
   let server
   if (action !== 'manager') {
     server = await startServer({
@@ -134,39 +173,14 @@ async function main() {
     if (process.stdout.isTTY) showCode(server.issue('owner').code)
     else showCode('')
   }
-  if (action !== 'server') {
+  if (managerOptions) {
     const local = server
-    const roots: Record<string, string> = {}
-    for (const value of values.project ?? []) {
-      const split = value.indexOf('=')
-      const name = value.slice(0, split)
-      requireThat(split > 0 && value.slice(split + 1) && !(name in roots), '需要唯一代号和本机目录')
-      roots[name] = resolve(value.slice(split + 1))
-    }
-    if (!Object.keys(roots).length) roots.inbox = ensureDir(join(root, 'inbox'))
-    const tags: string[] = []
-    const probes: Record<string, string> = {}
-    for (const value of values.capability ?? []) {
-      const split = value.indexOf('=')
-      const tag = (split === -1 ? value : value.slice(0, split)).trim()
-      requireSafe(tag)
-      requireThat(tag && !tags.includes(tag) && !(tag in probes), '请提供唯一的能力名称')
-      tags.push(tag)
-      if (split !== -1) {
-        const filename = value.slice(split + 1)
-        requireThat(filename.trim(), '请指定能力状态文件')
-        probes[tag] = resolve(filename)
-      }
-    }
     const localHost = host === '0.0.0.0' ? '127.0.0.1' : host === '::' ? '::1' : host
     const manager = await startManager({
       dir: agentDir,
-      storageKey: process.env.MELODY_MANAGER_KEY_FILE,
+      ...managerOptions,
       name: values.name,
       codex: values.codex ? resolve(values.codex) : undefined,
-      roots,
-      tags,
-      probes,
       write: !!values.write,
       native: !!values.native,
       url:
@@ -176,9 +190,6 @@ async function main() {
           ':' +
           (local?.port ?? port),
       localSpace: local?.initial(),
-      protect: [values.key, process.env.MELODY_SERVER_KEY_FILE]
-        .filter((item): item is string => !!item)
-        .map((p) => resolve(p)),
       ca: values.trust ? readFileSync(values.trust) : local?.cert,
       enroll: local ? async () => local.issue('node', local.initial()).code : joinCode,
       status: (state) => console.log('Manager · ' + state),

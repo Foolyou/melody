@@ -7,7 +7,8 @@ import { pairing, toManager, toServer } from '../protocol.js'
 import type { ToServer } from '../model.js'
 import { Vault } from '../storage.js'
 import { Codex } from './codex.js'
-import { Worker, type Environment } from './worker.js'
+import { checkPrivatePaths } from './permissions.js'
+import { approvedRoots, Worker, type Environment } from './worker.js'
 import type { Engine } from './engine.js'
 
 const credentials = z.strictObject({ id: z.string(), space: z.string(), token: z.string().min(32) })
@@ -74,15 +75,18 @@ export async function startManager(options: Options) {
       url.pathname === '/',
     '请使用不含凭据的 HTTPS 服务地址',
   )
-  const db = new Vault(options.dir, options.storageKey, true)
-  const key = 'registration'
-  let identity = db.get<Credentials & { origin: string }>(key)
+  const roots = approvedRoots(options.roots)
   const locked = [
     join(dirname(options.dir), 'server'),
     ...(options.protect ?? []),
-    ...Object.values(options.roots).map((p) => resolve(p)),
+    ...Object.values(options.probes ?? {}).map((p) => resolve(p)),
   ]
   if (options.storageKey) locked.push(options.storageKey)
+  checkPrivatePaths(roots, [options.dir, ...locked])
+  locked.push(...Object.values(roots))
+  const db = new Vault(options.dir, options.storageKey, true)
+  const key = 'registration'
+  let identity = db.get<Credentials & { origin: string }>(key)
   const engine = options.engine?.(db) ?? new Codex(db, options.dir, options.write, options.codex, locked)
   let worker: Worker
   try {
@@ -94,7 +98,7 @@ export async function startManager(options: Options) {
       identity = { ...identity, origin: url.origin }
       db.put(key, identity)
     }
-    worker = new Worker(db, engine, options)
+    worker = new Worker(db, engine, { ...options, roots })
     if (!identity) {
       requireThat(options.enroll, '请先配对设备')
       const result = await register(options, await options.enroll())

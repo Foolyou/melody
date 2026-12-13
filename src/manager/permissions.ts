@@ -1,6 +1,6 @@
 import { existsSync, realpathSync } from 'node:fs'
 import { homedir } from 'node:os'
-import { isAbsolute, join, parse, relative, resolve, sep } from 'node:path'
+import { basename, dirname, isAbsolute, join, parse, relative, resolve, sep } from 'node:path'
 import { requireThat } from '../errors.js'
 import { id } from '../storage.js'
 import { object, string, type Json } from './rpc.js'
@@ -15,6 +15,37 @@ export function checkScope(dir: string) {
     isAbsolute(dir) && parse(dir).root !== dir && !inside(dir, homedir()),
     '不能将磁盘根目录、用户主目录或其上层目录设为项目或沙箱限制目标',
   )
+}
+
+function physicalPath(candidate: string) {
+  let directory = resolve(candidate)
+  const tail: string[] = []
+  while (!existsSync(directory)) {
+    const parent = dirname(directory)
+    requireThat(parent !== directory, '请核对本机目录')
+    tail.unshift(basename(directory))
+    directory = parent
+  }
+  return join(realpathSync(directory), ...tail)
+}
+
+export function checkPrivatePaths(roots: Record<string, string>, protectedPaths: string[]) {
+  const codexHome = process.env.CODEX_HOME || join(homedir(), '.codex')
+  const privatePaths = [
+    ...protectedPaths,
+    ...['.ssh', '.gnupg', '.aws', '.kube', '.azure'].map((name) => join(homedir(), name)),
+    ...['auth.json', 'config.toml', 'sessions', 'archived_sessions'].map((name) =>
+      join(codexHome, name),
+    ),
+  ].map(physicalPath)
+  for (const root of Object.values(roots)) {
+    const dir = physicalPath(root)
+    checkScope(dir)
+    requireThat(
+      privatePaths.every((path) => !inside(dir, path) && !inside(path, dir)),
+      '项目不可与服务数据、凭据、原生会话或能力状态文件重叠',
+    )
+  }
 }
 
 export function commandDirectory(root: string, value: unknown) {
