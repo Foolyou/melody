@@ -3,6 +3,7 @@ import { isReady } from '../model.js'
 import type { ClientInfo, Machine, NodeInfo, Space, View } from '../model.js'
 import { known, requireThat } from '../errors.js'
 import { Vault, hash, id, ticket } from '../storage.js'
+import { History } from './history.js'
 
 type Identity = { token: string; user: ClientInfo; expires: number }
 type NodeKey = { token: string; node: string; space: string }
@@ -33,7 +34,9 @@ export const emptyInfo = (): NodeInfo => ({
 })
 
 export class Registry {
+  private history: History
   constructor(readonly db: Vault) {
+    this.history = new History(db)
     this.db.atomic(() => {
       if (!this.db.get('directory')) {
         const s = newSpace('工作')
@@ -52,13 +55,11 @@ export class Registry {
   }
 
   space(sid: string) {
-    const space = this.db.get<Space>('space:' + sid)
-    requireThat(space, '空间不可用或未授权', 403)
-    return space
+    return this.history.load(sid)
   }
 
   save(space: Space) {
-    this.db.put('space:' + space.id, space)
+    this.history.save(space)
   }
 
   newSpace(name: string, strict: boolean) {
@@ -214,8 +215,8 @@ export class Registry {
     }
     if (!me.owner) s.machines = s.machines.filter(isReady)
     const session = focus ? known(s.sessions, (c) => c.id === focus) : undefined
-    const sessions = s.sessions.map(({ messages, ...meta }) => {
-      const last = messages.at(-1)
+    const sessions = s.sessions.map((session) => {
+      const { header: meta, last } = this.history.preview(session)
       return {
         ...meta,
         desktop: meta.desktop ? [] : undefined,
@@ -231,7 +232,7 @@ export class Registry {
       clients,
       spaces: allowed.map((id) => ({ id, name: this.space(id).name })),
       space: { ...s, sessions, work },
-      focus: session,
+      focus: session ? { ...session, messages: session.messages } : undefined,
     }
   }
 }
