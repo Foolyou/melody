@@ -1,11 +1,10 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { execFileSync } from 'node:child_process'
 import { mkdtempSync, utimesSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { verifyProject } from '../src/manager/check.js'
 import { Controlled } from './controlled.js'
-import { harness, newBot, newSession, send } from './harness.js'
+import { harness, newBot, newSession, repository, send } from './harness.js'
 import type { Step } from '../src/model.js'
 
 const step = (
@@ -147,30 +146,8 @@ test('同一版本的真实 Git 检查、版本不符与离线未执行分别显
   const h = await harness(() => e)
   t.after(() => h.close())
   const u = h.owner
-  function repo(text: string) {
-    const path = mkdtempSync(join(h.root, 'repository-'))
-    const git = (...args: string[]) =>
-      execFileSync('git', args, { cwd: path, encoding: 'utf8', windowsHide: true })
-    git('init', '-q')
-    git('config', 'core.autocrlf', 'false')
-    git('config', 'core.hooksPath', '/dev/null')
-    writeFileSync(join(path, 'test.md'), text + '\n')
-    git('add', 'test.md')
-    git(
-      '-c',
-      'user.name=Fixture',
-      '-c',
-      'user.email=fixture@example.invalid',
-      '-c',
-      'commit.gpgSign=false',
-      'commit',
-      '-qm',
-      'Fixture',
-    )
-    return { path, version: git('rev-parse', 'HEAD').trim() }
-  }
-  const target = repo('目标版本')
-  const older = repo('历史版本')
+  const target = repository(h.root, '目标版本')
+  const older = repository(h.root, '历史版本')
   const nested = mkdtempSync(join(target.path, 'nested-'))
   await assert.rejects(
     verifyProject(nested, target.version, () => {}, new AbortController().signal),
@@ -180,13 +157,15 @@ test('同一版本的真实 Git 检查、版本不符与离线未执行分别显
   const b = await h.register('验证设备', { roots: { garden: target.path } })
   const d = await h.register('旧版本设备', { roots: { garden: older.path } })
   for (const node of [a, b, d]) await h.approve(node.id)
+  const bot = (await u.action(newBot('构建项目', b.id, [a.id, b.id, d.id]))).id!
   b.close()
   await u.until((v) => v.space.machines.some((m) => m.id === b.id && !m.online))
-  const c = (await u.action(newSession(a.id))).id!
+  const c = (await u.action(newSession(a.id, bot))).id!
   const p = (
     await u.action({ type: 'check', version: target.version, session: c, nodes: [a.id, b.id, d.id] })
   ).id!
-  const initial = await u.until((v) => v.focus?.phase === 'failed', c)
+  const initial = await u.until((v) => v.focus?.phase === 'failed' || v.focus?.phase === 'blocked', c)
+  assert.equal(initial.focus!.phase, 'failed')
   const steps = initial.space.work.filter((w) => w.parent === p)
   assert.deepEqual(
     steps.map((w) => w.phase),
@@ -196,10 +175,19 @@ test('同一版本的真实 Git 检查、版本不符与离线未执行分别显
   assert.equal(receipt.version, target.version)
   assert.equal(receipt.checked, 2)
   await h.register('验证设备', { roots: { garden: target.path } })
+  const current = (await u.action(send(c, '核对刚才的状态'))).id!
+  await u.until((v) => v.focus?.phase === 'running', c)
+  await assert.rejects(u.action({ type: 'retry', run: steps[1]!.id }), /409/)
+  e.complete(current, '继续原对话')
+  await u.until((v) => v.focus?.phase === 'completed', c)
   const again = (await u.action({ type: 'retry', run: steps[1]!.id })).id!
   const after = await u.until((v) => v.space.work.find((w) => w.id === again)?.phase === 'completed', c)
   assert.equal(after.space.work.find((w) => w.id === again)!.result!.digest, receipt.digest)
-  assert.equal(after.space.work.length, 5)
+  assert.equal(after.space.work.length, 6)
+  assert.equal(after.space.work.find((w) => w.id === steps[0]!.id)!.updated, steps[0]!.updated)
+  assert.ok(after.focus!.messages.some((m) => m.run === current && m.text === '继续原对话'))
+  assert.equal(e.jobs.length, 1)
+  assert.equal(after.focus!.current, p)
   await assert.rejects(u.action({ type: 'retry', run: steps[1]!.id }), /409/)
 })
 

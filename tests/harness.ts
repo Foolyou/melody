@@ -1,6 +1,7 @@
 import { request } from 'node:https'
+import { execFileSync } from 'node:child_process'
 import { randomUUID } from 'node:crypto'
-import { mkdtempDisposableSync, mkdirSync } from 'node:fs'
+import { mkdtempDisposableSync, mkdirSync, mkdtempSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { setTimeout as delay } from 'node:timers/promises'
@@ -178,6 +179,29 @@ export async function harness(
       temporary?.remove()
     },
   }
+}
+
+export function repository(root: string, text: string) {
+  const path = mkdtempSync(join(root, 'repository-'))
+  const git = (...args: string[]) =>
+    execFileSync('git', args, { cwd: path, encoding: 'utf8', windowsHide: true })
+  git('init', '-q')
+  git('config', 'core.autocrlf', 'false')
+  git('config', 'core.hooksPath', '/dev/null')
+  writeFileSync(join(path, 'test.md'), text + '\n')
+  git('add', 'test.md')
+  git(
+    '-c',
+    'user.name=Fixture',
+    '-c',
+    'user.email=fixture@example.invalid',
+    '-c',
+    'commit.gpgSign=false',
+    'commit',
+    '-qm',
+    'Fixture',
+  )
+  return { path, version: git('rev-parse', 'HEAD').trim() }
 }
 
 export const newBot = (

@@ -25,6 +25,7 @@ import {
 } from 'lucide-react'
 import {
   active,
+  canRetryIn,
   isReady,
   type Bot,
   type Conversation,
@@ -117,7 +118,7 @@ function Result({ w }: { w: PublicWork }) {
 function Children({ space, go, act, w }: TaskContext) {
   const entries = w.children.map((id) => space.work.find((x) => x.id === id)!).filter(Boolean)
   const [retrying, setRetrying] = useState('')
-  const current = space.sessions.find((c) => c.id === w.session)?.current === w.id
+  const current = space.sessions.find((c) => c.id === w.session)
   return (
     <section className="steps">
       <h3>
@@ -146,23 +147,26 @@ function Children({ space, go, act, w }: TaskContext) {
               <ChevronRight size={16} />
             </button>
             <Result w={e} />
-            {current && e.phase === 'blocked' && e.delivery === 'cancelled' && (
-              <button
-                className="link"
-                disabled={!!retrying}
-                onClick={async () => {
-                  setRetrying(e.id)
-                  try {
-                    await act({ type: 'retry', run: e.id })
-                  } finally {
-                    setRetrying('')
-                  }
-                }}
-              >
-                <RefreshCcw size={14} />
-                补做此步骤
-              </button>
-            )}
+            {current &&
+              canRetryIn(current, w) &&
+              e.phase === 'blocked' &&
+              e.delivery === 'cancelled' && (
+                <button
+                  className="link"
+                  disabled={!!retrying}
+                  onClick={async () => {
+                    setRetrying(e.id)
+                    try {
+                      await act({ type: 'retry', run: e.id })
+                    } finally {
+                      setRetrying('')
+                    }
+                  }}
+                >
+                  <RefreshCcw size={14} />
+                  补做此步骤
+                </button>
+              )}
           </div>
         )
       })}
@@ -648,6 +652,7 @@ export function Chat(ctx: ChatContext) {
     }
   }, [last?.id, unread, c.id, act, down])
   const visible = c.messages.slice(-limit)
+  const lastForRun = new Map(visible.map((entry) => [entry.run, entry.id]))
   return (
     <section className="chat" aria-label={c.name}>
       <header className="top">
@@ -727,8 +732,8 @@ export function Chat(ctx: ChatContext) {
               )}
             </div>
           )}
-          {visible.map((item, i) => {
-            const run = item.run && visible[i + 1]?.run !== item.run ? work.get(item.run) : null
+          {visible.map((item) => {
+            const run = item.run && lastForRun.get(item.run) === item.id ? work.get(item.run) : null
             return (
               <div key={item.id}>
                 <Message entry={item} b={b} main={main} />

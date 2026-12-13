@@ -10,7 +10,7 @@ import type {
   Update,
   Work,
 } from '../model.js'
-import { active, isReady, phaseNames, terminal } from '../model.js'
+import { active, canRetryIn, isReady, phaseNames, terminal } from '../model.js'
 import { Failure, requireThat } from '../errors.js'
 import { id } from '../storage.js'
 import { redact } from '../guard.js'
@@ -397,13 +397,16 @@ export function retry(s: Space, w: Work, actor: string) {
     '只能补做未执行的步骤',
   )
   const parent = workById(s, w.parent)
+  const session = sessionById(s, parent.session)
   requireThat(
-    parent.children.includes(w.id) && sessionById(s, parent.session).current === parent.id,
+    parent.children.includes(w.id) && canRetryIn(session, parent),
     '任务已变化，请重新确认',
     409,
   )
   const next = makeStep(s, parent, w.step, w.version)
   next.actor = actor
+  session.current = parent.id
+  record(session, 'system', '补做未执行的步骤 · ' + w.goal, parent.id)
   parent.children = parent.children.map((c) => (c === w.id ? next.id : c))
   transition(s, parent, 'running', '补做未执行的步骤')
   reconcile(s, parent)

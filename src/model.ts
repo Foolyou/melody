@@ -249,6 +249,18 @@ export const phaseNames: Record<Phase, string> = {
 }
 export const terminal = (p: Phase) => ['completed', 'failed', 'blocked', 'stopped'].includes(p)
 export const active = (p: Phase) => p !== 'idle' && !terminal(p)
+export function canRetryIn(
+  c: Pick<Conversation, 'id' | 'current' | 'bot' | 'phase' | 'closed'>,
+  parent: PublicWork,
+) {
+  return (
+    !c.closed &&
+    c.bot === parent.bot &&
+    c.id === parent.session &&
+    (c.current === parent.id || (parent.mode === 'check' && terminal(parent.phase) && !active(c.phase)))
+  )
+}
+
 export const reservedCapability = (text: string) =>
   ['windows', 'linux', 'macos', 'node', 'git', 'codex'].includes(text.toLowerCase())
 export function unconfirmed({ info, tags }: Pick<Machine, 'info' | 'tags'>) {

@@ -1,6 +1,6 @@
 import { test, expect, type Page, type Locator } from '@playwright/test'
 import { randomUUID } from 'node:crypto'
-import { harness, newBot, newSession, send } from '../tests/harness.js'
+import { harness, newBot, newSession, repository, send } from '../tests/harness.js'
 import { Controlled } from '../tests/controlled.js'
 
 type TestHub = Awaited<ReturnType<typeof harness>>
@@ -358,6 +358,53 @@ test('切换空间读取失败后，配对权限始终绑定屏幕所示的空�
     const invite = await dialog(page).locator('.code-slip strong').innerText()
     const peer = await h.browser().pair(invite.replaceAll(' ', ''))
     expect((await peer.view()).space.name).toBe('工作')
+    clean()
+  } finally {
+    await h.close()
+  }
+})
+
+test('承载设备离线时其他设备验证版本，恢复后从原记录只补缺失项', async ({ page }) => {
+  const engine = new Controlled()
+  engine.initial = () => ({ kind: 'done', text: '保留后续讨论' })
+  const h = await harness(() => engine)
+  const clean = detect(page)
+  try {
+    const { path, version } = repository(h.root, '合成版本')
+    const roots = { garden: path }
+    const a = await h.register('主机', { roots })
+    const b = await h.register('测试机', { roots })
+    await h.approve(a.id)
+    await h.approve(b.id)
+    const bot = (await h.owner.action(newBot('构建项目', a.id, [a.id, b.id]))).id!
+    const c = (await h.owner.action(newSession(b.id, bot, '核对目标版本'))).id!
+    a.close()
+    await h.owner.until((v) => v.space.machines.some((m) => m.id === a.id && !m.online))
+    await pair(page, h)
+    await item(page, '核对目标版本').click()
+    await button(page, '跨设备版本验证').click()
+    await dialog(page).getByLabel('Git 提交版本').fill(version)
+    await fit(page)
+    await button(dialog(page), '开始验证').click()
+    await expect(chat(page).locator('.receipt')).toHaveCount(1)
+    await expect(chat(page).locator('.steps')).toContainText('离线')
+    await chat(page).locator('.receipt summary').click()
+    await expect(chat(page).locator('.receipt dd').first()).toHaveText(version)
+    await fit(page)
+    await h.register('主机', { roots })
+    await expect(chat(page).locator('.steps')).not.toContainText('主机 · 离线')
+    await chat(page).getByLabel('消息', { exact: true }).fill('再说一句')
+    await button(chat(page), '发送').click()
+    await expect(chat(page).getByText('保留后续讨论')).toBeVisible()
+    await button(chat(page), '补做此步骤').click()
+    await expect(chat(page).locator('.receipt')).toHaveCount(2)
+    await expect(chat(page).locator('.steps')).toHaveCount(1)
+    await expect(button(chat(page), '补做此步骤')).toHaveCount(0)
+    await expect(chat(page).getByText('保留后续讨论')).toBeVisible()
+    const runs = (await h.owner.view(c)).space.work
+    expect(runs.filter((w) => w.result?.version === version)).toHaveLength(2)
+    expect(engine.jobs).toHaveLength(1)
+    await fit(page)
     clean()
   } finally {
     await h.close()

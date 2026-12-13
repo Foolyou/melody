@@ -28,7 +28,8 @@ export function eligible(
     if (!bot || !within(bot, m.id) || bot.project !== w.project) return '项目授权已变更'
     const host = machine(s, bot.host)
     if (!isReady(host)) return '承载设备未获授权'
-    if (!returning && host.id !== m.id && !host.online) return 'Bot 承载设备离线，未迁移项目'
+    if (!returning && w.mode !== 'check' && host.id !== m.id && !host.online)
+      return 'Bot 承载设备离线，未迁移项目'
   }
   if (!m.info.projects.includes(w.project)) return '设备未提供该项目目录'
   if (s.strict) return '此环境无法证明严格隔离，已停止分配'
