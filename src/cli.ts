@@ -1,0 +1,136 @@
+import { parseArgs } from 'node:util'
+import { createInterface } from 'node:readline/promises'
+import { homedir, hostname } from 'node:os'
+import { readFileSync } from 'node:fs'
+import { join, resolve } from 'node:path'
+import { fileURLToPath } from 'node:url'
+import { ensureDir, Vault } from './storage.js'
+import { messageOf, requireThat } from './errors.js'
+import { requireSafe } from './guard.js'
+import { startServer } from './server/http.js'
+import { Registry } from './server/registry.js'
+import { startManager } from './manager/link.js'
+
+const { positionals, values } = parseArgs({
+  allowPositionals: true,
+  options: {
+    state: { type: 'string' },
+    listen: { type: 'string', default: '127.0.0.1' },
+    port: { type: 'string', default: '7443' },
+    cert: { type: 'string' },
+    key: { type: 'string' },
+    trust: { type: 'string' },
+    url: { type: 'string' },
+    project: { type: 'string', multiple: true },
+    capability: { type: 'string', multiple: true },
+    name: { type: 'string', default: '本机' },
+    native: { type: 'boolean' },
+    write: { type: 'boolean' },
+    help: { type: 'boolean', short: 'h' },
+  },
+})
+const action = positionals[0] ?? 'start'
+const root = resolve(values.state || join(homedir(), '.melody'))
+const serverDir = join(root, 'server')
+const agentDir = join(root, 'manager')
+const web = fileURLToPath(new URL('../web/', import.meta.url))
+const showCode = (code: string) => {
+  if (process.stdout.isTTY)
+    process.stdout.write('管理端配对码（十分钟内有效，仅限一次）  ' + code + '\n')
+  else console.log('请在本机交互终端运行 npm run pair，使用相同的 --state 目录。')
+}
+const tasks: (() => void | Promise<void>)[] = []
+async function stop() {
+  for (const close of tasks.splice(0).reverse()) await close()
+}
+async function joinCode() {
+  if (!process.stdin.isTTY) {
+    let code = ''
+    for await (const part of process.stdin) {
+      code += String(part)
+      if (code.length > 40) break
+    }
+    return code.trim()
+  }
+  const terminal = createInterface({ input: process.stdin, output: process.stdout })
+  try {
+    return (await terminal.question('输入管理端生成的设备配对码  ')).trim()
+  } finally {
+    terminal.close()
+  }
+}
+async function main() {
+  if (values.help || !['start', 'server', 'manager', 'pair'].includes(action)) {
+    console.log('melody start | server | manager | pair')
+    console.log('  --state <目录>  --listen <地址>  --port <端口>  --cert <证书>  --key <私钥文件>')
+    console.log('  --url <HTTPS 地址>  --trust <证书>  --name <设备别名>')
+    console.log('  --project <代号=本机目录>  --capability <标签>  --write  --native')
+    return
+  }
+  if (action === 'pair') {
+    requireThat(process.stdout.isTTY, '请在本机交互终端生成管理端配对码')
+    const db = new Vault(serverDir, process.env.MELODY_SERVER_KEY_FILE)
+    const registry = new Registry(db)
+    showCode(registry.issue('owner').code)
+    db.close()
+    return
+  }
+  const port = Number(values.port)
+  requireThat(Number.isInteger(port) && port > 0 && port < 65536, '端口无效')
+  const host = values.listen
+  requireThat(Boolean(values.cert) === Boolean(values.key), '证书和私钥文件需同时提供')
+  requireSafe(values.name)
+  requireThat(values.name.toLowerCase() !== hostname().toLowerCase(), '请使用设备别名')
+  let server
+  if (action !== 'manager') {
+    server = await startServer({
+      dir: serverDir,
+      web,
+      host,
+      port,
+      cert: values.cert,
+      key: values.key,
+      storageKey: process.env.MELODY_SERVER_KEY_FILE,
+    })
+    tasks.push(() => server!.close())
+    console.log('Melody 已启动 · HTTPS 端口 ' + server.port)
+    console.log('证书 SHA-256  ' + server.fingerprint)
+    if (process.stdout.isTTY) showCode(server.issue('owner').code)
+    else showCode('')
+  }
+  if (action !== 'server') {
+    const local = server
+    const roots: Record<string, string> = {}
+    for (const value of values.project ?? []) {
+      const split = value.indexOf('=')
+      const name = value.slice(0, split)
+      requireThat(split > 0 && value.slice(split + 1) && !(name in roots), '需要唯一代号和本机目录')
+      roots[name] = resolve(value.slice(split + 1))
+    }
+    if (!Object.keys(roots).length) roots.inbox = ensureDir(join(root, 'inbox'))
+    const tags = values.capability ?? []
+    for (const tag of tags) requireSafe(tag)
+    const localHost = host === '0.0.0.0' ? '127.0.0.1' : host
+    const manager = await startManager({
+      dir: agentDir,
+      storageKey: process.env.MELODY_MANAGER_KEY_FILE,
+      name: values.name,
+      roots,
+      tags,
+      write: !!values.write,
+      native: !!values.native,
+      url: values.url || 'https://' + localHost + ':' + port,
+      ca: values.trust ? readFileSync(values.trust) : local?.cert,
+      enroll: local ? async () => local.issue('node', local.initial()).code : joinCode,
+      status: (state) => console.log('Manager · ' + state),
+    })
+    tasks.push(manager.close)
+  }
+}
+process.once('SIGINT', () => void stop())
+process.once('SIGTERM', () => void stop())
+main().catch(async (err) => {
+  console.error(messageOf(err, '启动失败，请核对目录、端口和证书设置'))
+  await stop()
+  process.exitCode = 1
+})

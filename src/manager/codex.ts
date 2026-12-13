@@ -1,0 +1,423 @@
+import { execFile } from 'node:child_process'
+import { promisify } from 'node:util'
+import { resolve } from 'node:path'
+import { messageOf, requireThat } from '../errors.js'
+import { redact, requireSafe } from '../guard.js'
+import type { Assignment, Control, Request, RuntimeStatus, Update } from '../model.js'
+import { id, type Vault } from '../storage.js'
+import {
+  array,
+  CodexTransport,
+  object,
+  string,
+  runtimeEnvironment,
+  type Json,
+  type RpcId,
+} from './rpc.js'
+import type { Engine, Report } from './engine.js'
+import { commandDirectory, permissionProfile, verifyProfile } from './permissions.js'
+import { readDesktop } from './native.js'
+import { inputSchema, instructions, outputSchema, planFrom, promptFor } from './planner.js'
+
+const run = promisify(execFile)
+type Input = { id: RpcId; request: Request }
+type Running = {
+  job: Assignment
+  dir: string
+  thread: string
+  turn?: string
+  report: Report
+  finish: (value: Update) => void
+  input: Input[]
+  answers: string[]
+  delta: string
+  timer?: NodeJS.Timeout
+}
+type ThreadRef = { thread: string; project: string; space: string; dir: string; planning: boolean }
+
+export class Codex implements Engine {
+  private rpc?: CodexTransport
+  private preparing?: Promise<CodexTransport>
+  private jobs = new Map<string, Running>()
+  private loaded = new Set<string>()
+  private entry: string
+  private store: Vault
+  private write: boolean
+  private config: Json = {}
+  private directory: string
+  private protectedPaths: string[]
+
+  constructor(
+    store: Vault,
+    dir: string,
+    write: boolean,
+    entry = 'codex',
+    protectedPaths: string[] = [],
+  ) {
+    this.protectedPaths = [dir, ...protectedPaths]
+    this.store = store
+    this.directory = dir
+    this.write = write
+    this.entry = entry
+  }
+
+  private async connection() {
+    if (this.preparing) return this.preparing
+    this.preparing = this.initialize()
+    try {
+      return await this.preparing
+    } finally {
+      this.preparing = undefined
+    }
+  }
+
+  private async initialize() {
+    if (!this.rpc) {
+      const transport = new CodexTransport(this.directory, this.entry)
+      this.rpc = transport
+      transport.onEnd = () => {
+        if (this.rpc !== transport) return
+        this.rpc = undefined
+        this.loaded.clear()
+        for (const j of this.jobs.values())
+          j.finish({ kind: 'unknown', text: 'Codex 连接中断，请在执行设备核对结果' })
+      }
+      transport.notify = (method, params, key) => {
+        const job = this.jobs.get(string(params.threadId))
+        if (key !== undefined) {
+          if (job) this.request(transport, job, method, key, params)
+          else transport.respond(key)
+        } else if (job) this.event(job, method, params)
+      }
+      try {
+        await transport.ready
+        const current = object((await transport.call('config/read', {})).config)
+        const none = Object.fromEntries(
+          Object.keys(object(current.mcp_servers)).map((name) => [name, { enabled: false }]),
+        )
+        const plugins = Object.fromEntries(
+          Object.keys(object(current.plugins)).map((name) => [name, { enabled: false }]),
+        )
+        this.config = {
+          web_search: 'disabled',
+          features: { apps: false, multi_agent: false },
+          mcp_servers: none,
+          plugins,
+          shell_environment_policy: { inherit: 'core' },
+        }
+      } catch (err) {
+        transport.stop()
+        throw err
+      }
+    }
+    await this.rpc.ready
+    return this.rpc
+  }
+
+  async status() {
+    let runtime: RuntimeStatus = 'unknown'
+    let version = ''
+    try {
+      version =
+        (
+          await run(this.entry, ['--version'], {
+            timeout: 8000,
+            windowsHide: true,
+            env: runtimeEnvironment(),
+          })
+        ).stdout.match(/\d+\.\d+\.\d+/)?.[0] ?? ''
+      const rpc = await this.connection()
+      const result = await rpc.call('account/read', { refreshToken: false })
+      runtime = result.account || result.requiresOpenaiAuth === false ? 'ready' : 'signedOut'
+    } catch (err) {
+      if (object(err).code === 'ENOENT') runtime = 'missing'
+    }
+    return { runtime, version }
+  }
+
+  private async thread(rpc: CodexTransport, job: Assignment, dir: string) {
+    const planning = job.mode === 'plan'
+    const key = 'thread:' + job.session + (planning ? ':plan' : ':chat')
+    const stored = this.store.get<ThreadRef>(key)
+    if (stored) {
+      requireThat(
+        stored.project === job.project &&
+          stored.space === job.space &&
+          stored.dir === dir &&
+          stored.planning === planning,
+        '原会话的工作目录或授权已变化',
+      )
+      if (this.loaded.has(stored.thread)) return stored.thread
+    }
+    const writing = this.write && !planning
+    const { name, profiles } = permissionProfile(
+      dir,
+      writing,
+      this.protectedPaths.filter((p) => p !== dir),
+    )
+    const config = {
+      cwd: dir,
+      approvalPolicy: planning ? 'never' : 'untrusted',
+      approvalsReviewer: 'user',
+      permissions: name,
+      runtimeWorkspaceRoots: [dir],
+      config: { ...this.config, permissions: profiles },
+      developerInstructions: instructions(planning),
+    }
+    const result = stored
+      ? await rpc.call('thread/resume', { ...config, threadId: stored.thread, excludeTurns: true })
+      : await rpc.call('thread/start', { ...config, threadSource: 'melody' })
+    const thread = object(result.thread)
+    const threadId = string(thread.id)
+    requireThat(
+      threadId && (!stored || stored.thread === threadId) && resolve(string(thread.cwd)) === dir,
+      'Codex 会话身份或项目目录不一致',
+    )
+    verifyProfile(result, name, dir, writing, config.approvalPolicy)
+    requireThat(object(thread.status).type !== 'active', '原任务仍在进行，请核对状态')
+    this.loaded.add(threadId)
+    this.store.put(key, { thread: threadId, space: job.space, project: job.project, dir, planning })
+    return threadId
+  }
+
+  async execute(job: Assignment, dir: string, report: Report) {
+    const rpc = await this.connection()
+    if (job.mode === 'history') return readDesktop(rpc, job, dir, report)
+    const planning = job.mode === 'plan'
+    const thread = await this.thread(rpc, job, dir)
+    requireThat(!this.jobs.has(thread), '会话正在执行')
+    let resolveEnd: () => void = () => {}
+    const done = new Promise<void>((resolve) => {
+      resolveEnd = resolve
+    })
+    const state: Running = {
+      job,
+      thread,
+      dir,
+      report,
+      input: [],
+      answers: [],
+      delta: '',
+      finish: (value) => {
+        if (this.jobs.get(thread) !== state) return
+        this.jobs.delete(thread)
+        clearTimeout(state.timer)
+        report(value)
+        resolveEnd()
+      },
+    }
+    this.jobs.set(thread, state)
+    try {
+      const prompt = promptFor(job)
+      requireSafe(prompt)
+      const start = await rpc.call('turn/start', {
+        threadId: thread,
+        input: [{ type: 'text', text: prompt, text_elements: [] }],
+        clientUserMessageId: job.id,
+        outputSchema: planning ? outputSchema : undefined,
+      })
+      const turnId = string(object(start.turn).id)
+      requireThat(turnId, '未能确认执行标识')
+      state.turn = turnId
+      this.store.put('turn:' + job.id, { thread, turn: turnId })
+    } catch (err) {
+      const text = messageOf(err, '未能确认 Codex 是否开始执行')
+      state.finish({ kind: text.includes('超时') ? 'unknown' : 'failed', text })
+    }
+    return done
+  }
+
+  private event(state: Running, method: string, p: Json) {
+    const turn = object(p.turn)
+    const turnId = string(p.turnId) || string(turn.id)
+    if (turnId && state.turn && turnId !== state.turn) return
+    if (method === 'turn/started') {
+      state.turn = turnId
+      state.report({
+        kind: 'progress',
+        text: state.job.mode === 'plan' ? '正在安排步骤' : 'Codex 正在执行',
+      })
+      return
+    }
+    const item = object(p.item)
+    if (method === 'item/started') {
+      const operations: Record<string, string> = {
+        commandExecution: '正在执行命令',
+        fileChange: '正在更新项目文件',
+        plan: '正在制定计划',
+        reasoning: '正在分析',
+        mcpToolCall: '正在使用工具',
+      }
+      const text = operations[string(item.type)]
+      if (text) state.report({ kind: 'progress', text })
+    } else if (method === 'item/agentMessage/delta' && state.job.mode !== 'plan') {
+      state.delta += string(p.delta)
+      state.timer ??= setTimeout(() => {
+        if (state.delta) state.report({ kind: 'delta', text: redact(state.delta).slice(0, 100000) })
+        state.delta = ''
+        state.timer = undefined
+      }, 300)
+    } else if (method === 'item/completed' && item.type === 'commandExecution') {
+      if (item.status === 'completed' || item.status === 'failed' || item.status === 'declined') {
+        state.report({
+          kind: 'operation',
+          outcome: item.status,
+          code: typeof item.exitCode === 'number' ? item.exitCode : undefined,
+        })
+      }
+    } else if (method === 'item/completed' && item.type === 'agentMessage') {
+      if (item.phase !== 'commentary') state.answers.push(string(item.text))
+    } else if (method === 'turn/completed') {
+      if (turn.status === 'interrupted')
+        return state.finish({ kind: 'stopped', text: 'Codex 已确认中止' })
+      if (turn.status !== 'completed')
+        return state.finish({ kind: 'failed', text: 'Codex 执行失败，请核对本机登录、模型与执行环境' })
+      const fallback = array(turn.items)
+        .filter((i) => i.type === 'agentMessage')
+        .map((i) => string(i.text))
+        .at(-1)
+      const text = state.answers.join('\n\n') || fallback || state.delta
+      if (state.job.mode === 'plan') {
+        try {
+          state.finish({ kind: 'done', text: '', plan: planFrom(text) })
+        } catch (err) {
+          state.finish({ kind: 'failed', text: messageOf(err) })
+        }
+      } else {
+        state.finish({ kind: 'done', text: redact(text || '执行已完成').slice(0, 120000) })
+      }
+    }
+  }
+
+  private request(rpc: CodexTransport, state: Running, method: string, key: RpcId, p: Json) {
+    let request: Request
+    if (method === 'item/permissions/requestApproval') {
+      rpc.respond(key, { permissions: {}, scope: 'turn' })
+      return
+    }
+    if (
+      method === 'item/commandExecution/requestApproval' ||
+      method === 'item/fileChange/requestApproval'
+    ) {
+      const command = string(p.command)
+      const detail = [string(p.reason), command].filter(Boolean).join('\n')
+      const file = method === 'item/fileChange/requestApproval'
+      const permitted = file
+        ? this.write && !p.grantRoot
+        : !!command && commandDirectory(state.dir, p.cwd) && (!p.kind || p.kind === 'command')
+      if (
+        !permitted ||
+        state.job.mode === 'plan' ||
+        detail.length > 7800 ||
+        redact(detail) !== detail ||
+        p.networkApprovalContext ||
+        p.grantRoot
+      ) {
+        rpc.respond(key, { decision: 'decline' })
+        state.report({ kind: 'progress', text: '已拒绝超出授权或可能含敏感数据的操作' })
+        return
+      }
+      request = {
+        kind: 'approval',
+        id: id(),
+        title: command ? '允许本次命令？' : '允许本次文件变更？',
+        detail: detail || '仅批准本次项目操作',
+      }
+    } else if (method === 'item/tool/requestUserInput') {
+      const parsed = inputSchema.safeParse(p.questions)
+      if (!parsed.success || parsed.data.some((q) => q.isSecret)) {
+        rpc.respond(key, { answers: {} })
+        return
+      }
+      request = {
+        kind: 'input',
+        id: id(),
+        title: '需要补充信息',
+        detail: '',
+        questions: parsed.data.map((q) => ({
+          id: q.id,
+          label: redact(q.question),
+          options: (q.options ?? []).map((o) => redact(o.label)),
+        })),
+      }
+    } else {
+      rpc.respond(key)
+      return
+    }
+    state.input.push({ id: key, request })
+    if (state.input.length === 1) state.report({ kind: 'ask', request })
+  }
+
+  async recover(job: Assignment, dir: string): Promise<Update | undefined> {
+    if (job.mode === 'history' || job.mode === 'check') return
+    const prior = this.store.get<{ thread: string; turn: string }>('turn:' + job.id)
+    const ref = this.store.get<ThreadRef>(
+      'thread:' + job.session + (job.mode === 'plan' ? ':plan' : ':chat'),
+    )
+    if (
+      !prior ||
+      !ref ||
+      prior.thread !== ref.thread ||
+      dir !== ref.dir ||
+      ref.space !== job.space ||
+      ref.project !== job.project
+    )
+      return
+    const rpc = await this.connection()
+    const result = await rpc.call('thread/turns/list', {
+      threadId: prior.thread,
+      limit: 20,
+      sortDirection: 'desc',
+      itemsView: 'full',
+    })
+    const turn = array(result.data).find((t) => t.id === prior.turn)
+    if (!turn) return
+    if (turn.status === 'failed') return { kind: 'failed', text: '原始记录为执行失败' }
+    if (turn.status !== 'completed') return
+    const text = array(turn.items)
+      .filter((i) => i.type === 'agentMessage' && i.phase !== 'commentary')
+      .map((i) => string(i.text))
+      .join('\n\n')
+    if (!text) return
+    if (job.mode === 'plan') return { kind: 'done', text: '', plan: planFrom(text) }
+    return { kind: 'done', text: redact(text).slice(0, 120000) }
+  }
+
+  async control(runId: string, action: Control) {
+    const state = [...this.jobs.values()].find((j) => j.job.id === runId)
+    const rpc = this.rpc
+    requireThat(state?.turn && rpc, '任务尚未就绪或已结束')
+    if (action.kind === 'steer') {
+      requireSafe(action.text)
+      await rpc.call('turn/steer', {
+        threadId: state.thread,
+        expectedTurnId: state.turn,
+        input: [{ type: 'text', text: action.text, text_elements: [] }],
+      })
+    } else if (action.kind === 'stop') {
+      await rpc.call('turn/interrupt', { threadId: state.thread, turnId: state.turn })
+    } else {
+      const q = state.input[0]
+      requireThat(q && q.request.id === action.reply.requestId, '需要核对当前审批请求')
+      if (q.request.kind === 'approval')
+        rpc.respond(q.id, { decision: action.reply.accept ? 'accept' : 'decline' })
+      else {
+        requireSafe(JSON.stringify(action.reply.answers ?? {}))
+        const answers = Object.fromEntries(
+          (q.request.questions ?? []).map((v) => [
+            v.id,
+            { answers: [action.reply.answers?.[v.id] ?? ''] },
+          ]),
+        )
+        rpc.respond(q.id, { answers })
+      }
+      state.input.shift()
+      if (state.input[0]) state.report({ kind: 'ask', request: state.input[0].request })
+      else state.report({ kind: 'resumed', text: '已回复，等待 Codex 继续' })
+    }
+  }
+
+  close() {
+    this.rpc?.stop()
+  }
+}
