@@ -2,7 +2,7 @@ import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { setTimeout as delay } from 'node:timers/promises'
 import { randomBytes } from 'node:crypto'
-import { mkdtempDisposableSync, writeFileSync, mkdirSync, symlinkSync } from 'node:fs'
+import { mkdtempDisposableSync, realpathSync, writeFileSync, mkdirSync, symlinkSync } from 'node:fs'
 import { join } from 'node:path'
 import { tmpdir } from 'node:os'
 import { type AppServer, Codex } from '../src/manager/codex.js'
@@ -11,7 +11,7 @@ import { id, Vault } from '../src/storage.js'
 import type { Assignment, Update } from '../src/model.js'
 
 function fixture(revoke = false, waiting?: Promise<void>, write = false) {
-  const dir = mkdtempDisposableSync(join(tmpdir(), 'melody-app-'))
+  const dir = mkdtempDisposableSync(join(realpathSync.native(tmpdir()), 'melody-app-'))
   const store = new Vault(join(dir.path, 'local'))
   const threadId = id()
   const turnId = id()

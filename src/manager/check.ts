@@ -45,7 +45,7 @@ export async function verifyProject(dir: string, version: string, report: Report
   }
   report({ kind: 'progress', text: '正在核对设备上的 Git 版本' })
   const root = resolve((await git('rev-parse', '--show-toplevel')).toString().trim())
-  requireThat(realpathSync(root) === realpathSync(dir), '版本验证仅支持已登记的仓库根目录')
+  requireThat(realpathSync.native(root) === realpathSync.native(dir), '版本验证仅支持已登记的仓库根目录')
   const head = (await git('rev-parse', '--verify', 'HEAD^{commit}')).toString().trim()
   if (head !== version) {
     report({

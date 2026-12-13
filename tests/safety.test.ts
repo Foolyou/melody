@@ -3,7 +3,7 @@ import assert from 'node:assert/strict'
 import { randomBytes } from 'node:crypto'
 import { join, parse } from 'node:path'
 import { tmpdir, homedir } from 'node:os'
-import { mkdirSync, mkdtempDisposableSync, readFileSync } from 'node:fs'
+import { mkdirSync, mkdtempDisposableSync, realpathSync, readFileSync } from 'node:fs'
 import { DatabaseSync } from 'node:sqlite'
 import { harness, newBot, newSession, send } from './harness.js'
 import { Controlled } from './controlled.js'
@@ -154,11 +154,12 @@ test('原生只读导入按授权目录和来源过滤，逐页获取历史时�
 
 test('运行时工作根、审批人、联网权限与写入策略必须全部一致', () => {
   using fixture = mkdtempDisposableSync(join(tmpdir(), 'melody-profile-'))
-  const dir = fixture.path
+  const dir = realpathSync.native(fixture.path)
   assert.throws(() => checkScope(homedir()), /主目录/)
   assert.throws(() => checkScope(parse(dir).root), /根目录/)
   assert.equal(commandFolder(dir, tmpdir()), '')
   assert.equal(commandFolder(dir, dir), '.')
+  assert.equal(commandFolder(dir, fixture.path), '.')
   const result = {
     activePermissionProfile: { id: 'test' },
     runtimeWorkspaceRoots: [dir],

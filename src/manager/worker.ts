@@ -42,7 +42,7 @@ export function approvedRoots(values: Record<string, string>) {
       '项目代号无效',
     )
     requireSafe(name)
-    const dir = realpathSync(path)
+    const dir = realpathSync.native(path)
     requireThat(statSync(dir).isDirectory(), '本机项目路径不是目录')
     checkScope(dir)
     requireThat(
@@ -151,7 +151,7 @@ export class Worker {
       projects: Object.entries(this.env.roots)
         .filter(([, dir]) => {
           try {
-            return realpathSync(dir) === dir && statSync(dir).isDirectory()
+            return realpathSync.native(dir) === dir && statSync(dir).isDirectory()
           } catch {
             return false
           }
@@ -177,7 +177,9 @@ export class Worker {
     requireThat(returning || !p.busy, '设备暂时占用')
     const dir = this.env.roots[job.project]
     requireThat(
-      Object.hasOwn(this.env.roots, job.project) && dir && (returning || realpathSync(dir) === dir),
+      Object.hasOwn(this.env.roots, job.project) &&
+        dir &&
+        (returning || realpathSync.native(dir) === dir),
       '没有已登记的工作目录',
     )
     requireThat(this.info, '设备状态未确认')

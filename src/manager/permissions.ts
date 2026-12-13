@@ -12,7 +12,7 @@ export function inside(root: string, value: string) {
 
 export function checkScope(dir: string) {
   requireThat(
-    isAbsolute(dir) && parse(dir).root !== dir && !inside(dir, homedir()),
+    isAbsolute(dir) && parse(dir).root !== dir && !inside(physicalPath(dir), physicalPath(homedir())),
     '不能将磁盘根目录、用户主目录或其上层目录设为项目或沙箱限制目标',
   )
 }
@@ -26,7 +26,7 @@ function physicalPath(candidate: string) {
     tail.unshift(basename(directory))
     directory = parent
   }
-  return join(realpathSync(directory), ...tail)
+  return join(realpathSync.native(directory), ...tail)
 }
 
 export function checkPrivatePaths(roots: Record<string, string>, protectedPaths: string[]) {
@@ -51,7 +51,7 @@ export function checkPrivatePaths(roots: Record<string, string>, protectedPaths:
 export function commandFolder(root: string, value: unknown) {
   if (typeof value !== 'string' || !isAbsolute(value)) return ''
   try {
-    const absolute = realpathSync(value)
+    const absolute = realpathSync.native(value)
     return inside(root, absolute) ? relative(root, absolute) || '.' : ''
   } catch {
     return ''
@@ -82,7 +82,7 @@ export function permissionProfile(dir: string, write: boolean, protectedPaths: s
     const codexHome = process.env.CODEX_HOME || join(homedir(), '.codex')
     for (const path of [...protectedPaths, join(codexHome, 'auth.json')]) {
       if (!existsSync(path)) continue
-      const absolute = realpathSync(path)
+      const absolute = realpathSync.native(path)
       checkScope(absolute)
       requireThat(!inside(absolute, dir), '项目目录不能位于其他受保护目录中')
       filesystem[absolute] = 'deny'

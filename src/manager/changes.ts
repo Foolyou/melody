@@ -25,12 +25,12 @@ function verify(dir: string, target: Target) {
     return false
   let current = dir
   try {
-    if (realpathSync(dir) !== dir) return false
+    if (realpathSync.native(dir) !== dir) return false
     for (const [i, name] of parts.entries()) {
       current = join(current, name)
       const entry = lstatSync(current, { throwIfNoEntry: false })
       if (!entry) return target.add
-      if (entry.isSymbolicLink() || realpathSync(current) !== current) return false
+      if (entry.isSymbolicLink() || realpathSync.native(current) !== current) return false
       if (i === parts.length - 1) return !target.add && entry.isFile() && entry.nlink === 1
       if (!entry.isDirectory()) return false
     }

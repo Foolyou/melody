@@ -3,6 +3,7 @@ import assert from 'node:assert/strict'
 import { execFileSync } from 'node:child_process'
 import { mkdtempSync, utimesSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
+import { verifyProject } from '../src/manager/check.js'
 import { Controlled } from './controlled.js'
 import { harness, newBot, newSession, send } from './harness.js'
 import type { Step } from '../src/model.js'
@@ -170,6 +171,11 @@ test('同一版本的真实 Git 检查、版本不符与离线未执行分别显
   }
   const target = repo('目标版本')
   const older = repo('历史版本')
+  const nested = mkdtempSync(join(target.path, 'nested-'))
+  await assert.rejects(
+    verifyProject(nested, target.version, () => {}, new AbortController().signal),
+    /仓库根目录/,
+  )
   const a = await h.register('构建设备', { roots: { garden: target.path } })
   const b = await h.register('验证设备', { roots: { garden: target.path } })
   const d = await h.register('旧版本设备', { roots: { garden: older.path } })
