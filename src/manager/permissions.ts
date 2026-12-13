@@ -1,6 +1,6 @@
 import { existsSync, realpathSync } from 'node:fs'
 import { homedir } from 'node:os'
-import { isAbsolute, join, relative, resolve, sep } from 'node:path'
+import { isAbsolute, join, parse, relative, resolve, sep } from 'node:path'
 import { requireThat } from '../errors.js'
 import { id } from '../storage.js'
 import { object, string, type Json } from './rpc.js'
@@ -8,6 +8,13 @@ import { object, string, type Json } from './rpc.js'
 export function inside(root: string, value: string) {
   const part = relative(root, value)
   return !isAbsolute(part) && part !== '..' && !part.startsWith('..' + sep)
+}
+
+export function checkScope(dir: string) {
+  requireThat(
+    isAbsolute(dir) && parse(dir).root !== dir && !inside(dir, homedir()),
+    '不能将磁盘根目录、用户主目录或其上层目录设为项目或沙箱限制目标',
+  )
 }
 
 export function commandDirectory(root: string, value: unknown) {
@@ -20,6 +27,7 @@ export function commandDirectory(root: string, value: unknown) {
 }
 
 export function permissionProfile(dir: string, write: boolean, protectedPaths: string[]) {
+  checkScope(dir)
   const name = 'melody-' + id()
   const workspace = {
     '.': write ? 'write' : 'read',
@@ -33,12 +41,17 @@ export function permissionProfile(dir: string, write: boolean, protectedPaths: s
     '**/*.p12': 'deny',
   }
   const native = process.platform === 'win32'
-  const filesystem: Json = { [native ? ':root' : ':minimal']: 'read', ':workspace_roots': workspace }
+  const filesystem: Json = {
+    [native ? ':root' : ':minimal']: 'read',
+    ':workspace_roots': workspace,
+    glob_scan_max_depth: 16,
+  }
   if (native) {
     const codexHome = process.env.CODEX_HOME || join(homedir(), '.codex')
     for (const path of [...protectedPaths, join(codexHome, 'auth.json')]) {
       if (!existsSync(path)) continue
       const absolute = realpathSync(path)
+      checkScope(absolute)
       requireThat(!inside(absolute, dir), '项目目录不能位于其他受保护目录中')
       filesystem[absolute] = 'deny'
     }

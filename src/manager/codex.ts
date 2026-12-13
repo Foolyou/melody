@@ -1,7 +1,7 @@
 import { execFile } from 'node:child_process'
 import { promisify } from 'node:util'
 import { resolve } from 'node:path'
-import { messageOf, requireThat } from '../errors.js'
+import { Failure, messageOf, requireThat } from '../errors.js'
 import { redact, requireSafe } from '../guard.js'
 import type { Assignment, Control, Request, RuntimeStatus, Update } from '../model.js'
 import { id, type Vault } from '../storage.js'
@@ -40,6 +40,8 @@ export class Codex implements Engine {
   private preparing?: Promise<AppServer>
   private connect: () => AppServer
   private jobs = new Map<string, Running>()
+  private opening = new Map<string, () => void>()
+  private nextThread: Promise<void> = Promise.resolve()
   private loaded = new Set<string>()
   private entry: string
   private store: Vault
@@ -166,8 +168,12 @@ export class Codex implements Engine {
       developerInstructions: instructions(planning),
     }
     const result = stored
-      ? await rpc.call('thread/resume', { ...config, threadId: stored.thread, excludeTurns: true })
-      : await rpc.call('thread/start', { ...config, threadSource: 'melody' })
+      ? await rpc.call(
+          'thread/resume',
+          { ...config, threadId: stored.thread, excludeTurns: true },
+          3600000,
+        )
+      : await rpc.call('thread/start', { ...config, threadSource: 'melody' }, 3600000)
     const thread = object(result.thread)
     const threadId = string(thread.id)
     requireThat(
@@ -181,11 +187,47 @@ export class Codex implements Engine {
     return threadId
   }
 
-  async execute(job: Assignment, dir: string, report: Report) {
+  private async prepareThread(rpc: AppServer, job: Assignment, dir: string, authorize: () => void) {
+    let current = true
+    const start = () => {
+      requireThat(current, '本次请求已取消')
+      authorize()
+      return this.thread(rpc, job, dir)
+    }
+    const prepared = this.nextThread.then(start)
+    if (process.platform === 'win32')
+      this.nextThread = prepared.then(
+        () => {},
+        () => {},
+      )
+    let timer: NodeJS.Timeout | undefined
+    const cancelled = new Promise<undefined>((resolve, reject) => {
+      this.opening.set(job.id, () => resolve(undefined))
+      timer = setTimeout(
+        () => reject(new Failure('Codex 会话初始化超时，未发送任务。请在本机核对沙箱状态后再试。')),
+        60000,
+      )
+    })
+    try {
+      return await Promise.race([prepared, cancelled])
+    } finally {
+      current = false
+      this.opening.delete(job.id)
+      clearTimeout(timer)
+    }
+  }
+
+  async execute(job: Assignment, dir: string, report: Report, authorize: () => void) {
     const rpc = await this.connection()
-    if (job.mode === 'history') return readDesktop(rpc, job, dir, report)
+    authorize()
+    if (job.mode === 'history') return readDesktop(rpc, job, dir, report, authorize)
     const planning = job.mode === 'plan'
-    const thread = await this.thread(rpc, job, dir)
+    const thread = await this.prepareThread(rpc, job, dir, authorize)
+    if (!thread) {
+      report({ kind: 'stopped', text: '已取消会话准备，本次任务未发送给模型' })
+      return
+    }
+    authorize()
     requireThat(!this.jobs.has(thread), '会话正在执行')
     let resolveEnd: () => void = () => {}
     const done = new Promise<void>((resolve) => {
@@ -389,6 +431,8 @@ export class Codex implements Engine {
   }
 
   async control(runId: string, action: Control) {
+    const cancel = this.opening.get(runId)
+    if (cancel && action.kind === 'stop') return cancel()
     const state = [...this.jobs.values()].find((j) => j.job.id === runId)
     const rpc = this.rpc
     requireThat(state?.turn && rpc, '任务尚未就绪或已结束')

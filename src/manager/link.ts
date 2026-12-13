@@ -19,6 +19,7 @@ type Options = Environment & {
   url: string
   ca?: Buffer
   localSpace?: string
+  protect?: string[]
   enroll?: () => Promise<string>
   engine?: (db: Vault) => Engine
   interval?: number
@@ -78,6 +79,7 @@ export async function startManager(options: Options) {
   let identity = db.get<Credentials & { origin: string }>(key)
   const locked = [
     join(dirname(options.dir), 'server'),
+    ...(options.protect ?? []),
     ...Object.values(options.roots).map((p) => resolve(p)),
   ]
   if (options.storageKey) locked.push(options.storageKey)

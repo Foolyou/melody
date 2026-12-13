@@ -16,7 +16,9 @@ export async function readDesktop(
   job: Assignment,
   cwd: string,
   report: Report,
+  authorize: () => void,
 ) {
+  authorize()
   const data = await rpc.call('thread/list', {
     currentAccountOnly: true,
     cwd,
@@ -29,6 +31,8 @@ export async function readDesktop(
   const selected = array(data.data).filter(
     (t) =>
       t.source === 'vscode' &&
+      t.originator === 'Codex Desktop' &&
+      t.threadSource !== 'melody' &&
       string(t.cwd) &&
       sameProject(cwd, string(t.cwd)) &&
       !t.ephemeral &&
@@ -56,6 +60,7 @@ export async function readDesktop(
   let cursor: string | undefined
   let size = 0
   do {
+    authorize()
     const page = await rpc.call('thread/turns/list', {
       threadId: job.external,
       cursor,

@@ -8,6 +8,7 @@ import { capabilities, reservedCapability } from '../model.js'
 import { sanitized, requireSafe } from '../guard.js'
 import { id, type Vault } from '../storage.js'
 import { verifyProject } from './check.js'
+import { checkScope, inside } from './permissions.js'
 import { toServer } from '../protocol.js'
 import type { Engine } from './engine.js'
 
@@ -43,7 +44,11 @@ export function approvedRoots(values: Record<string, string>) {
     requireSafe(name)
     const dir = realpathSync(path)
     requireThat(statSync(dir).isDirectory(), '本机项目路径不是目录')
-    requireThat(!Object.values(result).includes(dir), '请为同一目录使用一个项目代号')
+    checkScope(dir)
+    requireThat(
+      Object.values(result).every((other) => !inside(other, dir) && !inside(dir, other)),
+      '项目目录不能重叠，请使用独立的工作目录',
+    )
     result[name] = dir
   }
   requireThat(
@@ -56,6 +61,7 @@ export function approvedRoots(values: Record<string, string>) {
 export class Worker {
   private policy?: Policy
   private live = new Map<string, AbortController>()
+  private preparing = new Set<string>()
   private recovering = new Set<string>()
   private info?: NodeInfo
   private db: Vault
@@ -353,6 +359,7 @@ export class Worker {
   private async execute(job: Assignment) {
     const controller = new AbortController()
     this.live.set(job.id, controller)
+    this.preparing.add(job.id)
     const report = (v: Update) => this.report(job.id, v)
     try {
       if (job.mode === 'check' || job.tags.some((t) => t.toLowerCase() === 'git')) {
@@ -369,10 +376,15 @@ export class Worker {
       const dir = this.validate(job)
       requireSafe(job.prompt)
       if (controller.signal.aborted) throw new Failure('任务已中止')
+      this.preparing.delete(job.id)
       if (job.mode === 'check') {
         requireThat(job.version, '缺少指定版本')
         await verifyProject(dir, job.version, report, controller.signal)
-      } else await this.engine.execute(job, dir, report)
+      } else
+        await this.engine.execute(job, dir, report, () => {
+          requireThat(!this.closed && !controller.signal.aborted, '任务已停止')
+          this.validate(job)
+        })
     } catch (err) {
       report(
         controller.signal.aborted
@@ -383,6 +395,7 @@ export class Worker {
             },
       )
     } finally {
+      this.preparing.delete(job.id)
       this.live.delete(job.id)
     }
   }
@@ -390,7 +403,7 @@ export class Worker {
   private async command(job: Assignment, action: Control) {
     const abort = this.live.get(job.id)
     requireThat(abort, '任务已结束或状态未知')
-    if (action.kind === 'stop' && job.mode === 'check') {
+    if (action.kind === 'stop' && (job.mode === 'check' || this.preparing.has(job.id))) {
       abort.abort()
       return
     }

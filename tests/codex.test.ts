@@ -10,7 +10,7 @@ import type { Json, RpcId } from '../src/manager/rpc.js'
 import { id, Vault } from '../src/storage.js'
 import type { Assignment, Update } from '../src/model.js'
 
-function fixture() {
+function fixture(revoke = false, waiting?: Promise<void>) {
   const dir = mkdtempDisposableSync(join(tmpdir(), 'melody-app-'))
   const store = new Vault(join(dir.path, 'local'))
   const threadId = id()
@@ -41,7 +41,8 @@ function fixture() {
     async call(method, params): Promise<Json> {
       commands.push(method)
       if (method === 'config/read') return { config: {} }
-      if (method === 'thread/start')
+      if (method === 'thread/start') {
+        await waiting
         return {
           thread: { id: threadId, cwd: dir.path },
           activePermissionProfile: { id: params.permissions },
@@ -51,6 +52,7 @@ function fixture() {
           runtimeWorkspaceRoots: params.runtimeWorkspaceRoots,
           sandbox: { type: 'readOnly', networkAccess: false },
         }
+      }
       if (method === 'turn/start') {
         rpc.notify('turn/started', { threadId, turn: { id: turnId } })
         return { turn: { id: turnId } }
@@ -62,7 +64,14 @@ function fixture() {
     },
   }
   const agent = new Codex(store, join(dir.path, 'local'), false, process.execPath, [], () => rpc)
-  const done = agent.execute(job, dir.path, (e) => events.push(e))
+  const done = agent.execute(
+    job,
+    dir.path,
+    (e) => events.push(e),
+    () => {
+      if (revoke && commands.includes('thread/start')) throw new Error('模型授权已移除')
+    },
+  )
   const notify = (method: string, data: Json, key?: RpcId) =>
     rpc.notify(method, { threadId, turnId, ...data }, key)
   return {
@@ -135,4 +144,29 @@ test('Codex 仅回复当前轮的单次审批，拒绝外部目录、扩权和�
   f.notify('turn/completed', { turn: { status: 'interrupted' } })
   await f.done
   assert.equal(f.events.at(-1)?.kind, 'stopped')
+})
+
+test('Codex 会话准备期间撤销权限时，不向模型发送任务内容', async (t) => {
+  const f = fixture(true)
+  t.after(f.close)
+  await assert.rejects(f.done, /授权已移除/)
+  assert.ok(f.commands.includes('thread/start'))
+  assert.ok(!f.commands.includes('turn/start'))
+})
+
+test('准备会话时可以撤回，稍后返回的初始化结果不能触发原任务', async (t) => {
+  let finish!: () => void
+  const waiting = new Promise<void>((resolve) => {
+    finish = resolve
+  })
+  const f = fixture(false, waiting)
+  t.after(f.close)
+  await delay(0)
+  assert.equal(f.commands.at(-1), 'thread/start')
+  await f.agent.control(f.job.id, { kind: 'stop' })
+  await f.done
+  assert.equal(f.events.at(-1)?.kind, 'stopped')
+  finish()
+  await delay(0)
+  assert.ok(!f.commands.includes('turn/start'))
 })

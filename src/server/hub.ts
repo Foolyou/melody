@@ -153,7 +153,14 @@ export class Hub {
         else {
           w.delivery = 'received'
           if (w.mode === 'chat' || w.mode === 'plan') w.goal = ''
-          transition(s, w, 'delivered', '设备已接收')
+          transition(
+            s,
+            w,
+            'delivered',
+            w.mode === 'check' || w.mode === 'history'
+              ? '设备已接收'
+              : '设备已接收，正在准备 Codex 会话',
+          )
         }
         this.registry.save(s)
       }

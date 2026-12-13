@@ -166,6 +166,9 @@ async function main() {
           ':' +
           (local?.port ?? port),
       localSpace: local?.initial(),
+      protect: [values.key, process.env.MELODY_SERVER_KEY_FILE]
+        .filter((item): item is string => !!item)
+        .map((p) => resolve(p)),
       ca: values.trust ? readFileSync(values.trust) : local?.cert,
       enroll: local ? async () => local.issue('node', local.initial()).code : joinCode,
       status: (state) => console.log('Manager · ' + state),

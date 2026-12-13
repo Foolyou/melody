@@ -1,8 +1,8 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { randomBytes } from 'node:crypto'
-import { join } from 'node:path'
-import { tmpdir } from 'node:os'
+import { join, parse } from 'node:path'
+import { tmpdir, homedir } from 'node:os'
 import { mkdirSync, mkdtempDisposableSync, readFileSync } from 'node:fs'
 import { DatabaseSync } from 'node:sqlite'
 import { harness, newBot, newSession, send } from './harness.js'
@@ -11,7 +11,7 @@ import { Vault, id } from '../src/storage.js'
 import { redact, requireSafe } from '../src/guard.js'
 import { runtimeEnvironment, type Json } from '../src/manager/rpc.js'
 import { readDesktop } from '../src/manager/native.js'
-import { commandDirectory, verifyProfile } from '../src/manager/permissions.js'
+import { commandDirectory, verifyProfile, checkScope } from '../src/manager/permissions.js'
 import { planFrom } from '../src/manager/planner.js'
 import type { Assignment, Update } from '../src/model.js'
 
@@ -75,6 +75,7 @@ test('原生只读导入按授权目录和来源过滤，逐页获取历史时�
   }
   const authorized = {
     source: 'vscode',
+    originator: 'Codex Desktop',
     cwd,
     id: id(),
     name: '合成对话',
@@ -97,6 +98,9 @@ test('原生只读导入按授权目录和来源过滤，逐页获取历史时�
             other,
             { ...authorized, id: id(), ephemeral: true },
             { ...authorized, id: id(), source: 'exec' },
+            { ...authorized, id: id(), originator: 'melody' },
+            { ...authorized, id: id(), originator: null },
+            { ...authorized, id: id(), threadSource: 'melody' },
           ],
         }
       }
@@ -121,15 +125,18 @@ test('原生只读导入按授权目录和来源过滤，逐页获取历史时�
   const report = (v: Update) => {
     results.push(v)
   }
-  await readDesktop(rpc, job, cwd, report)
+  await readDesktop(rpc, job, cwd, report, () => {})
   const list = results[0]!
   assert.equal(list.kind, 'done')
   assert.deepEqual(
     list.desktop?.map((v) => v.id),
     [authorized.id],
   )
-  await assert.rejects(readDesktop(rpc, { ...job, external: other.id }, cwd, report), /未获授权/)
-  await readDesktop(rpc, { ...job, external: authorized.id }, cwd, report)
+  await assert.rejects(
+    readDesktop(rpc, { ...job, external: other.id }, cwd, report, () => {}),
+    /未获授权/,
+  )
+  await readDesktop(rpc, { ...job, external: authorized.id }, cwd, report, () => {})
   const imported = results.at(-1)!
   assert.equal(imported.kind, 'done')
   assert.deepEqual(imported.history, [
@@ -148,6 +155,8 @@ test('原生只读导入按授权目录和来源过滤，逐页获取历史时�
 test('运行时工作根、审批人、联网权限与写入策略必须全部一致', () => {
   using fixture = mkdtempDisposableSync(join(tmpdir(), 'melody-profile-'))
   const dir = fixture.path
+  assert.throws(() => checkScope(homedir()), /主目录/)
+  assert.throws(() => checkScope(parse(dir).root), /根目录/)
   assert.equal(commandDirectory(dir, tmpdir()), false)
   assert.equal(commandDirectory(dir, dir), true)
   const result = {
