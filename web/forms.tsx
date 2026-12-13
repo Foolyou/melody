@@ -157,9 +157,11 @@ function DeviceForm({ m, act, close, open, space }: Section & { m: Machine }) {
   )
 }
 function BotForm({ space, act, close, existing }: Section & { existing?: Bot }) {
-  const list = space.machines.filter(isReady)
+  const list = space.machines.filter(
+    (n) => isReady(n) && (!existing?.recovered || n.info.projects.includes(existing.project)),
+  )
   const [name, setName] = useState(existing?.name ?? '')
-  const [host, setHost] = useState(existing?.host ?? list[0]?.id ?? '')
+  const [host, setHost] = useState(existing?.recovered ? '' : (existing?.host ?? list[0]?.id ?? ''))
   const m = list.find((n) => n.id === host)
   const [project, setProject] = useState(existing?.project ?? m?.info.projects[0] ?? '')
   const [persona, setPersona] = useState(existing?.persona ?? '')
@@ -175,7 +177,11 @@ function BotForm({ space, act, close, existing }: Section & { existing?: Bot }) 
   if (!list.length)
     return (
       <div className="form-body">
-        <p>请先在设备页确认一台工作设备。</p>
+        <p>
+          {existing?.recovered
+            ? '请先确认提供原项目代号「' + existing.project + '」的工作设备。'
+            : '请先在设备页确认一台工作设备。'}
+        </p>
       </div>
     )
   const chosen = list.filter((n) => n.id === host || allowed.includes(n.id))
@@ -204,6 +210,9 @@ function BotForm({ space, act, close, existing }: Section & { existing?: Bot }) 
         close()
       }}
     >
+      {existing?.recovered && (
+        <p className="hint">已恢复背景和决定。请重新选择承载设备及授权范围，旧会话保留为只读。</p>
+      )}
       <Field label="Bot 名称">
         <input
           required
@@ -217,14 +226,20 @@ function BotForm({ space, act, close, existing }: Section & { existing?: Bot }) 
       <div className="form-row">
         <Field label="承载设备">
           <select
-            disabled={!!existing}
+            disabled={!!existing && !existing.recovered}
             value={host}
             onChange={(e) => {
               setHost(e.target.value)
-              setProject(list.find((n) => n.id === e.target.value)?.info.projects[0] ?? '')
+              if (!existing?.recovered)
+                setProject(list.find((n) => n.id === e.target.value)?.info.projects[0] ?? '')
               setAllowed([e.target.value])
             }}
           >
+            {existing?.recovered && (
+              <option value="" disabled>
+                选择承载设备
+              </option>
+            )}
             {list.map(option)}
           </select>
         </Field>

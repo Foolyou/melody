@@ -50,6 +50,27 @@ export class Registry {
     return this.db.get<Directory>('directory')!
   }
 
+  restore(spaces: Space[]) {
+    this.db.atomic(() => {
+      const initial = this.data()
+      const original = this.space(initial.spaces[0]!)
+      requireThat(
+        initial.spaces.length === 1 &&
+          !initial.users.length &&
+          !initial.keys.length &&
+          !initial.invites.length &&
+          !original.work.length &&
+          !original.sessions.length &&
+          !original.bots.length &&
+          !original.machines.length,
+        '只能恢复到新的协调端',
+      )
+      this.db.remove('index:' + original.id)
+      for (const space of spaces) this.save(space)
+      this.store({ spaces: spaces.map((s) => s.id), users: [], keys: [], invites: [] })
+    })
+  }
+
   private store(state: Directory) {
     this.db.put('directory', state)
   }

@@ -429,6 +429,12 @@ function Composer(ctx: ChatContext & { w?: PublicWork; b?: Bot }) {
       setBusy(false)
     }
   }
+  if (c.recovered)
+    return (
+      <div className="composer">
+        <p className="hint">{c.info}</p>
+      </div>
+    )
   if (c.closed || c.imported || c.desktop)
     return (
       <div className="locked">
@@ -680,9 +686,11 @@ export function Chat(ctx: ChatContext) {
           </div>
         </div>
         <Status phase={c.phase} />
-        <IconButton label="会话设置" onClick={() => open({ type: 'session' })}>
-          <Settings2 size={19} />
-        </IconButton>
+        {!c.recovered && (
+          <IconButton label="会话设置" onClick={() => open({ type: 'session' })}>
+            <Settings2 size={19} />
+          </IconButton>
+        )}
       </header>
       {parent && (
         <button className="trail" onClick={() => go(parent.session)}>
@@ -715,7 +723,7 @@ export function Chat(ctx: ChatContext) {
             </button>
           )}
           {!visible.length && c.imported && <p className="hint">此会话还没有可读取的文本消息。</p>}
-          {!visible.length && !c.desktop && !c.imported && !active(c.phase) && (
+          {!visible.length && !c.recovered && !c.desktop && !c.imported && !active(c.phase) && (
             <div className="intro">
               <Wave compact />
               <h1>{b ? '与 ' + b.name + ' 对话' : '独立会话'}</h1>

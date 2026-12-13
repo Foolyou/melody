@@ -326,6 +326,10 @@ export class Hub {
     ) {
       requireThat(me.owner, '此操作需要管理权限', 403)
     }
+    if ('session' in a && a.type !== 'seen')
+      requireThat(!sessionById(s, a.session).recovered, '恢复记录仅供查阅', 403)
+    if ('run' in a)
+      requireThat(!sessionById(s, workById(s, a.run).session).recovered, '恢复记录仅供查阅', 403)
     switch (a.type) {
       case 'newSpace':
         return { id: this.registry.newSpace(a.name, a.strict).id }
@@ -382,10 +386,11 @@ export class Hub {
         const entry: Bot = bot ? botById(s, bot) : { ...config, id: id() }
         if (bot)
           requireThat(
-            entry.host === a.host && entry.project === a.project,
+            (entry.host === a.host || !!entry.recovered) && entry.project === a.project,
             '已有 Bot 不能自动迁移或变更项目',
           )
         Object.assign(entry, config)
+        delete entry.recovered
         checkBot(s, entry)
         if (!bot) s.bots.push(entry)
         effects.push(() => s.machines.forEach((n) => this.hello(s, n)))

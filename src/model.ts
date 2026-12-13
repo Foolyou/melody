@@ -49,6 +49,7 @@ export type Bot = {
   nodes: string[]
   partners: string[]
   mainSession?: string
+  recovered?: true
 }
 export type LogEntry = {
   id: string
@@ -104,6 +105,7 @@ export type Conversation = {
   created: number
   updated: number
   closed: boolean
+  recovered?: true
   phase: Phase
   messages: LogEntry[]
   parent?: string

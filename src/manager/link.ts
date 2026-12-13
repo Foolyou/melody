@@ -5,7 +5,7 @@ import { z } from 'zod'
 import { Failure, requireThat } from '../errors.js'
 import { pairing, toManager, toServer } from '../protocol.js'
 import type { ToServer } from '../model.js'
-import { Vault } from '../storage.js'
+import { keyDirectory, Vault } from '../storage.js'
 import { Codex } from './codex.js'
 import { checkPrivatePaths } from './permissions.js'
 import { approvedRoots, Worker, type Environment } from './worker.js'
@@ -78,6 +78,7 @@ export async function startManager(options: Options) {
   const roots = approvedRoots(options.roots)
   const locked = [
     join(dirname(options.dir), 'server'),
+    keyDirectory(options.dir),
     ...(options.protect ?? []),
     ...Object.values(options.probes ?? {}).map((p) => resolve(p)),
   ]

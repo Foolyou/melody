@@ -172,7 +172,9 @@ function BotGroup({ ctx, b, items }: { ctx: Nav; b: Bot; items: PublicSession[] 
           <Avatar name={b.name} main={main} small />
           <b>{b.name}</b>
           {!host?.online || host.revoked ? (
-            <span className="muted">{host?.revoked ? '已撤销' : '离线'}</span>
+            <span className="muted">
+              {b.recovered ? '待重新授权' : host?.revoked ? '已撤销' : '离线'}
+            </span>
           ) : (
             main && <span className="main-role">主 Bot</span>
           )}

@@ -15,12 +15,18 @@
     "server": "node dist/src/cli.js server",
     "manager": "node dist/src/cli.js manager",
     "pair": "node dist/src/cli.js pair",
+    "backup": "node dist/src/cli.js backup",
+    "inspect": "node dist/src/cli.js inspect",
+    "restore": "node dist/src/cli.js restore",
+    "rotate": "node dist/src/cli.js rotate",
     "test": "npm run build && node --test dist/tests/*.test.js",
     "test:web": "playwright test",
     "audit:privacy": "node scripts/privacy.mjs",
     "verify": "npm run audit:privacy && npm test && npm run test:web"
   },
   "dependencies": {
+    "canonicalize": "5.1.0",
+    "jose": "6.3.1",
     "lucide-react": "1.91.0",
     "react": "19.3.1",
     "react-dom": "19.3.1",

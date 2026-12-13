@@ -57,6 +57,7 @@ const bot = z.strictObject({
   ...botConfig,
   id: key,
   mainSession: key.optional(),
+  recovered: z.literal(true).optional(),
 }) satisfies z.ZodType<Bot>
 
 export const pairing = z.strictObject({ code: z.string().regex(/^\d{10}$/), name: label })

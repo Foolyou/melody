@@ -1,3 +1,4 @@
+import { backup, restore, inspectBackup } from './backup.js'
 import { parseArgs } from 'node:util'
 import { createInterface } from 'node:readline/promises'
 import { Writable } from 'node:stream'
@@ -5,7 +6,7 @@ import { homedir, hostname } from 'node:os'
 import { existsSync, readFileSync } from 'node:fs'
 import { basename, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
-import { ensureDir, Vault } from './storage.js'
+import { ensureDir, keyDirectory, Vault } from './storage.js'
 import { messageOf, requireThat } from './errors.js'
 import { requireSafe } from './guard.js'
 import { startServer } from './server/http.js'
@@ -20,6 +21,10 @@ function options() {
       allowPositionals: true,
       options: {
         state: { type: 'string' },
+        archive: { type: 'string' },
+        'recovery-key-file': { type: 'string' },
+        'new-key-file': { type: 'string' },
+        role: { type: 'string' },
         listen: { type: 'string', default: '127.0.0.1' },
         port: { type: 'string', default: '7443' },
         codex: { type: 'string' },
@@ -110,6 +115,7 @@ function managerConfig() {
   checkPrivatePaths(roots, [
     agentDir,
     serverDir,
+    keyDirectory(agentDir),
     ...protect,
     ...Object.values(probes),
     ...(storageKey ? [storageKey] : []),
@@ -117,8 +123,17 @@ function managerConfig() {
   return { roots, tags, probes, protect, storageKey }
 }
 async function main() {
-  if (values.help || !['start', 'server', 'manager', 'pair', 'stop'].includes(action)) {
+  if (
+    values.help ||
+    !['start', 'server', 'manager', 'pair', 'stop', 'backup', 'restore', 'inspect', 'rotate'].includes(
+      action,
+    )
+  ) {
     console.log('melody start | server | manager | pair | stop')
+    console.log(
+      'melody backup | inspect | restore --archive <密文文件> --recovery-key-file <独立密钥文件>',
+    )
+    console.log('melody rotate --role server|manager --new-key-file <新密钥文件>')
     console.log('  --state <目录>  --listen <地址>  --port <端口>  --cert <证书>  --key <私钥文件>')
     console.log('  --url <HTTPS 地址>  --trust <证书>  --name <设备别名>')
     console.log(
@@ -127,6 +142,53 @@ async function main() {
     return
   }
   requireThat(positionals.length <= 1, '不要在命令行提供配对码')
+  if (['backup', 'inspect', 'restore'].includes(action)) {
+    const archive = values.archive,
+      key = values['recovery-key-file']
+    requireThat(archive && key, '请指定密文和恢复密钥的独立文件')
+    requireThat(action !== 'restore' || values.state, '恢复时请通过 --state 指定新目录')
+    const result =
+      action === 'inspect'
+        ? await inspectBackup(archive, key)
+        : await (action === 'backup' ? backup : restore)(
+            root,
+            archive,
+            key,
+            process.env.MELODY_SERVER_KEY_FILE,
+          )
+    console.log(
+      (
+        {
+          backup: '已备份，请离线保管恢复密钥',
+          inspect: '校验通过，请核对备份时间',
+          restore: '已恢复只读历史，请重新配对并授权设备',
+        } as Record<string, string>
+      )[action] +
+        ' · ' +
+        result.count +
+        ' 个空间 · ' +
+        result.time,
+    )
+    return
+  }
+  if (action === 'rotate') {
+    const next = values['new-key-file']
+    requireThat(
+      next && (values.role === 'server' || values.role === 'manager'),
+      '请指定角色和新密钥文件',
+    )
+    const dir = join(root, values.role)
+    requireThat(existsSync(join(dir, 'melody.sqlite')), '未找到待轮换的存储')
+    const variable = values.role === 'server' ? 'MELODY_SERVER_KEY_FILE' : 'MELODY_MANAGER_KEY_FILE'
+    const db = new Vault(dir, process.env[variable], true)
+    try {
+      db.rotate(next)
+    } finally {
+      db.close()
+    }
+    console.log('已更换存储密钥。下次启动前，请将 ' + variable + ' 指向新文件。')
+    return
+  }
   if (action === 'pair' || action === 'stop') {
     if (action === 'pair') requireThat(process.stdout.isTTY, '请在本机交互终端生成管理端配对码')
     requireThat(existsSync(join(serverDir, 'melody.sqlite')), '请先在同一数据目录启动 Server')
