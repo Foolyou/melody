@@ -1,6 +1,6 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { mkdirSync, mkdtempSync } from 'node:fs'
+import { mkdirSync, mkdtempDisposableSync } from 'node:fs'
 import { join } from 'node:path'
 import { tmpdir } from 'node:os'
 import { setImmediate as tick } from 'node:timers/promises'
@@ -14,7 +14,8 @@ import { Controlled } from './controlled.js'
 import { harness, newSession, send } from './harness.js'
 
 test('丢失接收确认、重复启动包、回复后丢线和事件重投都只执行一次', async (t) => {
-  const state = mkdtempSync(join(tmpdir(), 'melody-replay-'))
+  const dir = mkdtempDisposableSync(join(tmpdir(), 'melody-replay-'))
+  const state = dir.path
   const local = new Vault(join(state, 'local'))
   const remote = new Vault(join(state, 'remote'))
   const registry = new Registry(remote)
@@ -31,6 +32,7 @@ test('丢失接收确认、重复启动包、回复后丢线和事件重投都�
     worker.close()
     local.close()
     remote.close()
+    dir.remove()
   })
   const info = await worker.inventory()
   const user = registry.addClient('浏览器', registry.issue('owner').code).user

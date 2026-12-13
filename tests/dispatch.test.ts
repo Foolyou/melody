@@ -3,7 +3,6 @@ import assert from 'node:assert/strict'
 import { execFileSync } from 'node:child_process'
 import { mkdtempSync, utimesSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
-import { tmpdir } from 'node:os'
 import { Controlled } from './controlled.js'
 import { harness, newBot, newSession, send } from './harness.js'
 import type { Step } from '../src/model.js'
@@ -148,10 +147,12 @@ test('同一版本的真实 Git 检查、版本不符与离线未执行分别显
   t.after(() => h.close())
   const u = h.owner
   function repo(text: string) {
-    const path = mkdtempSync(join(tmpdir(), 'melody-project-'))
+    const path = mkdtempSync(join(h.root, 'repository-'))
     const git = (...args: string[]) =>
       execFileSync('git', args, { cwd: path, encoding: 'utf8', windowsHide: true })
     git('init', '-q')
+    git('config', 'core.autocrlf', 'false')
+    git('config', 'core.hooksPath', '/dev/null')
     writeFileSync(join(path, 'test.md'), text + '\n')
     git('add', 'test.md')
     git(

@@ -1,6 +1,6 @@
 import { request } from 'node:https'
 import { randomUUID } from 'node:crypto'
-import { mkdtempSync, mkdirSync } from 'node:fs'
+import { mkdtempDisposableSync, mkdirSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { setTimeout as delay } from 'node:timers/promises'
@@ -103,7 +103,8 @@ export async function harness(
     native?: boolean
   } = {},
 ) {
-  const root = options.state || mkdtempSync(join(tmpdir(), 'melody-fixture-'))
+  const temporary = options.state ? undefined : mkdtempDisposableSync(join(tmpdir(), 'melody-fixture-'))
+  const root = options.state || temporary!.path
   const project = options.project || join(root, 'project')
   mkdirSync(project, { recursive: true })
   const config = {
@@ -174,6 +175,7 @@ export async function harness(
       for (const manager of managers) manager.close()
       await delay(30)
       await server.close()
+      temporary?.remove()
     },
   }
 }

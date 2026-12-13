@@ -3,7 +3,7 @@ import assert from 'node:assert/strict'
 import { randomBytes } from 'node:crypto'
 import { join } from 'node:path'
 import { tmpdir } from 'node:os'
-import { mkdirSync, mkdtempSync, readFileSync } from 'node:fs'
+import { mkdirSync, mkdtempDisposableSync, readFileSync } from 'node:fs'
 import { DatabaseSync } from 'node:sqlite'
 import { harness, newBot, newSession, send } from './harness.js'
 import { Controlled } from './controlled.js'
@@ -39,7 +39,8 @@ test('运行时只继承启动所需的本地配置，凭据与敏感字段不�
 })
 
 test('密文被修改后拒绝读取，不能将其他记录替换到当前记录', () => {
-  const dir = mkdtempSync(join(tmpdir(), 'melody-vault-'))
+  using fixture = mkdtempDisposableSync(join(tmpdir(), 'melody-vault-'))
+  const dir = fixture.path
   const vault = new Vault(dir)
   vault.put('left', { message: 'first' })
   vault.put('right', { message: 'second' })
@@ -53,7 +54,8 @@ test('密文被修改后拒绝读取，不能将其他记录替换到当前记�
 })
 
 test('原生只读导入按授权目录和来源过滤，逐页获取历史时不会调用执行方法', async () => {
-  const cwd = mkdtempSync(join(tmpdir(), 'melody-history-'))
+  using fixture = mkdtempDisposableSync(join(tmpdir(), 'melody-history-'))
+  const cwd = fixture.path
   const second = join(cwd, 'sub')
   mkdirSync(second)
   const job: Assignment = {
@@ -144,7 +146,8 @@ test('原生只读导入按授权目录和来源过滤，逐页获取历史时�
 })
 
 test('运行时工作根、审批人、联网权限与写入策略必须全部一致', () => {
-  const dir = mkdtempSync(join(tmpdir(), 'melody-profile-'))
+  using fixture = mkdtempDisposableSync(join(tmpdir(), 'melody-profile-'))
+  const dir = fixture.path
   assert.equal(commandDirectory(dir, tmpdir()), false)
   assert.equal(commandDirectory(dir, dir), true)
   const result = {
