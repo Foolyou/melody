@@ -6,6 +6,7 @@ import { Failure, requireThat } from '../errors.js'
 import { pairing, toManager, toServer } from '../protocol.js'
 import type { ToServer } from '../model.js'
 import { keyDirectory, Vault } from '../storage.js'
+import { tlsPolicy } from '../tls-policy.js'
 import { Codex } from './codex.js'
 import { checkPrivatePaths } from './permissions.js'
 import { approvedRoots, Worker, type Environment } from './worker.js'
@@ -37,7 +38,7 @@ function register(options: Options, code: string) {
         method: 'POST',
         headers: { 'content-type': 'application/json', 'x-melody': '1' },
         ca: options.ca,
-        minVersion: 'TLSv1.2',
+        ...tlsPolicy(),
         timeout: 10000,
       },
       (res) => {
@@ -159,7 +160,7 @@ export async function startManager(options: Options) {
     const ws = new WebSocket(dest, {
       ca: options.ca,
       headers: { authorization: 'Bearer ' + bound.token },
-      minVersion: 'TLSv1.2',
+      ...tlsPolicy(),
       handshakeTimeout: 10000,
       perMessageDeflate: false,
       maxPayload: 4 * 1024 * 1024,

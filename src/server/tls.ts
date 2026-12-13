@@ -32,12 +32,13 @@ export async function tlsFiles(
   }
   if (!customCert && !customKey && !existsSync(certFile) && !existsSync(keyFile)) {
     const generated = await generate([{ name: 'commonName', value: 'Melody' }], {
-      algorithm: 'sha256',
-      keySize: 2048,
+      algorithm: 'sha384',
+      keyType: 'ec',
+      curve: 'P-384',
       notAfterDate: new Date(Date.now() + 360 * 86400000),
       extensions: [
         { name: 'basicConstraints', cA: false, critical: true },
-        { name: 'keyUsage', digitalSignature: true, keyEncipherment: true },
+        { name: 'keyUsage', digitalSignature: true },
         { name: 'extKeyUsage', serverAuth: true },
         {
           name: 'subjectAltName',

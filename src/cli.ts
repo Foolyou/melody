@@ -35,6 +35,7 @@ function options() {
         project: { type: 'string', multiple: true },
         capability: { type: 'string', multiple: true },
         name: { type: 'string', default: '本机' },
+        'require-pq': { type: 'boolean' },
         native: { type: 'boolean' },
         write: { type: 'boolean' },
         help: { type: 'boolean', short: 'h' },
@@ -134,7 +135,9 @@ async function main() {
       'melody backup | inspect | restore --archive <密文文件> --recovery-key-file <独立密钥文件>',
     )
     console.log('melody rotate --role server|manager --new-key-file <新密钥文件>')
-    console.log('  --state <目录>  --listen <地址>  --port <端口>  --cert <证书>  --key <私钥文件>')
+    console.log(
+      '  --state <目录>  --listen <地址>  --port <端口>  --cert <证书>  --key <私钥文件>  --require-pq',
+    )
     console.log('  --url <HTTPS 地址>  --trust <证书>  --name <设备别名>')
     console.log(
       '  --project <代号=本机目录>  --capability <名称[=本机状态文件]>  --codex <可执行文件>  --write  --native',
@@ -229,9 +232,13 @@ async function main() {
       cert: values.cert,
       key: values.key,
       storageKey: process.env.MELODY_SERVER_KEY_FILE,
+      requirePQ: values['require-pq'],
       onLocalStop: stop,
     })
     tasks.push(() => server!.close())
+    console.log(
+      values['require-pq'] ? 'TLS 1.3 · 强制混合密钥协商' : 'TLS 1.3 · 优先混合密钥协商，兼容传统浏览器',
+    )
     console.log('Melody 已启动 · HTTPS 端口 ' + server.port)
     if (!values.cert) console.log('Server 证书文件  ' + basename(server.certFile))
     console.log('证书 SHA-256  ' + server.fingerprint)

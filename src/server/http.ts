@@ -11,6 +11,7 @@ import { Vault } from '../storage.js'
 import { Registry } from './registry.js'
 import { Hub } from './hub.js'
 import { localControl } from './local.js'
+import { tlsPolicy } from '../tls-policy.js'
 import { tlsFiles } from './tls.js'
 
 const cookieName = '__Host-melody'
@@ -91,6 +92,7 @@ type Options = {
   cert?: string
   key?: string
   storageKey?: string
+  requirePQ?: boolean
   onLocalStop?: () => Promise<void>
 }
 
@@ -200,7 +202,7 @@ export async function startServer(options: Options) {
     {
       key: tls.key,
       cert: tls.cert,
-      minVersion: 'TLSv1.2',
+      ...tlsPolicy(!!options.requirePQ),
       requestTimeout: 30000,
       headersTimeout: 10000,
     },
