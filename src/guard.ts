@@ -7,7 +7,7 @@ const secret =
 const systemPaths = /(?:[a-z]:[\\/]+users[\\/]+|\/(?:home|Users)\/)[^/\s\\]+/gi
 const privateIPv4 = /\b(?:10\.\d{1,3}|192\.168|172\.(?:1[6-9]|2\d|3[01]))\.\d{1,3}\.\d{1,3}\b/g
 const localMail =
-  /[a-z\d._%+-]+@(?![\w.-]+\.invalid\b|(?:[\w.-]+\.)?example\.(?:com|net|org)\b)[\w.-]+\.[a-z]{2,}\b/gi
+  /(?<![a-z\d._%+-])[a-z\d._%+-]+@(?![\w.-]+\.invalid\b|(?:[\w.-]+\.)?example\.(?:com|net|org)\b)[\w.-]+\.[a-z]{2,}\b/gi
 const hardware = /\b(?:[\da-f]{2}:){5}[\da-f]{2}\b/gi
 const machine = hostname()
 const namePattern =

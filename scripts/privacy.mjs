@@ -9,7 +9,7 @@ const patterns = [
   ['设备地址', /\b(?:[\da-f]{2}:){5}[\da-f]{2}\b/i],
   [
     '邮箱',
-    /[a-z\d._%+-]+@(?![\w.-]+\.invalid\b|(?:[\w.-]+\.)?example\.(?:com|org|net)\b)[\w.-]+\.[a-z]{2,}\b/i,
+    /(?<![a-z\d._%+-])[a-z\d._%+-]+@(?![\w.-]+\.invalid\b|(?:[\w.-]+\.)?example\.(?:com|org|net)\b)[\w.-]+\.[a-z]{2,}\b/i,
   ],
   ['密钥材料', /-----BEGIN [A-Z ]*(?:PRIVATE KEY|CERTIFICATE)-----/],
   [
