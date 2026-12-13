@@ -6,7 +6,7 @@ import { mkdtempDisposableSync } from 'node:fs'
 import { join } from 'node:path'
 import { tmpdir } from 'node:os'
 import { type AppServer, Codex } from '../src/manager/codex.js'
-import type { Json, RpcId } from '../src/manager/rpc.js'
+import { CodexTransport, type Json, type RpcId } from '../src/manager/rpc.js'
 import { id, Vault } from '../src/storage.js'
 import type { Assignment, Update } from '../src/model.js'
 
@@ -170,3 +170,48 @@ test('准备会话时可以撤回，稍后返回的初始化结果不能触发�
   await delay(0)
   assert.ok(!f.commands.includes('turn/start'))
 })
+
+if (process.platform === 'win32') {
+  test(
+    'Manager 在初始化期间关闭，随进程启动的 Windows 辅助进程也退出',
+    { timeout: 15000 },
+    async (t) => {
+      const source = `
+      const spawn = require('node:child_process').spawn
+      const lines = require('node:readline').createInterface({input:process.stdin})
+      lines.on('line',data=>{
+        const value=JSON.parse(data)
+        if(value.method==='initialize')console.log(JSON.stringify({id:value.id,result:{}}))
+        if(value.method==='thread/start'){
+          const child=spawn(process.execPath,['-e','setTimeout(()=>{},10000)'],{windowsHide:true,stdio:'ignore'})
+          child.on('spawn',()=>console.log(JSON.stringify({method:'lab/ready',params:{pid:child.pid}})))
+        }
+      })
+    `
+      const rpc = new CodexTransport(tmpdir(), process.execPath, ['-e', source])
+      t.after(() => rpc.stop())
+      await rpc.ready
+      const pid = new Promise<number>((resolve) => {
+        rpc.notify = (method, params) => {
+          if (method === 'lab/ready' && typeof params.pid === 'number') resolve(params.pid)
+        }
+      })
+      const result = assert.rejects(rpc.call('thread/start', {}), /已结束/)
+      const child = await pid
+      const live = () => {
+        try {
+          process.kill(child, 0)
+          return true
+        } catch {
+          return false
+        }
+      }
+      assert.ok(live())
+      rpc.stop()
+      await result
+      const limit = Date.now() + 5000
+      while (live() && Date.now() < limit) await delay(40)
+      assert.ok(!live())
+    },
+  )
+}

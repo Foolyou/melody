@@ -1,4 +1,5 @@
-import { spawn, type ChildProcessWithoutNullStreams } from 'node:child_process'
+import { execFile, spawn, type ChildProcessWithoutNullStreams } from 'node:child_process'
+import { join } from 'node:path'
 import { createInterface } from 'node:readline'
 import { Failure } from '../errors.js'
 
@@ -14,7 +15,12 @@ const standardEnvironment =
 export function runtimeEnvironment(source: NodeJS.ProcessEnv = process.env) {
   return Object.fromEntries(Object.entries(source).filter(([k]) => standardEnvironment.test(k)))
 }
-type Reply = { ok: (v: Json) => void; fail: (err: Failure) => void; timer: NodeJS.Timeout }
+type Reply = {
+  method: string
+  ok: (v: Json) => void
+  fail: (err: Failure) => void
+  timer: NodeJS.Timeout
+}
 
 export class CodexTransport {
   private process: ChildProcessWithoutNullStreams
@@ -52,6 +58,7 @@ export class CodexTransport {
   }
 
   private parse(msg: Json) {
+    if (this.ended) return
     if (typeof msg.method === 'string') {
       const request = typeof msg.id === 'string' || typeof msg.id === 'number' ? msg.id : undefined
       this.notify(msg.method, object(msg.params), request)
@@ -81,7 +88,7 @@ export class CodexTransport {
         this.pending.delete(id)
         fail(new Failure('Codex 响应超时，请核对原任务'))
       }, timeout)
-      this.pending.set(id, { ok, fail, timer })
+      this.pending.set(id, { method, ok, fail, timer })
       this.send({ id, method, params })
     })
   }
@@ -94,18 +101,38 @@ export class CodexTransport {
   stop() {
     if (this.ended) return
     this.ended = true
+    const initializing = [...this.pending.values()].some(
+      (entry) => entry.method === 'thread/start' || entry.method === 'thread/resume',
+    )
     for (const entry of this.pending.values()) {
       clearTimeout(entry.timer)
       entry.fail(new Failure('Codex 连接已结束'))
     }
     this.pending.clear()
-    this.process.stdin.end()
-    this.process.stdout.destroy()
-    this.process.stderr.destroy()
-    if (this.process.exitCode === null)
-      setTimeout(() => {
-        if (this.process.exitCode === null) this.process.kill()
-      }, 3000).unref()
+    const alive = () => this.process.exitCode === null && this.process.signalCode === null
+    const finish = () => {
+      this.process.stdin.end()
+      this.process.stdout.destroy()
+      this.process.stderr.destroy()
+      if (alive())
+        setTimeout(() => {
+          if (alive()) this.process.kill()
+        }, 3000).unref()
+    }
+    if (
+      process.platform === 'win32' &&
+      process.env.SystemRoot &&
+      initializing &&
+      this.process.pid &&
+      alive()
+    ) {
+      execFile(
+        join(process.env.SystemRoot, 'System32', 'taskkill.exe'),
+        ['/T', '/F', '/PID', String(this.process.pid)],
+        { windowsHide: true, timeout: 8000 },
+        finish,
+      )
+    } else finish()
     this.onEnd()
   }
 }
