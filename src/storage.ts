@@ -1,0 +1,85 @@
+import { createCipheriv, createDecipheriv, createHash, randomBytes, randomUUID } from 'node:crypto'
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
+import { join } from 'node:path'
+import { DatabaseSync } from 'node:sqlite'
+
+export const id = () => randomUUID()
+export const ticket = () => randomBytes(32).toString('base64url')
+export const hash = (value: string) => createHash('sha256').update(value).digest('hex')
+
+export function ensureDir(path: string) {
+  mkdirSync(path, { recursive: true, mode: 0o700 })
+  return path
+}
+
+export function loadKey(path: string) {
+  if (!existsSync(path)) writeFileSync(path, randomBytes(32), { flag: 'wx', mode: 0o600 })
+  const key = readFileSync(path)
+  if (key.length !== 32) throw new Error('存储密钥长度不正确')
+  return key
+}
+
+export class Vault {
+  private readonly db: DatabaseSync
+  private readonly key: Buffer
+
+  constructor(dir: string, keyFile?: string) {
+    ensureDir(dir)
+    this.key = loadKey(keyFile ?? join(dir, 'storage.key'))
+    this.db = new DatabaseSync(join(dir, 'melody.sqlite'))
+    this.db.exec(`
+      PRAGMA journal_mode=WAL;
+      PRAGMA synchronous=FULL;
+      PRAGMA busy_timeout=5000;
+      CREATE TABLE IF NOT EXISTS records (id TEXT PRIMARY KEY, payload BLOB NOT NULL) STRICT;
+    `)
+  }
+
+  get<T>(name: string): T | undefined {
+    const row = this.db.prepare('SELECT payload FROM records WHERE id=?').get(name)
+    if (!row) return
+    const raw = Buffer.from(row.payload as Uint8Array)
+    const decipher = createDecipheriv('aes-256-gcm', this.key, raw.subarray(0, 12))
+    decipher.setAAD(Buffer.from(name))
+    decipher.setAuthTag(raw.subarray(12, 28))
+    return JSON.parse(Buffer.concat([decipher.update(raw.subarray(28)), decipher.final()]).toString())
+  }
+
+  put(name: string, value: unknown) {
+    const iv = randomBytes(12)
+    const cipher = createCipheriv('aes-256-gcm', this.key, iv)
+    cipher.setAAD(Buffer.from(name))
+    const bytes = Buffer.concat([cipher.update(JSON.stringify(value)), cipher.final()])
+    this.db
+      .prepare('INSERT OR REPLACE INTO records VALUES (?,?)')
+      .run(name, Buffer.concat([iv, cipher.getAuthTag(), bytes]))
+  }
+
+  list(prefix: string) {
+    return this.db
+      .prepare('SELECT id FROM records WHERE substr(id,1,length(?))=? ORDER BY rowid')
+      .all(prefix, prefix)
+      .map((r) => String(r.id))
+  }
+
+  remove(name: string) {
+    this.db.prepare('DELETE FROM records WHERE id=?').run(name)
+  }
+
+  atomic<T>(fn: () => T): T {
+    if (this.db.isTransaction) return fn()
+    this.db.exec('BEGIN IMMEDIATE')
+    try {
+      const result = fn()
+      this.db.exec('COMMIT')
+      return result
+    } catch (error) {
+      this.db.exec('ROLLBACK')
+      throw error
+    }
+  }
+
+  close() {
+    this.db.close()
+  }
+}
