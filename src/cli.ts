@@ -2,8 +2,8 @@ import { parseArgs } from 'node:util'
 import { createInterface } from 'node:readline/promises'
 import { Writable } from 'node:stream'
 import { homedir, hostname } from 'node:os'
-import { readFileSync } from 'node:fs'
-import { join, resolve } from 'node:path'
+import { existsSync, readFileSync } from 'node:fs'
+import { basename, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { ensureDir, Vault } from './storage.js'
 import { messageOf, requireThat } from './errors.js'
@@ -90,6 +90,7 @@ async function main() {
   requireThat(positionals.length <= 1, '不要在命令行提供配对码')
   if (action === 'pair') {
     requireThat(process.stdout.isTTY, '请在本机交互终端生成管理端配对码')
+    requireThat(existsSync(join(serverDir, 'melody.sqlite')), '请先在同一数据目录启动 Server')
     const db = new Vault(serverDir, process.env.MELODY_SERVER_KEY_FILE)
     const registry = new Registry(db)
     showCode(registry.issue('owner').code)
@@ -97,8 +98,10 @@ async function main() {
     return
   }
   requireThat(!values.url || action === 'manager', '远端地址只适用于独立 Manager')
+  requireThat(!values.trust || action === 'manager', '仅独立 Manager 需要指定信任证书')
+  requireThat(action !== 'manager' || !!values.url, '请通过 --url 指定 Server 的 HTTPS 地址')
   const port = Number(values.port)
-  requireThat(Number.isInteger(port) && port > 0 && port < 65536, '端口无效')
+  requireThat(Number.isInteger(port) && port >= 0 && port < 65536, '端口无效')
   const host = values.listen
   requireThat(Boolean(values.cert) === Boolean(values.key), '证书和私钥文件需同时提供')
   requireSafe(values.name)
@@ -116,6 +119,7 @@ async function main() {
     })
     tasks.push(() => server!.close())
     console.log('Melody 已启动 · HTTPS 端口 ' + server.port)
+    if (!values.cert) console.log('Server 证书文件  ' + basename(server.certFile))
     console.log('证书 SHA-256  ' + server.fingerprint)
     if (process.stdout.isTTY) showCode(server.issue('owner').code)
     else showCode('')
@@ -144,7 +148,7 @@ async function main() {
         probes[tag] = resolve(filename)
       }
     }
-    const localHost = host === '0.0.0.0' ? '127.0.0.1' : host
+    const localHost = host === '0.0.0.0' ? '127.0.0.1' : host === '::' ? '::1' : host
     const manager = await startManager({
       dir: agentDir,
       storageKey: process.env.MELODY_MANAGER_KEY_FILE,
@@ -157,7 +161,11 @@ async function main() {
       native: !!values.native,
       url:
         values.url ||
-        'https://' + (localHost.includes(':') ? '[' + localHost + ']' : localHost) + ':' + port,
+        'https://' +
+          (localHost.includes(':') ? '[' + localHost + ']' : localHost) +
+          ':' +
+          (local?.port ?? port),
+      localSpace: local?.initial(),
       ca: values.trust ? readFileSync(values.trust) : local?.cert,
       enroll: local ? async () => local.issue('node', local.initial()).code : joinCode,
       status: (state) => console.log('Manager · ' + state),

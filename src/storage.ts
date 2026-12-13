@@ -2,7 +2,7 @@ import { createCipheriv, createDecipheriv, createHash, randomBytes, randomUUID }
 import { existsSync, mkdirSync, readFileSync, writeFileSync, statSync } from 'node:fs'
 import { join } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
-import { requireThat } from './errors.js'
+import { Failure, requireThat } from './errors.js'
 
 export const id = () => randomUUID()
 export const ticket = () => randomBytes(32).toString('base64url')
@@ -29,19 +29,35 @@ export class Vault {
   private readonly db: DatabaseSync
   private readonly key: Buffer
 
-  constructor(dir: string, keyFile?: string) {
+  private readonly lock?: DatabaseSync
+
+  constructor(dir: string, keyFile?: string, exclusive = false) {
     ensureDir(dir)
     const key = keyFile ?? join(dir, 'storage.key')
     const file = join(dir, 'melody.sqlite')
     requireThat(!existsSync(file) || existsSync(key), '缺少原存储密钥，请先恢复密钥文件')
     this.key = loadKey(key)
-    this.db = new DatabaseSync(file)
-    this.db.exec(`
+    if (exclusive) {
+      this.lock = new DatabaseSync(join(dir, 'instance.sqlite'))
+      try {
+        this.lock.exec('PRAGMA busy_timeout=0; BEGIN EXCLUSIVE')
+      } catch {
+        this.lock.close()
+        throw new Failure('此数据目录已被另一个实例使用，请先停止原进程或更换目录')
+      }
+    }
+    try {
+      this.db = new DatabaseSync(file)
+      this.db.exec(`
       PRAGMA journal_mode=WAL;
       PRAGMA synchronous=FULL;
       PRAGMA busy_timeout=5000;
       CREATE TABLE IF NOT EXISTS records (id TEXT PRIMARY KEY, payload BLOB NOT NULL) STRICT;
     `)
+    } catch (error) {
+      this.lock?.close()
+      throw error
+    }
   }
 
   get<T>(name: string): T | undefined {
@@ -90,5 +106,6 @@ export class Vault {
 
   close() {
     this.db.close()
+    this.lock?.close()
   }
 }

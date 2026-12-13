@@ -94,7 +94,7 @@ type Options = {
 
 export async function startServer(options: Options) {
   const tls = await tlsFiles(options.dir, options.cert, options.key, options.host)
-  const db = new Vault(options.dir, options.storageKey)
+  const db = new Vault(options.dir, options.storageKey, true)
   const registry = new Registry(db)
   const hub = new Hub(registry)
   const watchers = new Map<ServerResponse, { client: string; sid: string }>()
@@ -254,10 +254,20 @@ export async function startServer(options: Options) {
     }
   }, 12000)
   timer.unref()
-  await new Promise<void>((resolve, reject) => {
-    server.once('error', reject)
-    server.listen(options.port, options.host, () => resolve())
-  })
+  try {
+    await new Promise<void>((resolve, reject) => {
+      server.once('error', reject)
+      server.listen(options.port, options.host, () => {
+        server.off('error', reject)
+        resolve()
+      })
+    })
+  } catch (err) {
+    clearInterval(timer)
+    streams.close()
+    db.close()
+    throw err
+  }
   const address = server.address()
   requireThat(address && typeof address !== 'string', '无法启动服务')
   return {

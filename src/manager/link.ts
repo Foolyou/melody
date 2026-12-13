@@ -18,6 +18,7 @@ type Options = Environment & {
   name: string
   url: string
   ca?: Buffer
+  localSpace?: string
   enroll?: () => Promise<string>
   engine?: (db: Vault) => Engine
   interval?: number
@@ -72,7 +73,7 @@ export async function startManager(options: Options) {
       url.pathname === '/',
     '请使用不含凭据的 HTTPS 服务地址',
   )
-  const db = new Vault(options.dir, options.storageKey)
+  const db = new Vault(options.dir, options.storageKey, true)
   const key = 'registration'
   let identity = db.get<Credentials & { origin: string }>(key)
   const locked = [
@@ -83,8 +84,14 @@ export async function startManager(options: Options) {
   const engine = options.engine?.(db) ?? new Codex(db, options.dir, options.write, options.codex, locked)
   let worker: Worker
   try {
-    if (identity)
-      requireThat(identity.origin === url.origin, '该目录已经配对到另一服务，请使用独立的本地目录')
+    if (identity && identity.origin !== url.origin) {
+      requireThat(
+        options.localSpace === identity.space && options.ca,
+        '该目录已经配对到另一服务，请使用独立的本地目录',
+      )
+      identity = { ...identity, origin: url.origin }
+      db.put(key, identity)
+    }
     worker = new Worker(db, engine, options)
     if (!identity) {
       requireThat(options.enroll, '请先配对设备')

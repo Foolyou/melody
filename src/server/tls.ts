@@ -3,7 +3,8 @@ import { existsSync, readFileSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { isIP } from 'node:net'
 import { generate } from 'selfsigned'
-import { ensureDir } from '../storage.js'
+import { requireThat } from '../errors.js'
+import { ensureDir, hash } from '../storage.js'
 
 export async function tlsFiles(
   dir: string,
@@ -12,10 +13,24 @@ export async function tlsFiles(
   host = '127.0.0.1',
 ) {
   ensureDir(dir)
-  const certFile = customCert ?? join(dir, 'server.crt')
-  const keyFile = customKey ?? join(dir, 'server.key')
+  requireThat(!!customCert === !!customKey, '证书和私钥文件需同时提供')
+  let certFile = customCert ?? join(dir, 'server.crt')
+  let keyFile = customKey ?? join(dir, 'server.key')
+  const address = host === '0.0.0.0' ? '127.0.0.1' : host === '::' ? '::1' : host
+  if (!customCert) {
+    const checked = new Set<string>()
+    while (existsSync(certFile)) {
+      requireThat(!checked.has(certFile), '请核对已保存的证书和系统时间')
+      checked.add(certFile)
+      const previous = new X509Certificate(readFileSync(certFile))
+      const matches = isIP(address) ? previous.checkIP(address) : previous.checkHost(address)
+      if (matches && previous.validToDate.getTime() > Date.now()) break
+      const name = 'server-' + hash(address + previous.fingerprint256).slice(0, 16)
+      certFile = join(dir, name + '.crt')
+      keyFile = join(dir, name + '.key')
+    }
+  }
   if (!customCert && !customKey && !existsSync(certFile) && !existsSync(keyFile)) {
-    const hosts = host === '0.0.0.0' || host === '::' ? [] : [host]
     const generated = await generate([{ name: 'commonName', value: 'Melody' }], {
       algorithm: 'sha256',
       keySize: 2048,
@@ -27,7 +42,7 @@ export async function tlsFiles(
         {
           name: 'subjectAltName',
           altNames: [
-            ...[...new Set(['localhost', '127.0.0.1', ...hosts])].map((value) =>
+            ...[...new Set(['localhost', '127.0.0.1', '::1', address])].map((value) =>
               isIP(value) ? { type: 7 as const, ip: value } : { type: 2 as const, value },
             ),
           ],
@@ -39,6 +54,11 @@ export async function tlsFiles(
   }
   const cert = readFileSync(certFile)
   const key = readFileSync(keyFile)
-  const fingerprint = new X509Certificate(cert).fingerprint256
+  const certificate = new X509Certificate(cert)
+  requireThat(
+    certificate.validFromDate.getTime() <= Date.now() && certificate.validToDate.getTime() > Date.now(),
+    '证书不在有效期，请核对证书和系统时间',
+  )
+  const fingerprint = certificate.fingerprint256
   return { cert, key, fingerprint, certFile }
 }

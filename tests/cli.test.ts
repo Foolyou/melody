@@ -1,0 +1,130 @@
+import { test } from 'node:test'
+import assert from 'node:assert/strict'
+import { spawn } from 'node:child_process'
+import { X509Certificate } from 'node:crypto'
+import { mkdtempDisposableSync, readFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { setTimeout as delay } from 'node:timers/promises'
+import { Registry } from '../src/server/registry.js'
+import { tlsFiles } from '../src/server/tls.js'
+import { Vault } from '../src/storage.js'
+import { Client } from './harness.js'
+
+function boot(state: string) {
+  const env = { ...process.env }
+  delete env.MELODY_MANAGER_KEY_FILE
+  delete env.MELODY_SERVER_KEY_FILE
+  const child = spawn(
+    process.execPath,
+    [
+      'dist/src/cli.js',
+      'start',
+      '--state',
+      state,
+      '--port',
+      '0',
+      '--codex',
+      join(state, 'missing-runtime'),
+    ],
+    { env, stdio: ['ignore', 'pipe', 'pipe'], windowsHide: true },
+  )
+  let message = ''
+  child.stdout.setEncoding('utf8')
+  child.stderr.setEncoding('utf8')
+  child.stdout.on('data', (part) => (message += part))
+  child.stderr.on('data', (part) => (message += part))
+  const finished = new Promise<number | null>((resolve) => child.once('close', resolve))
+  return {
+    async connect() {
+      const start = Date.now()
+      while (!message.includes('已连接到 Server')) {
+        assert.ok(child.exitCode === null && Date.now() - start < 20000, '启动未成功')
+        await delay(50)
+      }
+      assert.ok(!/\d{10}/.test(message), '管道输出不得包含配对码')
+      const port = message.match(/HTTPS 端口 (\d+)/)?.[1]
+      assert.ok(port && Number(port) > 0)
+      const dir = join(state, 'server')
+      const db = new Vault(dir)
+      try {
+        const address = 'https://127.0.0.1:' + port
+        const code = new Registry(db).issue('owner').code
+        const client = new Client(address, readFileSync(join(dir, 'server.crt')))
+        await client.pair(code)
+        const v = await client.until((v) => v.space.machines[0]?.online === true)
+        assert.equal(v.space.machines.length, 1)
+        assert.equal(v.space.machines[0]!.info.runtime, 'missing')
+        return { client, node: v.space.machines[0]! }
+      } finally {
+        db.close()
+      }
+    },
+    async stop() {
+      if (child.exitCode === null) child.kill()
+      await finished
+    },
+    async conflict() {
+      assert.equal(await finished, 1)
+      assert.match(message, /另一个实例/)
+    },
+  }
+}
+
+test(
+  '命令行同机部署不在管道输出凭据，同一目录互斥，重启保留原设备和授权',
+  { timeout: 50000 },
+  async () => {
+    const state = mkdtempDisposableSync(join(tmpdir(), 'melody-cli-'))
+    let app = boot(state.path)
+    try {
+      const original = await app.connect()
+      await original.client.action({
+        type: 'manage',
+        node: original.node.id,
+        allowModel: false,
+        allowNative: false,
+        busy: false,
+        tags: [],
+      })
+      const duplicate = boot(state.path)
+      try {
+        await duplicate.conflict()
+      } finally {
+        await duplicate.stop()
+      }
+      assert.equal((await original.client.view()).space.machines[0]!.online, true)
+      await app.stop()
+      app = boot(state.path)
+      const restored = await app.connect()
+      assert.equal(restored.node.id, original.node.id)
+      assert.equal(restored.node.approved, true)
+      assert.equal(restored.node.allowModel, false)
+      assert.equal(restored.node.info.native, false)
+      assert.equal(restored.node.info.write, false)
+      assert.deepEqual(restored.node.info.projects, ['inbox'])
+    } finally {
+      await app.stop()
+      state.remove()
+    }
+  },
+)
+
+test('监听地址改变时匹配新证书，切回原入口仍沿用原证书', async () => {
+  const state = mkdtempDisposableSync(join(tmpdir(), 'melody-tls-'))
+  try {
+    const base = await tlsFiles(state.path)
+    const domain = 'melody.example.invalid'
+    const local = await tlsFiles(state.path, undefined, undefined, domain)
+    assert.notEqual(local.fingerprint, base.fingerprint)
+    assert.equal(new X509Certificate(local.cert).checkHost(domain), domain)
+    assert.equal(
+      (await tlsFiles(state.path, undefined, undefined, domain)).fingerprint,
+      local.fingerprint,
+    )
+    assert.equal((await tlsFiles(state.path)).fingerprint, base.fingerprint)
+    assert.equal(new X509Certificate(base.cert).checkIP('::1'), '::1')
+  } finally {
+    state.remove()
+  }
+})
