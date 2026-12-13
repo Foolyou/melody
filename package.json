@@ -11,6 +11,7 @@
     "build": "npm run check && tsc -p tsconfig.node.json && vite build",
     "check": "tsc -p tsconfig.json --noEmit",
     "start": "node dist/src/cli.js start",
+    "stop": "node dist/src/cli.js stop",
     "server": "node dist/src/cli.js server",
     "manager": "node dist/src/cli.js manager",
     "pair": "node dist/src/cli.js pair",

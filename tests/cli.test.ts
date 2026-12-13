@@ -1,6 +1,7 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { spawn } from 'node:child_process'
+import { spawn, execFile } from 'node:child_process'
+import { promisify } from 'node:util'
 import { X509Certificate } from 'node:crypto'
 import { mkdtempDisposableSync, readFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
@@ -64,6 +65,15 @@ function boot(state: string) {
       if (child.exitCode === null) child.kill()
       await finished
     },
+    async shutdown() {
+      const { stdout } = await promisify(execFile)(
+        process.execPath,
+        ['dist/src/cli.js', 'stop', '--state', state],
+        { env, windowsHide: true, timeout: 15000 },
+      )
+      assert.match(stdout, /本机 Server 已停止/)
+      assert.equal(await finished, 0)
+    },
     async conflict() {
       assert.equal(await finished, 1)
       assert.match(message, /另一个实例/)
@@ -72,7 +82,7 @@ function boot(state: string) {
 }
 
 test(
-  '命令行同机部署不在管道输出凭据，同一目录互斥，重启保留原设备和授权',
+  '命令行同机部署不在管道输出凭据，同一目录互斥，重启保留原设备和授权，可从本机正常停止',
   { timeout: 50000 },
   async () => {
     const state = mkdtempDisposableSync(join(tmpdir(), 'melody-cli-'))
@@ -103,6 +113,8 @@ test(
       assert.equal(restored.node.info.native, false)
       assert.equal(restored.node.info.write, false)
       assert.deepEqual(restored.node.info.projects, ['inbox'])
+      await app.shutdown()
+      await assert.rejects(restored.client.view())
     } finally {
       await app.stop()
       state.remove()

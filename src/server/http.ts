@@ -10,6 +10,7 @@ import { envelope, pairing, toServer } from '../protocol.js'
 import { Vault } from '../storage.js'
 import { Registry } from './registry.js'
 import { Hub } from './hub.js'
+import { localControl } from './local.js'
 import { tlsFiles } from './tls.js'
 
 const cookieName = '__Host-melody'
@@ -90,6 +91,7 @@ type Options = {
   cert?: string
   key?: string
   storageKey?: string
+  onLocalStop?: () => Promise<void>
 }
 
 export async function startServer(options: Options) {
@@ -134,7 +136,11 @@ export async function startServer(options: Options) {
     )
     requireThat(
       !req.headers['sec-fetch-site'] ||
-        ['none', 'same-origin'].includes(String(req.headers['sec-fetch-site'])),
+        ['none', 'same-origin'].includes(String(req.headers['sec-fetch-site'])) ||
+        (req.method === 'GET' &&
+          req.url === '/' &&
+          req.headers['sec-fetch-mode'] === 'navigate' &&
+          req.headers['sec-fetch-dest'] === 'document'),
       '请从本机入口打开',
       403,
     )
@@ -270,6 +276,7 @@ export async function startServer(options: Options) {
   }
   const address = server.address()
   requireThat(address && typeof address !== 'string', '无法启动服务')
+  const releaseControl = options.onLocalStop ? localControl(db, options.onLocalStop) : undefined
   return {
     port: address.port,
     cert: tls.cert,
@@ -285,6 +292,7 @@ export async function startServer(options: Options) {
       const done = new Promise<void>((resolve) => server.close(() => resolve()))
       server.closeAllConnections()
       await Promise.all([stopped, done])
+      releaseControl?.()
       db.close()
     },
   }

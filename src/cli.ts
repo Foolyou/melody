@@ -9,6 +9,7 @@ import { ensureDir, Vault } from './storage.js'
 import { messageOf, requireThat } from './errors.js'
 import { requireSafe } from './guard.js'
 import { startServer } from './server/http.js'
+import { stopServer } from './server/local.js'
 import { Registry } from './server/registry.js'
 import { startManager } from './manager/link.js'
 
@@ -78,8 +79,8 @@ async function joinCode() {
   }
 }
 async function main() {
-  if (values.help || !['start', 'server', 'manager', 'pair'].includes(action)) {
-    console.log('melody start | server | manager | pair')
+  if (values.help || !['start', 'server', 'manager', 'pair', 'stop'].includes(action)) {
+    console.log('melody start | server | manager | pair | stop')
     console.log('  --state <目录>  --listen <地址>  --port <端口>  --cert <证书>  --key <私钥文件>')
     console.log('  --url <HTTPS 地址>  --trust <证书>  --name <设备别名>')
     console.log(
@@ -88,13 +89,21 @@ async function main() {
     return
   }
   requireThat(positionals.length <= 1, '不要在命令行提供配对码')
-  if (action === 'pair') {
-    requireThat(process.stdout.isTTY, '请在本机交互终端生成管理端配对码')
+  if (action === 'pair' || action === 'stop') {
+    if (action === 'pair') requireThat(process.stdout.isTTY, '请在本机交互终端生成管理端配对码')
     requireThat(existsSync(join(serverDir, 'melody.sqlite')), '请先在同一数据目录启动 Server')
     const db = new Vault(serverDir, process.env.MELODY_SERVER_KEY_FILE)
-    const registry = new Registry(db)
-    showCode(registry.issue('owner').code)
-    db.close()
+    try {
+      if (action === 'stop') {
+        await stopServer(db)
+        console.log('本机 Server 已停止')
+      } else {
+        const registry = new Registry(db)
+        showCode(registry.issue('owner').code)
+      }
+    } finally {
+      db.close()
+    }
     return
   }
   requireThat(!values.url || action === 'manager', '远端地址只适用于独立 Manager')
@@ -116,6 +125,7 @@ async function main() {
       cert: values.cert,
       key: values.key,
       storageKey: process.env.MELODY_SERVER_KEY_FILE,
+      onLocalStop: stop,
     })
     tasks.push(() => server!.close())
     console.log('Melody 已启动 · HTTPS 端口 ' + server.port)

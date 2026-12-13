@@ -14,6 +14,13 @@ test('配对码单次使用，非管理端受限，跨 Space 与撤销直接请�
   const a = u.space
   const anon = h.browser()
   assert.equal((await anon.fetch('/api/state')).code, 401)
+  const navigate = {
+    'sec-fetch-site': 'cross-site',
+    'sec-fetch-mode': 'navigate',
+    'sec-fetch-dest': 'document',
+  }
+  assert.equal((await u.fetch('/api/state', undefined, navigate)).code, 403)
+  assert.equal((await u.fetch('/api/action', {}, navigate)).code, 403)
   const invitation = await u.action({ type: 'pair', target: 'client' })
   const member = await anon.pair(invitation.code!)
   await assert.rejects(h.browser().pair(invitation.code!), /403/)
