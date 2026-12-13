@@ -428,7 +428,11 @@ export class Hub {
       case 'main': {
         const c = sessionById(s, a.session)
         requireThat(c.bot && !c.closed && !c.imported && !c.desktop && !c.parent, '请选择可用的项目会话')
-        botById(s, c.bot).mainSession = c.id
+        const b = botById(s, c.bot)
+        if (a.clear) {
+          requireThat(b.mainSession === c.id, '主会话已变化，请重新核对', 409)
+          delete b.mainSession
+        } else b.mainSession = c.id
         break
       }
       case 'rename':

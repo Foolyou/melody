@@ -464,19 +464,25 @@ export function Management(ctx: Nav) {
                     section.list.length > 0 && (
                       <section key={section.title}>
                         <h3>{section.title}</h3>
-                        {section.list.map((c) => (
-                          <button key={c.id} className="list-row" onClick={() => go(c.id)}>
-                            <Avatar name={c.name} />
-                            <span className="grow">
-                              <b>{c.name}</b>
-                              <small>
-                                {space.bots.find((b) => b.id === c.bot)?.name || '独立会话'} · {c.info}
-                              </small>
-                            </span>
-                            <Status phase={c.phase} />
-                            <ChevronRight />
-                          </button>
-                        ))}
+                        {section.list.map((c) => {
+                          const member = space.bots.find((b) => b.id === c.bot)
+                          return (
+                            <button key={c.id} className="list-row" onClick={() => go(c.id)}>
+                              <Avatar
+                                name={member?.name || 'Codex'}
+                                main={!!member && member.id === space.mainBot}
+                              />
+                              <span className="grow">
+                                <b>{c.name}</b>
+                                <small>
+                                  {member?.name || '独立会话'} · {c.info}
+                                </small>
+                              </span>
+                              <Status phase={c.phase} />
+                              <ChevronRight />
+                            </button>
+                          )
+                        })}
                       </section>
                     ),
                 )

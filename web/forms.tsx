@@ -495,6 +495,8 @@ function PairDevice({ act, target, space }: Section & { target: 'node' | 'client
 function EditSession({ space, act, close, current }: Section & { current: Conversation }) {
   const [name, setName] = useState(current.name)
   const [bot, setBot] = useState(current.bot)
+  const main = space.bots.find((b) => b.id === current.bot)?.mainSession === current.id
+  const node = space.machines.find((m) => m.id === current.node)
   return (
     <Form
       close={close}
@@ -504,6 +506,10 @@ function EditSession({ space, act, close, current }: Section & { current: Conver
         close()
       }}
     >
+      <p className="hint">
+        {node?.name || '设备不可用'} · {current.project}
+        {main ? ' · 主会话' : ''}
+      </p>
       <Field label="会话名称">
         <input value={name} onChange={(e) => setName(e.target.value)} maxLength={64} required />
       </Field>
@@ -526,15 +532,15 @@ function EditSession({ space, act, close, current }: Section & { current: Conver
         !current.imported &&
         !current.desktop &&
         !current.closed &&
-        space.bots.find((b) => b.id === current.bot)?.mainSession !== current.id && (
+        bot === current.bot && (
           <button
             type="button"
             className="outline"
             onClick={async () => {
-              if (await act({ type: 'main', session: current.id })) close()
+              if (await act({ type: 'main', session: current.id, clear: main })) close()
             }}
           >
-            切换为主会话
+            {main ? '取消主会话' : '切换为主会话'}
           </button>
         )}
       <button

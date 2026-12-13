@@ -73,6 +73,7 @@ test('两个 Bot 的项目记忆、自动归属、独立会话、手动调整与
   const job = (await u.action(send(main, '查看项目'))).id!
   await u.until((v) => v.focus?.phase === 'running', main)
   await u.action({ type: 'main', session: extra })
+  await assert.rejects(u.action({ type: 'main', session: main, clear: true }), /409/)
   assert.equal((await u.view(main)).focus!.phase, 'running')
   assert.equal((await u.view()).space.bots.find((x) => x.id === a)?.mainSession, extra)
   const request = (await u.action(send(independent, '独立讨论'))).id!

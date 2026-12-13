@@ -85,7 +85,7 @@ export const action = z.discriminatedUnion('type', [
     independent: bool,
   }),
   z.strictObject({ type: z.literal('associate'), session: key, bot: opt }),
-  z.strictObject({ type: z.literal('main'), session: key }),
+  z.strictObject({ type: z.literal('main'), session: key, clear: bool.optional() }),
   z.strictObject({ type: z.literal('close'), session: key, closed: bool }),
   z.strictObject({ type: z.literal('rename'), session: key, name: label }),
   z.strictObject({ type: z.literal('seen'), session: key, entry: key }),

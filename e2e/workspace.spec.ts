@@ -75,6 +75,15 @@ test('配对、授权、设置主 Bot、结束会话、切换空间及撤销访�
     expect(engine.jobs[0]?.memory).toBe('本项目使用琥珀。')
     await fit(page)
     await button(page, '会话设置').click()
+    await button(dialog(page), '取消主会话').click()
+    await expect(dialog(page)).toHaveCount(0)
+    expect((await h.owner.view()).space.bots[0]!.mainSession).toBeUndefined()
+    await expect(chat(page).locator('strong')).toHaveText('琥珀')
+    await button(page, '会话设置').click()
+    await button(dialog(page), '切换为主会话').click()
+    await expect(chat(page).locator('.location')).toContainText('主会话')
+    expect(engine.jobs.length).toBe(1)
+    await button(page, '会话设置').click()
     await button(dialog(page), '结束会话并保留历史').click()
     await expect(chat(page).getByText(/会话已结束/)).toBeVisible()
     if (isMobile) await button(page, '返回会话列表').click()
@@ -140,18 +149,16 @@ test('电脑发起，另一浏览器补充要求、处理审批和输入，原�
     await fit(page)
     await expect(button(chat(pc), '批准本次')).toHaveCount(0)
     const patch = '新增  guide.md\n修改  materials/lines.md'
-    engine.live
-      .get(id)!
-      .report({
-        kind: 'ask',
-        request: {
-          kind: 'approval',
-          patch: true,
-          id: randomUUID(),
-          detail: patch,
-          title: '允许本次项目修改？',
-        },
-      })
+    engine.live.get(id)!.report({
+      kind: 'ask',
+      request: {
+        kind: 'approval',
+        patch: true,
+        id: randomUUID(),
+        detail: patch,
+        title: '允许本次项目修改？',
+      },
+    })
     await expect(chat(page).locator('.decision pre')).toHaveText(patch)
     await expect(chat(page).getByText(/未展示文件内容/)).toBeVisible()
     await button(chat(page), '拒绝').click()

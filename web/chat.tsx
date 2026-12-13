@@ -647,7 +647,8 @@ export function Chat(ctx: ChatContext) {
             </span>
             <i />
             <span>
-              {node?.name || '设备不可用'} · {c.project}
+              {node?.name || '设备不可用'}
+              <span className={b ? 'desktop-only' : undefined}> · {c.project}</span>
             </span>
           </div>
         </div>
