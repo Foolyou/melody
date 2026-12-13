@@ -53,8 +53,13 @@ test('密文被修改后拒绝读取，不能将其他记录替换到当前记�
   assert.equal(readFileSync(join(dir, 'melody.sqlite')).includes('first'), false)
 })
 
-test('原生只读导入按授权目录和来源过滤，逐页获取历史时不会调用执行方法', async () => {
-  using fixture = mkdtempDisposableSync(join(tmpdir(), 'melody-history-'))
+test('原生只读导入按授权目录和来源过滤，不外发原始标识，逐页读取时不调用执行方法', async (t) => {
+  const fixture = mkdtempDisposableSync(join(tmpdir(), 'melody-history-'))
+  const local = new Vault(join(fixture.path, 'manager'))
+  t.after(() => {
+    local.close()
+    fixture.remove()
+  })
   const cwd = fixture.path
   const second = join(cwd, 'sub')
   mkdirSync(second)
@@ -125,31 +130,30 @@ test('原生只读导入按授权目录和来源过滤，逐页获取历史时�
   const report = (v: Update) => {
     results.push(v)
   }
-  await readDesktop(rpc, job, cwd, report, () => {})
+  const read = (args: Assignment) => readDesktop(rpc, args, cwd, report, () => {}, local)
+  await read(job)
   const list = results[0]!
   assert.equal(list.kind, 'done')
-  assert.deepEqual(
-    list.desktop?.map((v) => v.id),
-    [authorized.id],
-  )
-  await assert.rejects(
-    readDesktop(rpc, { ...job, external: other.id }, cwd, report, () => {}),
-    /未获授权/,
-  )
-  await readDesktop(rpc, { ...job, external: authorized.id }, cwd, report, () => {})
+  assert.equal(list.desktop?.length, 1)
+  const external = list.desktop![0]!.id
+  assert.ok(!JSON.stringify(list).includes(authorized.id))
+  for (const target of [
+    { external: other.id },
+    { external: authorized.id },
+    { external, space: id() },
+    { external, node: id() },
+    { external, project: 'other' },
+  ]) {
+    await assert.rejects(read({ ...job, ...target }), /未获授权/)
+  }
+  await read({ ...job, external })
   const imported = results.at(-1)!
   assert.equal(imported.kind, 'done')
   assert.deepEqual(imported.history, [
     { role: 'user', text: '第一轮' },
     { role: 'assistant', text: '回复' },
   ])
-  assert.deepEqual(calls, [
-    'thread/list',
-    'thread/list',
-    'thread/list',
-    'thread/turns/list',
-    'thread/turns/list',
-  ])
+  assert.deepEqual(calls, ['thread/list', 'thread/list', 'thread/turns/list', 'thread/turns/list'])
 })
 
 test('运行时工作根、审批人、联网权限与写入策略必须全部一致', () => {

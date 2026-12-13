@@ -222,7 +222,7 @@ export class Codex implements Engine {
   async execute(job: Assignment, dir: string, report: Report, authorize: () => void) {
     const rpc = await this.connection()
     authorize()
-    if (job.mode === 'history') return readDesktop(rpc, job, dir, report, authorize)
+    if (job.mode === 'history') return readDesktop(rpc, job, dir, report, authorize, this.store)
     const planning = job.mode === 'plan'
     const thread = await this.prepareThread(rpc, job, dir, authorize)
     if (!thread) {

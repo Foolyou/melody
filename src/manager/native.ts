@@ -2,6 +2,7 @@ import { resolve } from 'node:path'
 import type { Assignment, LogEntry } from '../model.js'
 import { requireThat } from '../errors.js'
 import { redact } from '../guard.js'
+import { hash, type Vault } from '../storage.js'
 import { array, object, string, type CodexTransport } from './rpc.js'
 import type { Report } from './engine.js'
 
@@ -17,15 +18,23 @@ export async function readDesktop(
   cwd: string,
   report: Report,
   authorize: () => void,
+  store: Vault,
 ) {
   authorize()
+  const reference = (thread: string) =>
+    hash(JSON.stringify([job.space, job.node, job.project, cwd, thread]))
+  const original = job.external ? store.get<string>('native:' + job.external) : undefined
+  requireThat(
+    !job.external || (original && reference(original) === job.external),
+    '原生会话未获授权，请刷新当前目录的候选列表',
+  )
   const data = await rpc.call('thread/list', {
     currentAccountOnly: true,
     cwd,
     limit: 100,
     useStateDbOnly: true,
     sourceKinds: ['vscode'],
-    includedThreadIds: job.external ? [job.external] : undefined,
+    includedThreadIds: original ? [original] : undefined,
     sortKey: 'updated_at',
   })
   const selected = array(data.data).filter(
@@ -38,13 +47,20 @@ export async function readDesktop(
       !t.ephemeral &&
       string(t.id),
   )
-  if (!job.external) {
-    const desktop = selected.map((t) => ({
-      id: string(t.id),
-      title: redact(string(t.name) || string(t.preview) || '桌面会话').slice(0, 140),
-      updated: Number(t.updatedAt) * 1000,
-      active: object(t.status).type === 'active',
-    }))
+  authorize()
+  if (!original) {
+    const desktop = store.atomic(() =>
+      selected.map((t) => {
+        const id = reference(string(t.id))
+        store.put('native:' + id, t.id)
+        return {
+          id,
+          title: redact(string(t.name) || string(t.preview) || '桌面会话').slice(0, 140),
+          updated: Number(t.updatedAt) * 1000,
+          active: object(t.status).type === 'active',
+        }
+      }),
+    )
     report({
       kind: 'done',
       desktop,
@@ -53,7 +69,7 @@ export async function readDesktop(
     return
   }
   requireThat(
-    selected.some((t) => t.id === job.external),
+    selected.some((t) => t.id === original),
     '原生会话未获授权或已不可用',
   )
   const history: Pick<LogEntry, 'role' | 'text'>[] = []
@@ -62,7 +78,7 @@ export async function readDesktop(
   do {
     authorize()
     const page = await rpc.call('thread/turns/list', {
-      threadId: job.external,
+      threadId: original,
       cursor,
       limit: 20,
       sortDirection: 'asc',
@@ -89,5 +105,6 @@ export async function readDesktop(
     }
     cursor = string(page.nextCursor)
   } while (cursor)
+  authorize()
   report({ kind: 'done', history, text: '原生历史只读，执行状态请回到桌面确认' })
 }
