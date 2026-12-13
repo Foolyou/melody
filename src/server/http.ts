@@ -188,7 +188,7 @@ export async function startServer(options: Options) {
     }
     if (req.method === 'POST' && path === '/api/logout') {
       await read(req, z.strictObject({}))
-      registry.revokeClient(me.id)
+      hub.logout(me)
       res.setHeader('Set-Cookie', cookieName + '=; Path=/; Secure; HttpOnly; SameSite=Strict; Max-Age=0')
       refresh()
       return json(res, {})

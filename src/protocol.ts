@@ -263,6 +263,7 @@ export const toManager = z.discriminatedUnion('type', [
     busy: bool,
     tags: list,
     bots: z.array(bot),
+    withdrawn: z.array(key),
     grants: z.array(bot.pick({ id: true, project: true, partners: true, requires: true })),
   }),
   z.strictObject({ type: z.literal('revoke') }),

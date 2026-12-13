@@ -173,6 +173,7 @@ export class Worker {
     const p = this.policy
     requireThat(p && p.approved && p.node === job.node && p.space === job.space, '未获本机授权', 403)
     requireThat(!p.strict, '执行环境不能确认严格隔离')
+    requireThat(!p.withdrawn.includes(job.id), '发起设备授权已撤销', 403)
     requireThat(returning || !p.busy, '设备暂时占用')
     const dir = this.env.roots[job.project]
     requireThat(

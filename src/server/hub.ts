@@ -102,6 +102,15 @@ export class Hub {
       tags: m.tags,
       bots: usable.filter((b) => b.host === m.id),
       grants,
+      withdrawn: s.work
+        .filter(
+          (w) =>
+            w.node === m.id &&
+            active(w.phase) &&
+            w.delivery === 'received' &&
+            !this.authorizedActor(s, w),
+        )
+        .map((w) => w.id),
     })
   }
 
@@ -195,12 +204,36 @@ export class Hub {
     this.changed(s.id)
   }
 
-  private recheck(s: Space, w: Work, returning = false) {
+  private authorizedActor(s: Space, w: Work) {
     const scope = w.parent || w.scope
-    if (scope && !this.registry.permits(workById(s, scope).actor, s.id)) return '原发起设备的授权已失效'
-    return !this.registry.permits(w.actor, s.id)
-      ? '发起设备的授权已失效'
-      : checkGrants(s, w, true, returning)
+    return (
+      this.registry.permits(w.actor, s.id) &&
+      (!scope || this.registry.permits(workById(s, scope).actor, s.id))
+    )
+  }
+
+  private recheck(s: Space, w: Work, returning = false) {
+    return this.authorizedActor(s, w) ? checkGrants(s, w, true, returning) : '发起设备的授权已失效'
+  }
+
+  private withdraw(client: ClientInfo, effects: (() => void)[], current?: Space) {
+    this.registry.revokeClient(client.id)
+    const spaces = client.owner ? this.registry.data().spaces : [client.space]
+    for (const sid of spaces) {
+      const s = current?.id === sid ? current : this.registry.space(sid)
+      this.enforceGrants(s)
+      if (s !== current) this.registry.save(s)
+      effects.push(() => {
+        for (const m of s.machines) this.hello(s, m)
+        if (s !== current) this.changed(s.id)
+      })
+    }
+  }
+
+  logout(client: ClientInfo) {
+    const effects: (() => void)[] = []
+    this.registry.db.atomic(() => this.withdraw(client, effects))
+    for (const effect of effects) effect()
   }
 
   private enforceGrants(s: Space) {
@@ -265,8 +298,7 @@ export class Hub {
     const effects: (() => void)[] = []
     const response = db.atomic(() => {
       const result = this.apply(me, s, a, effects)
-      if (['editSpace', 'manage', 'revokeClient', 'revokeNode', 'saveBot'].includes(a.type))
-        this.enforceGrants(s)
+      if (['editSpace', 'manage', 'revokeNode', 'saveBot'].includes(a.type)) this.enforceGrants(s)
       if (a.type !== 'seen') {
         this.registry.save(s)
         db.put(saveKey, { fingerprint, result: a.type === 'pair' ? {} : result })
@@ -315,7 +347,7 @@ export class Hub {
         requireThat(a.client !== me.id, '请从另一台管理设备撤销本机')
         const identity = known(this.registry.data().users, (u) => u.user.id === a.client)
         requireThat(identity.user.owner || identity.user.space === s.id, '设备不属于该空间', 403)
-        this.registry.revokeClient(a.client)
+        this.withdraw(identity.user, effects, s)
         break
       }
       case 'manage': {

@@ -222,6 +222,7 @@ export type ToManager =
       tags: string[]
       bots: Bot[]
       grants: Grant[]
+      withdrawn: string[]
     }
   | { type: 'revoke' }
 export type ToServer =

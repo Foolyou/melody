@@ -317,3 +317,77 @@ test('暂存期间取消授权立即受阻，恢复授权也不自动重放旧�
   assert.equal(e.jobs.length, 1)
   assert.equal(e.jobs[0]!.prompt, '只允许新请求')
 })
+
+test('跨空间撤销管理端或退出配对时，已送达但尚未调用模型的请求不再发送', async (t) => {
+  const control = new Controlled()
+  let authorizeModel: (() => void) | undefined
+  let proceed: (() => void) | undefined
+  const sent: string[] = []
+  let settled = 0
+  const h = await harness(() => ({
+    status: () => control.status(),
+    control: (run, input) => control.control(run, input),
+    close: () => {
+      proceed?.()
+      control.close()
+    },
+    async execute(job, _dir, report, authorize) {
+      try {
+        if (job.prompt.includes('准备')) {
+          authorizeModel = authorize
+          await new Promise<void>((resolve) => {
+            proceed = resolve
+            report({ kind: 'progress', text: '正在准备' })
+          })
+        }
+        authorize()
+        sent.push(job.prompt)
+        report({ kind: 'done', text: '执行已完成' })
+      } finally {
+        settled++
+      }
+    },
+  }))
+  t.after(() => h.close())
+  const u = h.owner
+  const sid = u.space
+  const other = (await u.action({ type: 'newSpace', name: '第二空间', strict: false })).id!
+  const m = await h.register('准备测试')
+  await h.approve(m.id)
+  for (const mode of ['撤销', '退出']) {
+    const client =
+      mode === '撤销'
+        ? await h.browser().pair(h.server.issue('owner').code)
+        : await h.browser().pair((await u.action({ type: 'pair', target: 'client' })).code!)
+    const c = (await client.action(newSession(m.id))).id!
+    const count = settled
+    await client.action(send(c, '准备并等待'))
+    await u.until((v) => v.focus?.phase === 'running', c)
+    assert.doesNotThrow(() => authorizeModel!())
+    if (mode === '撤销') {
+      u.space = other
+      await u.action({ type: 'revokeClient', client: (await client.view()).me.id })
+      u.space = sid
+    } else {
+      assert.equal((await client.fetch('/api/logout', {})).code, 200)
+    }
+    await u.until((v) => {
+      if (v.focus?.phase !== 'unknown') return false
+      try {
+        authorizeModel!()
+        return false
+      } catch {
+        return true
+      }
+    }, c)
+    assert.throws(() => authorizeModel!(), /已撤销/)
+    proceed!()
+    await u.until(() => settled === count + 1)
+    assert.deepEqual(sent, [])
+    await assert.rejects(client.view(), /401/)
+  }
+  const fresh = (await u.action(newSession(m.id))).id!
+  await u.action(send(fresh, '已授权的新请求'))
+  await u.until((v) => v.focus?.phase === 'completed', fresh)
+  assert.deepEqual(sent, ['已授权的新请求'])
+})
