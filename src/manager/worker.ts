@@ -5,9 +5,10 @@ import { platform } from 'node:os'
 import { Failure, messageOf, requireThat } from '../errors.js'
 import type { Assignment, Control, NodeInfo, ToManager, ToServer, Update } from '../model.js'
 import { capabilities, reservedCapability } from '../model.js'
-import { redact, requireSafe } from '../guard.js'
+import { sanitized, requireSafe } from '../guard.js'
 import { id, type Vault } from '../storage.js'
 import { verifyProject } from './check.js'
+import { toServer } from '../protocol.js'
 import type { Engine } from './engine.js'
 
 type Policy = Extract<ToManager, { type: 'hello' }>
@@ -24,6 +25,7 @@ type RecordOfRun = {
 const exec = promisify(execFile)
 
 export type Environment = {
+  codex?: string
   roots: Record<string, string>
   tags: string[]
   native: boolean
@@ -43,7 +45,10 @@ export function approvedRoots(values: Record<string, string>) {
     requireThat(!Object.values(result).includes(dir), '请为同一目录使用一个项目代号')
     result[name] = dir
   }
-  requireThat(Object.keys(result).length > 0, '请登记至少一个项目目录')
+  requireThat(
+    Object.keys(result).length > 0 && Object.keys(result).length <= 48,
+    '请登记 1 至 48 个项目目录',
+  )
   return result
 }
 
@@ -63,7 +68,7 @@ export class Worker {
     this.db = store
     this.engine = engine
     this.env = { ...env, roots: approvedRoots(env.roots) }
-    const { roots, write, native } = this.env
+    const { roots, write, native, codex } = this.env
     requireThat(
       this.env.tags.length <= 48 &&
         this.env.tags.every(
@@ -74,6 +79,7 @@ export class Worker {
     requireSafe(JSON.stringify(this.env.tags))
     const prior = store.get<{
       profile: string
+      codex?: string
       roots: Record<string, string>
       native: boolean
       write: boolean
@@ -88,11 +94,12 @@ export class Worker {
     const same =
       prior &&
       native === prior.native &&
+      codex === prior.codex &&
       write === prior.write &&
       JSON.stringify(prior.roots) === JSON.stringify(roots)
     this.profile = same ? prior.profile : id()
     store.atomic(() => {
-      store.put('exposure', { profile: this.profile, roots, native, write })
+      store.put('exposure', { profile: this.profile, roots, native, write, codex })
       store.put('directories', { ...assigned, ...roots })
     })
   }
@@ -137,11 +144,11 @@ export class Worker {
     this.db.put('job:' + record.job.id, record)
   }
 
-  private validate(job: Assignment) {
+  private validate(job: Assignment, returning = false) {
     const p = this.policy
     requireThat(p && p.approved && p.node === job.node && p.space === job.space, '未获本机授权', 403)
     requireThat(!p.strict, '执行环境不能确认严格隔离')
-    requireThat(!p.busy, '设备暂时占用')
+    requireThat(returning || !p.busy, '设备暂时占用')
     const dir = this.env.roots[job.project]
     requireThat(
       Object.hasOwn(this.env.roots, job.project) && dir && realpathSync(dir) === dir,
@@ -156,16 +163,14 @@ export class Worker {
       requireThat(bot && issuer && bot.project === job.project, '本机未获该项目授权', 403)
       requireThat(issuer.id === bot.id || issuer.partners.includes(bot.id), '发起方未获委派权限', 403)
       requireThat(
-        [...issuer.requires, ...bot.requires].every((tag) => features.has(tag.toLowerCase())),
+        returning ||
+          [...issuer.requires, ...bot.requires].every((tag) => features.has(tag.toLowerCase())),
         '项目或发起方的执行条件未满足',
       )
     }
-    requireThat(
-      job.tags.every((n) => features.has(n.toLowerCase())),
-      '缺少所需能力',
-    )
+    requireThat(returning || job.tags.every((n) => features.has(n.toLowerCase())), '缺少所需能力')
     if (job.mode !== 'check') {
-      requireThat(this.info.runtime === 'ready', 'Codex 当前不可用')
+      requireThat(returning || this.info.runtime === 'ready', 'Codex 当前不可用')
       if (job.mode === 'history') requireThat(p.native && this.env.native, '原生历史未获授权')
       else requireThat(p.models, '不允许发送数据给模型')
     }
@@ -254,7 +259,7 @@ export class Worker {
     }
     this.recovering.add(job.id)
     try {
-      const dir = this.validate(job)
+      const dir = this.validate(job, true)
       const known =
         last && ['done', 'failed', 'stopped', 'blocked'].includes(last.kind) ? last : undefined
       const result = known ?? (await this.engine.recover?.(job, dir))
@@ -278,9 +283,13 @@ export class Worker {
     if (this.closed) return
     const r = this.get(jobId)
     if (!r || (!recovery && r.status !== 'running' && event.kind !== 'confirmed')) return
-    if (event.kind === 'done' && event.history)
-      event.history = event.history.map((i) => ({ ...i, text: redact(i.text) }))
-    if ('text' in event) event.text = redact(event.text)
+    event = sanitized(event)
+    if (
+      !toServer.safeParse({ type: 'event', id: jobId, n: r.seq + 1, event }).success ||
+      Buffer.byteLength(JSON.stringify(event)) > 3_900_000
+    ) {
+      event = { kind: 'unknown', text: '同步内容超过限制或格式无效，请核对原记录' }
+    }
     if (['done', 'failed', 'stopped', 'blocked', 'unknown'].includes(event.kind)) r.status = 'finished'
     const outgoing: Event = { type: 'event', id: jobId, n: ++r.seq, event }
     r.updates.push(outgoing)

@@ -1,7 +1,8 @@
 import { createCipheriv, createDecipheriv, createHash, randomBytes, randomUUID } from 'node:crypto'
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, readFileSync, writeFileSync, statSync } from 'node:fs'
 import { join } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
+import { requireThat } from './errors.js'
 
 export const id = () => randomUUID()
 export const ticket = () => randomBytes(32).toString('base64url')
@@ -14,8 +15,13 @@ export function ensureDir(path: string) {
 
 export function loadKey(path: string) {
   if (!existsSync(path)) writeFileSync(path, randomBytes(32), { flag: 'wx', mode: 0o600 })
+  const stat = statSync(path)
+  requireThat(
+    stat.isFile() && (process.platform === 'win32' || (stat.mode & 0o077) === 0),
+    '请使用仅当前用户可读写的存储密钥文件',
+  )
   const key = readFileSync(path)
-  if (key.length !== 32) throw new Error('存储密钥长度不正确')
+  requireThat(key.length === 32, '存储密钥长度不正确')
   return key
 }
 
@@ -25,8 +31,11 @@ export class Vault {
 
   constructor(dir: string, keyFile?: string) {
     ensureDir(dir)
-    this.key = loadKey(keyFile ?? join(dir, 'storage.key'))
-    this.db = new DatabaseSync(join(dir, 'melody.sqlite'))
+    const key = keyFile ?? join(dir, 'storage.key')
+    const file = join(dir, 'melody.sqlite')
+    requireThat(!existsSync(file) || existsSync(key), '缺少原存储密钥，请先恢复密钥文件')
+    this.key = loadKey(key)
+    this.db = new DatabaseSync(file)
     this.db.exec(`
       PRAGMA journal_mode=WAL;
       PRAGMA synchronous=FULL;

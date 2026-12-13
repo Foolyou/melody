@@ -11,7 +11,12 @@ function sameProject(left: string, right: string) {
   return process.platform === 'win32' ? a.toLowerCase() === b.toLowerCase() : a === b
 }
 
-export async function readDesktop(rpc: CodexTransport, job: Assignment, cwd: string, report: Report) {
+export async function readDesktop(
+  rpc: Pick<CodexTransport, 'call'>,
+  job: Assignment,
+  cwd: string,
+  report: Report,
+) {
   const data = await rpc.call('thread/list', {
     currentAccountOnly: true,
     cwd,

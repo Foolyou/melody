@@ -4,7 +4,7 @@ import type { Bot, ClientInfo, Control, Machine, Space, ToManager, ToServer, Wor
 import type { Action, Envelope, Result } from '../protocol.js'
 import { toManager } from '../protocol.js'
 import { known, requireThat } from '../errors.js'
-import { redact, requireSafe } from '../guard.js'
+import { sanitized, requireSafe } from '../guard.js'
 import { hash, id } from '../storage.js'
 import { botById, checkBot, checkGrants, machine, sessionById, within, workById } from './policy.js'
 import {
@@ -159,24 +159,14 @@ export class Hub {
         requireThat(msg.n === w.n + 1, '需要按序恢复')
         const event = msg.event
         const denied =
-          this.recheck(s, w) ||
+          this.recheck(s, w, true) ||
           (event.kind === 'confirmed' && w.control && !this.registry.permits(w.control.actor, s.id))
         if (denied && event.kind === 'confirmed') delete w.control
         if (denied && !terminal(w.phase) && !w.children.length && !w.plan) {
           transition(s, w, 'unknown', '权限或设备条件变化，原执行结果未同步')
           if (w.parent) reconcile(s, workById(s, w.parent))
         } else if (!denied) {
-          if (event.kind === 'ask') {
-            event.request.title = redact(event.request.title)
-            event.request.detail = redact(event.request.detail)
-          }
-          if (
-            event.kind === 'done' &&
-            event.plan &&
-            redact(JSON.stringify(event.plan)) !== JSON.stringify(event.plan)
-          ) {
-            applyUpdate(s, w, { kind: 'failed', text: '调度计划包含敏感信息，已停止' })
-          } else applyUpdate(s, w, event)
+          applyUpdate(s, w, sanitized(event))
         }
         w.n = msg.n
         this.registry.save(s)
@@ -192,10 +182,12 @@ export class Hub {
     this.changed(s.id)
   }
 
-  private recheck(s: Space, w: Work) {
+  private recheck(s: Space, w: Work, returning = false) {
     const scope = w.parent || w.scope
     if (scope && !this.registry.permits(workById(s, scope).actor, s.id)) return '原发起设备的授权已失效'
-    return !this.registry.permits(w.actor, s.id) ? '发起设备的授权已失效' : checkGrants(s, w)
+    return !this.registry.permits(w.actor, s.id)
+      ? '发起设备的授权已失效'
+      : checkGrants(s, w, true, returning)
   }
 
   private pump(s: Space) {
@@ -204,7 +196,7 @@ export class Hub {
       if (!active(w.phase) || w.children.length || w.plan || waiting(s, w)) continue
       const link = this.links.get(w.node)
       if (!link?.ready || link.space !== s.id || link.known.has(w.id)) continue
-      const reason = this.recheck(s, w)
+      const reason = this.recheck(s, w, w.delivery === 'received' && w.n > 0)
       if (reason) {
         if (w.delivery === 'pending') {
           refuse(s, w, reason)
@@ -214,7 +206,7 @@ export class Hub {
       }
       link.known.add(w.id)
       if (w.delivery === 'received') {
-        link.socket.send({ type: 'start', id: w.id })
+        link.socket.send({ type: w.n > 0 ? 'recover' : 'start', id: w.id })
       } else {
         const parsed = toManager.safeParse({ type: 'offer', job: assignment(s, w) })
         if (!parsed.success) {
@@ -414,7 +406,7 @@ export class Hub {
           '请选择待确认的原任务',
         )
         const target = this.links.get(w.node)
-        requireThat(target?.ready && !this.recheck(s, w), '请先核对设备连接和授权', 403)
+        requireThat(target?.ready && !this.recheck(s, w, true), '请先核对设备连接和授权', 403)
         effects.push(() => target.socket.send({ type: 'recover', id: w.id }))
         transition(s, w, 'unknown', '正在核对原任务记录，不会重新执行')
         break
@@ -491,7 +483,8 @@ export class Hub {
             ),
           '请回答所有问题',
         )
-      }
+        requireThat(Object.keys(a.answers ?? {}).length === c.ask.questions?.length, '请仅回答本次问题')
+      } else requireThat(!a.answers, '授权请求只接受批准或拒绝')
       action = {
         kind: 'answer',
         reply: { requestId: a.requestId, accept: a.accept, answers: a.answers },

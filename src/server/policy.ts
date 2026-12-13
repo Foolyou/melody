@@ -20,6 +20,7 @@ export function eligible(
   m: Machine,
   w: Pick<Work, 'mode' | 'capability' | 'project' | 'allowed' | 'bot'>,
   online = true,
+  returning = false,
 ) {
   if (!isReady(m) || !w.allowed.includes(m.id)) return '执行设备未获授权'
   if (w.bot) {
@@ -27,13 +28,14 @@ export function eligible(
     if (!bot || !within(bot, m.id) || bot.project !== w.project) return '项目授权已变更'
     const host = machine(s, bot.host)
     if (!isReady(host)) return '承载设备未获授权'
-    if (host.id !== m.id && !host.online) return 'Bot 承载设备离线，未迁移项目'
+    if (!returning && host.id !== m.id && !host.online) return 'Bot 承载设备离线，未迁移项目'
   }
   if (!m.info.projects.includes(w.project)) return '设备未提供该项目目录'
   if (s.strict) return '此环境无法证明严格隔离，已停止分配'
   if (w.mode === 'history') {
     if (!m.info.native || !m.allowNative) return '未允许访问原生历史'
   } else if (w.mode !== 'check' && !m.allowModel) return '未授权向模型发送数据'
+  if (returning) return ''
   if (online && !m.online) return '设备离线'
   if (m.busy) return '设备暂时占用'
   if (w.mode !== 'check' && m.info.runtime !== 'ready') {
@@ -82,7 +84,7 @@ export function catalog(s: Space, w: Work): Catalog {
   }
 }
 
-export function checkGrants(s: Space, w: Work, online = true) {
+export function checkGrants(s: Space, w: Work, online = true, returning = false) {
   if (!w.node) return '未选择可用设备'
   const m = machine(s, w.node)
   const scope = w.parent || w.scope
@@ -94,7 +96,7 @@ export function checkGrants(s: Space, w: Work, online = true) {
     if (parent.selected && parent.selected !== m.id) return '超出指定设备范围'
     if (from && w.bot !== from.id && !from.partners.includes(w.bot)) return '未授权委派给项目 Bot'
   }
-  return eligible(s, m, w, online)
+  return eligible(s, m, w, online, returning)
 }
 
 export function checkBot(s: Space, b: Bot) {

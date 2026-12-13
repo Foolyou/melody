@@ -80,13 +80,13 @@ export async function startManager(options: Options) {
     ...Object.values(options.roots).map((p) => resolve(p)),
   ]
   if (options.storageKey) locked.push(options.storageKey)
-  const engine = options.engine?.(db) ?? new Codex(db, options.dir, options.write, undefined, locked)
+  const engine = options.engine?.(db) ?? new Codex(db, options.dir, options.write, options.codex, locked)
   let worker: Worker
   try {
-    worker = new Worker(db, engine, options)
     if (identity)
       requireThat(identity.origin === url.origin, '该目录已经配对到另一服务，请使用独立的本地目录')
-    else {
+    worker = new Worker(db, engine, options)
+    if (!identity) {
       requireThat(options.enroll, '请先配对设备')
       const result = await register(options, await options.enroll())
       identity = { ...result, origin: url.origin }

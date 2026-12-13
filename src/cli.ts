@@ -1,5 +1,6 @@
 import { parseArgs } from 'node:util'
 import { createInterface } from 'node:readline/promises'
+import { Writable } from 'node:stream'
 import { homedir, hostname } from 'node:os'
 import { readFileSync } from 'node:fs'
 import { join, resolve } from 'node:path'
@@ -11,24 +12,33 @@ import { startServer } from './server/http.js'
 import { Registry } from './server/registry.js'
 import { startManager } from './manager/link.js'
 
-const { positionals, values } = parseArgs({
-  allowPositionals: true,
-  options: {
-    state: { type: 'string' },
-    listen: { type: 'string', default: '127.0.0.1' },
-    port: { type: 'string', default: '7443' },
-    cert: { type: 'string' },
-    key: { type: 'string' },
-    trust: { type: 'string' },
-    url: { type: 'string' },
-    project: { type: 'string', multiple: true },
-    capability: { type: 'string', multiple: true },
-    name: { type: 'string', default: '本机' },
-    native: { type: 'boolean' },
-    write: { type: 'boolean' },
-    help: { type: 'boolean', short: 'h' },
-  },
-})
+function options() {
+  try {
+    return parseArgs({
+      allowPositionals: true,
+      options: {
+        state: { type: 'string' },
+        listen: { type: 'string', default: '127.0.0.1' },
+        port: { type: 'string', default: '7443' },
+        codex: { type: 'string' },
+        cert: { type: 'string' },
+        key: { type: 'string' },
+        trust: { type: 'string' },
+        url: { type: 'string' },
+        project: { type: 'string', multiple: true },
+        capability: { type: 'string', multiple: true },
+        name: { type: 'string', default: '本机' },
+        native: { type: 'boolean' },
+        write: { type: 'boolean' },
+        help: { type: 'boolean', short: 'h' },
+      },
+    })
+  } catch {
+    console.error('启动参数无效，请使用 --help 查看支持的选项。')
+    process.exit(1)
+  }
+}
+const { positionals, values } = options()
 const action = positionals[0] ?? 'start'
 const root = resolve(values.state || join(homedir(), '.melody'))
 const serverDir = join(root, 'server')
@@ -52,11 +62,19 @@ async function joinCode() {
     }
     return code.trim()
   }
-  const terminal = createInterface({ input: process.stdin, output: process.stdout })
+  const quiet = new Writable({
+    write(_chunk, _encoding, done) {
+      done()
+    },
+  })
+  process.stdout.write('输入管理端生成的设备配对码（输入不回显）  ')
+  const terminal = createInterface({ input: process.stdin, output: quiet, terminal: true })
   try {
-    return (await terminal.question('输入管理端生成的设备配对码  ')).trim()
+    return (await terminal.question('')).trim()
   } finally {
     terminal.close()
+    quiet.end()
+    process.stdout.write('\n')
   }
 }
 async function main() {
@@ -64,9 +82,12 @@ async function main() {
     console.log('melody start | server | manager | pair')
     console.log('  --state <目录>  --listen <地址>  --port <端口>  --cert <证书>  --key <私钥文件>')
     console.log('  --url <HTTPS 地址>  --trust <证书>  --name <设备别名>')
-    console.log('  --project <代号=本机目录>  --capability <标签>  --write  --native')
+    console.log(
+      '  --project <代号=本机目录>  --capability <标签>  --codex <可执行文件>  --write  --native',
+    )
     return
   }
+  requireThat(positionals.length <= 1, '不要在命令行提供配对码')
   if (action === 'pair') {
     requireThat(process.stdout.isTTY, '请在本机交互终端生成管理端配对码')
     const db = new Vault(serverDir, process.env.MELODY_SERVER_KEY_FILE)
@@ -75,6 +96,7 @@ async function main() {
     db.close()
     return
   }
+  requireThat(!values.url || action === 'manager', '远端地址只适用于独立 Manager')
   const port = Number(values.port)
   requireThat(Number.isInteger(port) && port > 0 && port < 65536, '端口无效')
   const host = values.listen
@@ -115,11 +137,14 @@ async function main() {
       dir: agentDir,
       storageKey: process.env.MELODY_MANAGER_KEY_FILE,
       name: values.name,
+      codex: values.codex ? resolve(values.codex) : undefined,
       roots,
       tags,
       write: !!values.write,
       native: !!values.native,
-      url: values.url || 'https://' + localHost + ':' + port,
+      url:
+        values.url ||
+        'https://' + (localHost.includes(':') ? '[' + localHost + ']' : localHost) + ':' + port,
       ca: values.trust ? readFileSync(values.trust) : local?.cert,
       enroll: local ? async () => local.issue('node', local.initial()).code : joinCode,
       status: (state) => console.log('Manager · ' + state),
