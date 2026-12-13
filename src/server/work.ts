@@ -451,7 +451,6 @@ export function applyUpdate(s: Space, w: Work, event: Update) {
     return
   }
   if (terminal(w.phase) || c.current !== w.id || w.children.length) return
-  const last = c.messages.at(-1)
   if (event.kind === 'progress') {
     if (!c.ask) transition(s, w, 'running', redact(event.text))
   } else if (event.kind === 'operation') {
@@ -460,13 +459,6 @@ export function applyUpdate(s: Space, w: Work, event: Update) {
     ]
     const status = event.code !== undefined ? ' · 退出码 ' + event.code : ''
     record(c, 'system', result + status, w.id)
-  } else if (event.kind === 'delta') {
-    if (w.mode === 'plan' || w.mode === 'history' || c.ask) return
-    if (last?.run === w.id && last.role === 'assistant') {
-      last.text = redact((last.text + event.text).slice(0, 120000))
-      last.id = id()
-    } else record(c, 'assistant', event.text, w.id)
-    transition(s, w, 'running', '正在回复')
   } else if (event.kind === 'ask') {
     requireThat(event.request.kind !== 'dispatch', '无效的审批类型')
     c.ask = event.request
@@ -510,10 +502,7 @@ export function applyUpdate(s: Space, w: Work, event: Update) {
         return
       }
       w.result = event.receipt
-      if (last?.role === 'assistant' && last.run === w.id && event.text) {
-        last.text = redact(event.text)
-        last.id = id()
-      } else if (event.text) record(c, 'assistant', event.text, w.id)
+      if (event.text) record(c, 'assistant', event.text, w.id)
     }
     transition(s, w, 'completed', w.mode === 'history' ? event.text : '已完成')
   } else {

@@ -321,9 +321,8 @@ export class Worker {
     if (['done', 'failed', 'stopped', 'blocked', 'unknown'].includes(event.kind)) r.status = 'finished'
     const outgoing: Event = { type: 'event', id: jobId, n: ++r.seq, event }
     r.updates.push(outgoing)
-    if (event.kind !== 'delta' && event.kind !== 'confirmed' && event.kind !== 'operation')
-      r.last = event
-    if (event.kind !== 'delta' && event.kind !== 'progress') r.history.push(event)
+    if (event.kind !== 'confirmed' && event.kind !== 'operation') r.last = event
+    if (event.kind !== 'progress') r.history.push(event)
     this.persist(r)
     if (this.mayReturn(r.job)) this.send(outgoing)
   }

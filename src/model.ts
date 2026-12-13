@@ -184,7 +184,6 @@ export type Assignment = {
 }
 export type Update =
   | { kind: 'progress'; text: string }
-  | { kind: 'delta'; text: string }
   | { kind: 'confirmed'; key: string; ok: boolean; error?: string }
   | { kind: 'operation'; outcome: 'completed' | 'declined' | 'failed'; code?: number }
   | { kind: 'ask'; request: Request }

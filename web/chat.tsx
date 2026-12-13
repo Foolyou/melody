@@ -236,7 +236,14 @@ function Decision({
         <ShieldCheck size={18} />
         {request.title}
       </h3>
-      {!plan && request.detail && <pre>{request.detail}</pre>}
+      {request.kind === 'approval' && (
+        <p className="hint">
+          {space.machines.find((m) => m.id === w.node)?.name} · {w.project}
+          <br />
+          请核对完整命令。批准后可能在沙箱外运行，只批准你信任的操作。
+        </p>
+      )}
+      {!plan && request.detail && <pre dir="ltr">{request.detail}</pre>}
       {plan && (
         <ol>
           {w.plan?.map((step) => {

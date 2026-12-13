@@ -1,0 +1,138 @@
+import { test } from 'node:test'
+import assert from 'node:assert/strict'
+import { setTimeout as delay } from 'node:timers/promises'
+import { randomBytes } from 'node:crypto'
+import { mkdtempDisposableSync } from 'node:fs'
+import { join } from 'node:path'
+import { tmpdir } from 'node:os'
+import { type AppServer, Codex } from '../src/manager/codex.js'
+import type { Json, RpcId } from '../src/manager/rpc.js'
+import { id, Vault } from '../src/storage.js'
+import type { Assignment, Update } from '../src/model.js'
+
+function fixture() {
+  const dir = mkdtempDisposableSync(join(tmpdir(), 'melody-app-'))
+  const store = new Vault(join(dir.path, 'local'))
+  const threadId = id()
+  const turnId = id()
+  const job: Assignment = {
+    id: id(),
+    bot: '',
+    issuer: '',
+    target: '',
+    space: id(),
+    session: id(),
+    node: id(),
+    mode: 'chat',
+    project: 'garden',
+    prompt: '合成任务',
+    tags: [],
+    persona: '',
+    memory: '',
+  }
+  const events: Update[] = []
+  const responses: [RpcId, Json | undefined][] = []
+  const commands: string[] = []
+  const rpc: AppServer = {
+    ready: Promise.resolve(),
+    onEnd() {},
+    notify() {},
+    stop() {},
+    async call(method, params): Promise<Json> {
+      commands.push(method)
+      if (method === 'config/read') return { config: {} }
+      if (method === 'thread/start')
+        return {
+          thread: { id: threadId, cwd: dir.path },
+          activePermissionProfile: { id: params.permissions },
+          cwd: dir.path,
+          approvalPolicy: params.approvalPolicy,
+          approvalsReviewer: params.approvalsReviewer,
+          runtimeWorkspaceRoots: params.runtimeWorkspaceRoots,
+          sandbox: { type: 'readOnly', networkAccess: false },
+        }
+      if (method === 'turn/start') {
+        rpc.notify('turn/started', { threadId, turn: { id: turnId } })
+        return { turn: { id: turnId } }
+      }
+      return {}
+    },
+    respond(key, result) {
+      responses.push([key, result])
+    },
+  }
+  const agent = new Codex(store, join(dir.path, 'local'), false, process.execPath, [], () => rpc)
+  const done = agent.execute(job, dir.path, (e) => events.push(e))
+  const notify = (method: string, data: Json, key?: RpcId) =>
+    rpc.notify(method, { threadId, turnId, ...data }, key)
+  return {
+    job,
+    agent,
+    notify,
+    done,
+    events,
+    responses,
+    commands,
+    cwd: dir.path,
+    close() {
+      agent.close()
+      store.close()
+      dir.remove()
+    },
+  }
+}
+
+test('Codex 在收到完整消息后才传输正文，分片中的敏感值不会到达 Server', async (t) => {
+  const f = fixture()
+  t.after(f.close)
+  await delay(0)
+  const marker = randomBytes(24).toString('hex')
+  const parts = ['token=', marker]
+  f.notify('item/agentMessage/delta', { delta: parts[0] })
+  await delay(350)
+  f.notify('item/agentMessage/delta', { delta: parts[1] })
+  await delay(350)
+  f.notify('item/completed', { item: { type: 'agentMessage', text: parts.join('') } })
+  f.notify('turn/completed', { turn: { status: 'completed' } })
+  await f.done
+  assert.equal(f.events.at(-1)?.kind, 'done')
+  assert.match(JSON.stringify(f.events), /已隐藏/)
+  assert.ok(!JSON.stringify(f.events).includes(marker))
+  assert.ok(!JSON.stringify(f.events).includes('token='))
+})
+
+test('Codex 仅回复当前轮的单次审批，拒绝外部目录、扩权和不可见指令', async (t) => {
+  const f = fixture()
+  t.after(f.close)
+  await delay(0)
+  const method = 'item/commandExecution/requestApproval'
+  const action = { command: 'node --version', cwd: f.cwd }
+  f.notify(method, { ...action, turnId: id() }, 1)
+  f.notify(method, { ...action, cwd: tmpdir() }, 2)
+  f.notify(method, { ...action, networkApprovalContext: {} }, 3)
+  f.notify(method, { ...action, command: 'show' + String.fromCharCode(0x202e) + 'example' }, 4)
+  f.notify('item/fileChange/requestApproval', { grantRoot: f.cwd }, 5)
+  f.notify('item/permissions/requestApproval', {}, 6)
+  assert.deepEqual(
+    f.responses.map((x) => x[1]?.decision),
+    [undefined, 'decline', 'decline', 'decline', 'decline', undefined],
+  )
+  assert.deepEqual(f.responses[5]![1]?.permissions, {})
+  assert.equal(
+    f.events.some((e) => e.kind === 'ask'),
+    false,
+  )
+  f.notify(method, action, 7)
+  const request = f.events.at(-1)!
+  assert.equal(request.kind, 'ask')
+  const reply = { kind: 'answer' as const, reply: { requestId: request.request.id, accept: true } }
+  await f.agent.control(f.job.id, reply)
+  await assert.rejects(f.agent.control(f.job.id, reply), /审批/)
+  assert.deepEqual(f.responses.at(-1), [7, { decision: 'accept' }])
+  await f.agent.control(f.job.id, { kind: 'stop' })
+  assert.equal(f.commands.at(-1), 'turn/interrupt')
+  assert.ok(!f.events.some((e) => e.kind === 'stopped'))
+  f.notify('turn/completed', { turn: { status: 'interrupted' } })
+  await f.done
+  assert.equal(f.events.at(-1)?.kind, 'stopped')
+})

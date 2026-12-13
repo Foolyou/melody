@@ -150,7 +150,6 @@ const receipt = z.strictObject({
 const resultText = z.string().max(120000)
 const update = z.discriminatedUnion('kind', [
   z.strictObject({ kind: z.literal('progress'), text: comments }),
-  z.strictObject({ kind: z.literal('delta'), text: resultText }),
   z.strictObject({ kind: z.literal('confirmed'), key, ok: bool, error: comments.optional() }),
   z.strictObject({
     kind: z.literal('operation'),

@@ -20,6 +20,7 @@ import { readDesktop } from './native.js'
 import { inputSchema, instructions, outputSchema, planFrom, promptFor } from './planner.js'
 
 const run = promisify(execFile)
+export type AppServer = Pick<CodexTransport, 'call' | 'ready' | 'notify' | 'onEnd' | 'respond' | 'stop'>
 type Input = { id: RpcId; request: Request }
 type Running = {
   job: Assignment
@@ -30,21 +31,20 @@ type Running = {
   finish: (value: Update) => void
   input: Input[]
   answers: string[]
-  delta: string
-  timer?: NodeJS.Timeout
+  responding: boolean
 }
 type ThreadRef = { thread: string; project: string; space: string; dir: string; planning: boolean }
 
 export class Codex implements Engine {
-  private rpc?: CodexTransport
-  private preparing?: Promise<CodexTransport>
+  private rpc?: AppServer
+  private preparing?: Promise<AppServer>
+  private connect: () => AppServer
   private jobs = new Map<string, Running>()
   private loaded = new Set<string>()
   private entry: string
   private store: Vault
   private write: boolean
   private config: Json = {}
-  private directory: string
   private protectedPaths: string[]
 
   constructor(
@@ -53,10 +53,11 @@ export class Codex implements Engine {
     write: boolean,
     entry = 'codex',
     protectedPaths: string[] = [],
+    connect: () => AppServer = () => new CodexTransport(dir, entry),
   ) {
     this.protectedPaths = [dir, ...protectedPaths]
     this.store = store
-    this.directory = dir
+    this.connect = connect
     this.write = write
     this.entry = entry
   }
@@ -73,7 +74,7 @@ export class Codex implements Engine {
 
   private async initialize() {
     if (!this.rpc) {
-      const transport = new CodexTransport(this.directory, this.entry)
+      const transport = this.connect()
       this.rpc = transport
       transport.onEnd = () => {
         if (this.rpc !== transport) return
@@ -135,7 +136,7 @@ export class Codex implements Engine {
     return { runtime, version }
   }
 
-  private async thread(rpc: CodexTransport, job: Assignment, dir: string) {
+  private async thread(rpc: AppServer, job: Assignment, dir: string) {
     const planning = job.mode === 'plan'
     const key = 'thread:' + job.session + (planning ? ':plan' : ':chat')
     const stored = this.store.get<ThreadRef>(key)
@@ -197,11 +198,10 @@ export class Codex implements Engine {
       report,
       input: [],
       answers: [],
-      delta: '',
+      responding: false,
       finish: (value) => {
         if (this.jobs.get(thread) !== state) return
         this.jobs.delete(thread)
-        clearTimeout(state.timer)
         report(value)
         resolveEnd()
       },
@@ -251,12 +251,8 @@ export class Codex implements Engine {
       const text = operations[string(item.type)]
       if (text) state.report({ kind: 'progress', text })
     } else if (method === 'item/agentMessage/delta' && state.job.mode !== 'plan') {
-      state.delta += string(p.delta)
-      state.timer ??= setTimeout(() => {
-        if (state.delta) state.report({ kind: 'delta', text: redact(state.delta).slice(0, 100000) })
-        state.delta = ''
-        state.timer = undefined
-      }, 300)
+      if (!state.responding) state.report({ kind: 'progress', text: '正在回复' })
+      state.responding = true
     } else if (method === 'item/completed' && item.type === 'commandExecution') {
       if (item.status === 'completed' || item.status === 'failed' || item.status === 'declined') {
         state.report({
@@ -266,7 +262,10 @@ export class Codex implements Engine {
         })
       }
     } else if (method === 'item/completed' && item.type === 'agentMessage') {
+      state.responding = false
       if (item.phase !== 'commentary') state.answers.push(string(item.text))
+      else if (state.job.mode !== 'plan' && string(item.text))
+        state.report({ kind: 'progress', text: redact(string(item.text)).slice(0, 500) })
     } else if (method === 'turn/completed') {
       if (turn.status === 'interrupted')
         return state.finish({ kind: 'stopped', text: 'Codex 已确认中止' })
@@ -276,7 +275,7 @@ export class Codex implements Engine {
         .filter((i) => i.type === 'agentMessage')
         .map((i) => string(i.text))
         .at(-1)
-      const text = state.answers.join('\n\n') || fallback || state.delta
+      const text = state.answers.join('\n\n') || fallback || ''
       if (state.job.mode === 'plan') {
         try {
           state.finish({ kind: 'done', text: '', plan: planFrom(text) })
@@ -284,13 +283,17 @@ export class Codex implements Engine {
           state.finish({ kind: 'failed', text: messageOf(err) })
         }
       } else {
-        state.finish({ kind: 'done', text: redact(text || '执行已完成').slice(0, 120000) })
+        state.finish({ kind: 'done', text: redact(text || '执行已完成') })
       }
     }
   }
 
-  private request(rpc: CodexTransport, state: Running, method: string, key: RpcId, p: Json) {
+  private request(rpc: AppServer, state: Running, method: string, key: RpcId, p: Json) {
     let request: Request
+    if (!state.turn || string(p.turnId) !== state.turn) {
+      rpc.respond(key)
+      return
+    }
     if (method === 'item/permissions/requestApproval') {
       rpc.respond(key, { permissions: {}, scope: 'turn' })
       return
@@ -301,10 +304,12 @@ export class Codex implements Engine {
     ) {
       const command = string(p.command)
       const detail = [string(p.reason), command].filter(Boolean).join('\n')
-      const file = method === 'item/fileChange/requestApproval'
-      const permitted = file
-        ? this.write && !p.grantRoot
-        : !!command && commandDirectory(state.dir, p.cwd) && (!p.kind || p.kind === 'command')
+      const permitted =
+        method === 'item/commandExecution/requestApproval' &&
+        !!command &&
+        commandDirectory(state.dir, p.cwd) &&
+        (!p.kind || p.kind === 'command') &&
+        !/[\p{Cf}\x00-\x08\x0b-\x1f\x7f]/u.test(detail)
       if (
         !permitted ||
         state.job.mode === 'plan' ||
@@ -320,8 +325,8 @@ export class Codex implements Engine {
       request = {
         kind: 'approval',
         id: id(),
-        title: command ? '允许本次命令？' : '允许本次文件变更？',
-        detail: detail || '仅批准本次项目操作',
+        title: '允许本次命令？',
+        detail,
       }
     } else if (method === 'item/tool/requestUserInput') {
       const parsed = inputSchema.safeParse(p.questions)
@@ -380,7 +385,7 @@ export class Codex implements Engine {
       .join('\n\n')
     if (!text) return
     if (job.mode === 'plan') return { kind: 'done', text: '', plan: planFrom(text) }
-    return { kind: 'done', text: redact(text).slice(0, 120000) }
+    return { kind: 'done', text: redact(text) }
   }
 
   async control(runId: string, action: Control) {
