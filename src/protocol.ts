@@ -183,6 +183,7 @@ const update = z.discriminatedUnion('kind', [
 export const toServer = z.discriminatedUnion('type', [
   z.strictObject({ type: z.literal('hello'), info: machineInfo }),
   z.strictObject({ type: z.literal('received'), id: key }),
+  z.strictObject({ type: z.literal('rejected'), id: key, reason: comments }),
   z.strictObject({ type: z.literal('event'), id: key, n: z.number().int().positive(), event: update }),
   z.strictObject({ type: z.literal('missing'), id: key }),
 ]) satisfies z.ZodType<ToServer>

@@ -65,6 +65,9 @@ test('丢失接收确认、重复启动包、回复后丢线和事件重投都�
   const run = action(start, key).id!
   const offer = toLocal.shift()!
   assert.equal(offer.type, 'offer')
+  worker.receive({ ...offer, job: { ...offer.job, target: id() } })
+  assert.equal(toRemote.shift()?.type, 'rejected')
+  assert.equal(local.list('job:').length, 0)
   worker.receive(offer)
   assert.equal(toRemote.shift()?.type, 'received')
   assert.equal(engine.jobs.length, 0)

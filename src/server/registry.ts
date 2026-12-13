@@ -1,4 +1,5 @@
 import { randomInt } from 'node:crypto'
+import { isReady } from '../model.js'
 import type { ClientInfo, Machine, NodeInfo, Space, View } from '../model.js'
 import { known, requireThat } from '../errors.js'
 import { Vault, hash, id, ticket } from '../storage.js'
@@ -199,16 +200,31 @@ export class Registry {
           (me.owner ? u.user.space === selected || u.user.owner : u.user.id === me.id),
       )
       .map((u) => u.user)
+    for (const c of s.sessions) {
+      if (c.imported) c.imported = 'readonly'
+      if (
+        c.desktop &&
+        (!me.owner ||
+          s.strict ||
+          !s.machines.some((m) => m.id === c.node && isReady(m) && m.allowNative && m.info.native))
+      ) {
+        c.desktop = []
+      }
+    }
+    if (!me.owner) s.machines = s.machines.filter(isReady)
     const session = focus ? known(s.sessions, (c) => c.id === focus) : undefined
     const sessions = s.sessions.map(({ messages, ...meta }) => {
       const last = messages.at(-1)
       return {
         ...meta,
+        desktop: meta.desktop ? [] : undefined,
         preview: last?.text.slice(0, 140) ?? '',
         unread: !!last && last.role !== 'user' && seen[meta.id] !== last.id,
       }
     })
-    const work = s.work.map(({ actor: _, n: __, allowed: ___, control: ____, ...w }) => w)
+    const work = s.work.map(({ actor: _, n: __, allowed: ___, control: ____, ...w }) =>
+      w.mode === 'history' ? { ...w, goal: '' } : w,
+    )
     return {
       me,
       clients,

@@ -127,7 +127,10 @@ export function submit(
   external?: string,
 ) {
   requireThat(!c.closed && !active(c.phase), '请先处理当前会话中的工作', 409)
-  requireThat(!c.imported, '原生历史为只读，无法确认原进程的运行状态')
+  requireThat(
+    !c.imported && (!c.desktop || mode === 'history'),
+    '原生历史为只读，无法确认原进程的运行状态',
+  )
   requireThat(!c.parent || mode === 'chat', '委派会话只接受直接对话')
   const b = c.bot ? botById(s, c.bot) : undefined
   requireThat(mode !== 'plan' || b, '自主调度需要先选择 Bot')
@@ -162,7 +165,7 @@ export function submit(
   }
   if (mode === 'history') {
     w.goal = external || ''
-    delete c.desktop
+    c.desktop = []
   }
   const m = machine(s, w.node)
   const why = checkGrants(s, w, m.online)
@@ -260,7 +263,11 @@ export function checkVersion(
   version: string,
   nodes: string[],
 ) {
-  requireThat(!c.closed && !c.imported && !c.parent && !active(c.phase), '会话当前不可用', 409)
+  requireThat(
+    !c.closed && !c.imported && !c.desktop && !c.parent && !active(c.phase),
+    '会话当前不可用',
+    409,
+  )
   const parent = create(
     s,
     c,
@@ -383,6 +390,7 @@ export function assignment(s: Space, w: Work): Assignment {
     )
     return { step: d.step?.key, result: output?.text.slice(0, 1800) }
   })
+  const model = w.mode !== 'history' && w.mode !== 'check'
   const previous = sessionById(s, w.session).messages.filter(
     (m) => m.run !== w.id && m.role !== 'system',
   )
@@ -407,10 +415,10 @@ export function assignment(s: Space, w: Work): Assignment {
     issuer: parent?.bot ?? w.bot,
     target: parent?.selected || w.step?.node || w.node,
     project: w.project,
-    prompt,
+    prompt: model ? prompt : '',
     tags: w.capability,
-    persona: b?.persona ?? '',
-    memory: b?.memory ?? '',
+    persona: model ? (b?.persona ?? '') : '',
+    memory: model ? (b?.memory ?? '') : '',
     catalog: w.mode === 'plan' ? catalog(s, w) : undefined,
     version: w.version,
     external: w.mode === 'history' ? w.goal : undefined,
@@ -469,7 +477,9 @@ export function applyUpdate(s: Space, w: Work, event: Update) {
     if (w.mode === 'history') {
       if (event.desktop) c.desktop = event.desktop
       if (event.history && w.goal) {
-        c.imported = w.goal
+        c.imported = 'readonly'
+        w.goal = ''
+        delete c.desktop
         c.messages = []
         for (const item of event.history) record(c, item.role, item.text, w.id)
       }

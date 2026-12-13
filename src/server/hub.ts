@@ -4,7 +4,7 @@ import type { Bot, ClientInfo, Control, Machine, Space, ToManager, ToServer, Wor
 import type { Action, Envelope, Result } from '../protocol.js'
 import { toManager } from '../protocol.js'
 import { known, requireThat } from '../errors.js'
-import { sanitized, requireSafe } from '../guard.js'
+import { redact, sanitized, requireSafe } from '../guard.js'
 import { hash, id } from '../storage.js'
 import { botById, checkBot, checkGrants, machine, sessionById, within, workById } from './policy.js'
 import {
@@ -82,7 +82,8 @@ export class Hub {
       link.socket.end()
       return
     }
-    const usable = m.approved ? s.bots.filter((b) => within(b, m.id) && isReady(machine(s, b.host))) : []
+    const usable =
+      m.approved && !s.strict ? s.bots.filter((b) => within(b, m.id) && isReady(machine(s, b.host))) : []
     const grants = usable.map(({ id, project, requires, partners }) => ({
       id,
       project,
@@ -139,7 +140,12 @@ export class Hub {
     requireThat(link.ready && isReady(m), '节点未获授权', 403)
     const w = workById(s, msg.id)
     requireThat(w.node === node, '执行方不匹配', 403)
-    if (msg.type === 'received') {
+    if (msg.type === 'rejected') {
+      if (w.delivery === 'pending' && link.known.has(w.id) && active(w.phase)) {
+        refuse(s, w, redact(msg.reason) || '执行设备拒绝接收任务')
+        this.registry.save(s)
+      }
+    } else if (msg.type === 'received') {
       if (terminal(w.phase) || w.children.length || w.plan) return
       if (w.delivery === 'pending' && link.known.has(w.id)) {
         const reason = this.recheck(s, w)
@@ -190,6 +196,22 @@ export class Hub {
       : checkGrants(s, w, true, returning)
   }
 
+  private enforceGrants(s: Space) {
+    for (const c of s.sessions) {
+      if (c.desktop && (s.strict || !machine(s, c.node).allowNative)) c.desktop = []
+    }
+    for (const w of s.work) {
+      if (!active(w.phase) || w.children.length) continue
+      const why = this.recheck(s, w, true)
+      if (!why) continue
+      if (w.delivery === 'pending' || w.plan) refuse(s, w, why)
+      else {
+        transition(s, w, 'unknown', '授权范围已变化，需核对原任务是否停止')
+        if (w.parent) reconcile(s, workById(s, w.parent))
+      }
+    }
+  }
+
   private pump(s: Space) {
     let modified = false
     for (const w of s.work) {
@@ -236,6 +258,8 @@ export class Hub {
     const effects: (() => void)[] = []
     const response = db.atomic(() => {
       const result = this.apply(me, s, a, effects)
+      if (['editSpace', 'manage', 'revokeClient', 'revokeNode', 'saveBot'].includes(a.type))
+        this.enforceGrants(s)
       if (a.type !== 'seen') {
         this.registry.save(s)
         db.put(saveKey, { fingerprint, result: a.type === 'pair' ? {} : result })
@@ -285,9 +309,6 @@ export class Hub {
         const identity = known(this.registry.data().users, (u) => u.user.id === a.client)
         requireThat(identity.user.owner || identity.user.space === s.id, '设备不属于该空间', 403)
         this.registry.revokeClient(a.client)
-        for (const w of s.work)
-          if (w.actor === a.client && w.delivery === 'pending' && active(w.phase))
-            refuse(s, w, '发起设备授权已撤销')
         break
       }
       case 'manage': {
@@ -314,8 +335,6 @@ export class Hub {
         m.allowModel = false
         m.allowNative = false
         this.offline(s, m)
-        for (const w of s.work)
-          if (w.node === m.id && w.delivery === 'pending' && active(w.phase)) refuse(s, w, '设备已撤销')
         effects.push(() => s.machines.forEach((n) => this.hello(s, n)))
         break
       }

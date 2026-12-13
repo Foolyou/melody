@@ -294,6 +294,7 @@ function Decision({
 
 function DesktopHistory({ c, act, owner, linked }: ChatContext) {
   const busy = active(c.phase)
+  if (!owner) return <p className="hint">仅管理端可选择要同步的桌面历史。</p>
   return (
     <section className="steps">
       <h3>

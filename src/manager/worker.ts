@@ -151,7 +151,7 @@ export class Worker {
     requireThat(returning || !p.busy, '设备暂时占用')
     const dir = this.env.roots[job.project]
     requireThat(
-      Object.hasOwn(this.env.roots, job.project) && dir && realpathSync(dir) === dir,
+      Object.hasOwn(this.env.roots, job.project) && dir && (returning || realpathSync(dir) === dir),
       '没有已登记的工作目录',
     )
     requireThat(this.info, '设备状态未确认')
@@ -177,6 +177,15 @@ export class Worker {
     return dir
   }
 
+  private mayReturn(job: Assignment) {
+    try {
+      this.validate(job, true)
+      return true
+    } catch {
+      return false
+    }
+  }
+
   receive(message: ToManager) {
     if (message.type === 'revoke') {
       this.policy = undefined
@@ -186,10 +195,10 @@ export class Worker {
     if (message.type === 'hello') {
       this.policy = message
       this.db.put('hosting', { space: message.space, node: message.node, bots: message.bots })
-      if (message.approved) {
+      if (message.approved && !message.strict) {
         for (const key of this.db.list('job:')) {
           const r = this.db.get<RecordOfRun>(key)!
-          if (r.job.space !== message.space || r.job.node !== message.node) continue
+          if (!r.updates.length || !this.mayReturn(r.job)) continue
           for (const event of r.updates) this.send(event)
         }
       }
@@ -199,8 +208,27 @@ export class Worker {
     if (message.type === 'offer') {
       const job = message.job
       requireThat(job.space === this.policy.space && job.node === this.policy.node, '任务执行方不匹配')
-      if (!this.get(job.id))
+      try {
+        this.validate(job)
+        requireSafe(JSON.stringify(job))
+      } catch (error) {
+        this.send({
+          type: 'rejected',
+          id: job.id,
+          reason: messageOf(error, '本机重新核对时未能确认执行条件'),
+        })
+        return
+      }
+      const prior = this.get(job.id)
+      if (!prior)
         this.persist({ job, status: 'accepted', seq: 0, history: [], updates: [], commands: [] })
+      else
+        requireThat(
+          prior.job.space === job.space &&
+            prior.job.node === job.node &&
+            prior.job.session === job.session,
+          '重复的标识不匹配',
+        )
       this.send({ type: 'received', id: job.id })
       return
     }
@@ -297,7 +325,7 @@ export class Worker {
       r.last = event
     if (event.kind !== 'delta' && event.kind !== 'progress') r.history.push(event)
     this.persist(r)
-    this.send(outgoing)
+    if (this.mayReturn(r.job)) this.send(outgoing)
   }
 
   private async execute(job: Assignment) {

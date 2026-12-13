@@ -223,6 +223,7 @@ export type ToManager =
 export type ToServer =
   | { type: 'hello'; info: NodeInfo }
   | { type: 'received'; id: string }
+  | { type: 'rejected'; id: string; reason: string }
   | { type: 'event'; id: string; n: number; event: Update }
   | { type: 'missing'; id: string }
 

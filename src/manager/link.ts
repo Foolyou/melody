@@ -102,6 +102,7 @@ export async function startManager(options: Options) {
   let reconnect: NodeJS.Timeout | undefined
   let stopped = false
   let checking = false
+  let authorized = false
   let delay = 250
   let lastSeen = 0
 
@@ -114,7 +115,7 @@ export async function startManager(options: Options) {
 
   worker.onRevoke = revoke
   worker.send = (message: ToServer) => {
-    if (socket?.readyState === WebSocket.OPEN) {
+    if (socket?.readyState === WebSocket.OPEN && (message.type === 'hello' || authorized)) {
       const parsed = toServer.safeParse(message)
       if (!parsed.success) {
         options.status?.('设备事件格式异常，等待人工核对')
@@ -150,6 +151,7 @@ export async function startManager(options: Options) {
       maxPayload: 4 * 1024 * 1024,
     })
     socket = ws
+    authorized = false
     ws.on('open', () => {
       lastSeen = Date.now()
       delay = 250
@@ -166,6 +168,7 @@ export async function startManager(options: Options) {
         const message = toManager.parse(JSON.parse(raw.toString()))
         if (message.type === 'hello' && (message.space !== bound.space || message.node !== bound.id))
           throw new Failure('授权不匹配')
+        if (message.type === 'hello') authorized = message.approved
         worker.receive(message)
       } catch {
         options.status?.('未接受不匹配的任务，正在重新连接')

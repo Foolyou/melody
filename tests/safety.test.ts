@@ -236,3 +236,72 @@ test('内置能力不能伪造，登录过期、缺少 Runtime 和承载设备�
   await u.action({ type: 'revokeNode', node: missing.id })
   assert.equal((await u.view()).space.machines.find((n) => n.id === missing.id)?.revoked, true)
 })
+
+test('只有管理端可预览候选历史，普通终端只同步已选对话，导入请求不携带 Bot 记忆', async (t) => {
+  const e = new Controlled()
+  const external = id()
+  e.initial = (job) =>
+    job.external
+      ? {
+          kind: 'done',
+          text: '已导入',
+          history: [{ role: 'assistant', text: '已确认分享的历史' }],
+        }
+      : {
+          kind: 'done',
+          text: '选取只读历史',
+          desktop: [{ id: external, title: '候选原生对话', updated: 1, active: false }],
+        }
+  const h = await harness(() => e, { native: true })
+  t.after(() => h.close())
+  const u = h.owner
+  const phone = await h.browser().pair((await u.action({ type: 'pair', target: 'client' })).code!)
+  const m = await h.register('测试端')
+  assert.equal((await phone.view()).space.machines.length, 0)
+  await h.approve(m.id, false, true)
+  await u.action({ ...newBot('项目', m.id), memory: '仅用于项目工作', persona: '项目背景' })
+  const session = (await u.action({ ...newSession(m.id), independent: false })).id!
+  const scan = { type: 'history' as const, session, external: '' }
+  await u.action(scan)
+  const preview = await u.until((v) => v.focus?.phase === 'completed', session)
+  assert.equal(preview.focus!.desktop![0]!.title, '候选原生对话')
+  assert.ok(preview.focus!.bot)
+  assert.ok(!JSON.stringify(await phone.view(session)).includes('候选原生对话'))
+  await assert.rejects(phone.action({ ...scan, external }), /403/)
+  await assert.rejects(phone.action(send(session, '无法注入普通请求')), /只读/)
+  await h.approve(m.id, false, false)
+  assert.deepEqual((await u.view(session)).focus!.desktop, [])
+  await h.approve(m.id, false, true)
+  await assert.rejects(u.action({ ...scan, external }), /从本项目/)
+  await u.action(scan)
+  await u.until((v) => v.focus?.phase === 'completed', session)
+  await u.action({ ...scan, external })
+  const imported = await phone.until((v) => !!v.focus?.imported, session)
+  assert.equal(imported.focus!.messages[0]!.text, '已确认分享的历史')
+  assert.ok(!JSON.stringify(imported).includes(external))
+  assert.ok(e.jobs.every((j) => !j.persona && !j.prompt && !j.memory && j.mode === 'history'))
+  await assert.rejects(phone.action(send(session, '不能继续写入')), /只读/)
+})
+
+test('暂存期间取消授权立即受阻，恢复授权也不自动重放旧目标', async (t) => {
+  const e = new Controlled()
+  const h = await harness(() => e)
+  t.after(() => h.close())
+  const m = await h.register('断线测试')
+  await h.approve(m.id)
+  const c = (await h.owner.action(newSession(m.id))).id!
+  m.close()
+  await h.owner.until((v) => !v.space.machines[0]!.online)
+  await h.owner.action(send(c, '暂存后取消授权'))
+  assert.equal((await h.owner.view(c)).focus!.phase, 'queued')
+  await h.approve(m.id, false)
+  const blocked = await h.owner.view(c)
+  assert.equal(blocked.focus!.phase, 'blocked')
+  assert.equal(blocked.space.work[0]!.delivery, 'cancelled')
+  await h.approve(m.id, true)
+  await h.register('断线测试')
+  await h.owner.action(send(c, '只允许新请求'))
+  await h.owner.until((v) => v.focus?.phase === 'running', c)
+  assert.equal(e.jobs.length, 1)
+  assert.equal(e.jobs[0]!.prompt, '只允许新请求')
+})
