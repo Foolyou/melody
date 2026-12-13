@@ -1,0 +1,41 @@
+{
+  "name": "melody",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "engines": {
+    "node": ">=24.15"
+  },
+  "scripts": {
+    "format:check": "prettier --check src tests web e2e scripts *.config.ts package.json tsconfig*.json",
+    "build": "npm run check && tsc -p tsconfig.node.json && vite build",
+    "check": "tsc -p tsconfig.json --noEmit",
+    "start": "node dist/src/cli.js start",
+    "server": "node dist/src/cli.js server",
+    "manager": "node dist/src/cli.js manager",
+    "pair": "node dist/src/cli.js pair",
+    "test": "npm run build && node --test dist/tests/*.test.js",
+    "test:web": "playwright test",
+    "audit:privacy": "node scripts/privacy.mjs",
+    "verify": "npm run audit:privacy && npm test && npm run test:web"
+  },
+  "dependencies": {
+    "lucide-react": "1.91.0",
+    "react": "19.3.1",
+    "react-dom": "19.3.1",
+    "react-markdown": "10.1.0",
+    "selfsigned": "5.5.0",
+    "ws": "8.23.2",
+    "zod": "4.6.7"
+  },
+  "devDependencies": {
+    "@playwright/test": "1.66.0",
+    "@types/node": "24.19.5",
+    "@types/react": "19.3.3",
+    "@types/react-dom": "19.3.0",
+    "@types/ws": "8.18.2",
+    "prettier": "3.10.2",
+    "typescript": "6.0.3",
+    "vite": "8.4.2"
+  }
+}
