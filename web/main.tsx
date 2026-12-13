@@ -1,0 +1,173 @@
+import { useEffect, useRef, useState } from 'react'
+import { createRoot } from 'react-dom/client'
+import { LoaderCircle, PanelLeftOpen, X } from 'lucide-react'
+import { useMelody } from './client.js'
+import { Brand, IconButton, Pairing, type Context, type ModalName } from './ui.js'
+import { Management, Sidebar, Start, TabBar, type Page } from './navigation.js'
+import { Forms } from './forms.js'
+import { Chat } from './chat.js'
+import './style.css'
+
+function App() {
+  const { view, focus, navigate, linked, loading, pair, refresh, logout, problem, setProblem, action } =
+    useMelody()
+  const [page, setPage] = useState<Page>('sessions')
+  const [modal, setModal] = useState<ModalName | null>(null)
+  const [collapsed, setCollapsed] = useState(false)
+  useEffect(() => {
+    const vp = window.visualViewport
+    if (!vp) return
+    const resize = () => {
+      const root = document.documentElement
+      if (vp.scale > 1.01 || window.innerHeight - vp.height < 90) {
+        root.style.removeProperty('--available')
+        root.style.removeProperty('--offset')
+        return
+      }
+      root.style.setProperty('--available', vp.height + 'px')
+      root.style.setProperty('--offset', vp.offsetTop + 'px')
+    }
+    resize()
+    vp.addEventListener('resize', resize)
+    vp.addEventListener('scroll', resize)
+    return () => {
+      vp.removeEventListener('resize', resize)
+      vp.removeEventListener('scroll', resize)
+    }
+  }, [])
+  const drafts = useRef(new Map<string, string>())
+  useEffect(() => {
+    if (!view) {
+      drafts.current.clear()
+      setPage('sessions')
+      setModal(null)
+    }
+  }, [view?.me.id])
+  useEffect(() => {
+    if (!problem || !view || modal) return
+    const timer = setTimeout(() => setProblem(''), 6500)
+    return () => clearTimeout(timer)
+  }, [problem, !!view, modal, setProblem])
+  useEffect(() => {
+    const pop = () => {
+      setModal(null)
+      setPage('sessions')
+      if (view) navigate('')
+    }
+    window.addEventListener('popstate', pop)
+    return () => window.removeEventListener('popstate', pop)
+  }, [!!view, navigate])
+  if (view === null) return <Pairing pair={pair} problem={problem} />
+  if (loading || !view)
+    return (
+      <div className="splash">
+        <Brand />
+        {problem ? (
+          <>
+            <p className="problem" role="alert">
+              {problem}
+            </p>
+            <button className="outline" onClick={() => void refresh()}>
+              重试
+            </button>
+          </>
+        ) : (
+          <LoaderCircle className="spin" />
+        )}
+      </div>
+    )
+  const space = view.space
+  const open = (value: ModalName | null) => {
+    setProblem('')
+    setModal(value)
+  }
+  const mobile = () => matchMedia('(max-width:760px)').matches
+  const go = (session: string) => {
+    if (!focus && mobile() && !history.state?.inside) history.pushState({ inside: true }, '')
+    setPage('sessions')
+    open(null)
+    navigate(session)
+  }
+  const select = (next: Page) => {
+    open(null)
+    setPage(next)
+    if (focus) navigate('')
+    if (next !== 'sessions' && mobile() && !history.state?.inside)
+      history.pushState({ inside: true }, '')
+  }
+  const switchSpace = (sid: string) => {
+    if (sid === '+') return open({ type: 'space', create: true })
+    open(null)
+    setPage('sessions')
+    navigate('', sid)
+  }
+  const ctx: Context = { space, owner: view.me.owner, act: action, open, go }
+  const nav = {
+    ...ctx,
+    view,
+    linked,
+    page,
+    focus,
+    select,
+    switchSpace,
+    logout,
+    collapse: () => setCollapsed(true),
+  }
+  const current = view.focus?.id === focus ? view.focus : undefined
+  const expand = () => setCollapsed(false)
+  const back = () => {
+    if (mobile() && history.state?.inside) history.back()
+    else select('sessions')
+  }
+  return (
+    <div
+      className={'shell ' + (collapsed ? 'collapsed ' : '') + (focus ? 'chat-open' : '')}
+      key={space.id}
+    >
+      <Sidebar {...nav} />
+      <main className={'content ' + (page === 'sessions' && !focus ? 'desktop-only' : '')}>
+        {collapsed && !focus && (
+          <div className="top collapsed-head">
+            <IconButton label="展开侧栏" onClick={expand}>
+              <PanelLeftOpen size={19} />
+            </IconButton>
+            <Brand />
+          </div>
+        )}
+        {page !== 'sessions' ? (
+          <Management {...nav} />
+        ) : focus ? (
+          current ? (
+            <Chat
+              {...ctx}
+              key={current.id}
+              c={current}
+              linked={linked}
+              back={back}
+              collapsed={collapsed}
+              expand={expand}
+              drafts={drafts.current}
+            />
+          ) : (
+            <div className="splash">
+              <LoaderCircle className="spin" />
+            </div>
+          )
+        ) : (
+          <Start {...nav} />
+        )}
+      </main>
+      {!focus && <TabBar page={page} select={select} space={space} mobile />}
+      {modal && <Forms {...ctx} modal={modal} change={switchSpace} current={current} error={problem} />}
+      {problem && !modal && (
+        <div className="toast" role="alert">
+          <span>{problem}</span>
+          <IconButton label="关闭提示" onClick={() => setProblem('')}>
+            <X size={16} />
+          </IconButton>
+        </div>
+      )}
+    </div>
+  )
+}
+createRoot(document.getElementById('root')!).render(<App />)
