@@ -1,0 +1,36 @@
+name: 需求、缺陷与改进
+description: 记录现状、期望、验收方式和决策过程
+body:
+  - type: dropdown
+    id: kind
+    attributes:
+      label: 类型
+      options:
+        - 新需求
+        - 缺陷
+        - 改进
+        - 工程变更
+    validations:
+      required: true
+  - type: textarea
+    id: baseline
+    attributes:
+      label: 依据与现状
+      description: 链接相关 Wiki 页面和代码版本。缺陷请附复现步骤，新需求请说明现有约定缺少什么。
+    validations:
+      required: true
+  - type: textarea
+    id: outcome
+    attributes:
+      label: 期望与验收
+      description: 谁在什么条件下应得到什么结果？如何确认改动有效，哪些行为应保持不变？
+    validations:
+      required: true
+  - type: textarea
+    id: design
+    attributes:
+      label: 方案与风险
+      description: 涉及架构调整时，给出预期收益、对照方法、受影响的边界、迁移和回退方案。
+  - type: markdown
+    attributes:
+      value: 讨论和取舍留在本 Issue。结论确定后，补充采纳、推迟或放弃的理由，关联生效的 Wiki 修订和实现 PR。

@@ -1,0 +1,5 @@
+blank_issues_enabled: false
+contact_links:
+  - name: Melody 需求基准
+    url: https://github.com/Foolyou/melody/wiki
+    about: 提出变更前查阅已生效的产品目标、设计约定和用户故事。
