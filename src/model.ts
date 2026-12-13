@@ -89,6 +89,7 @@ export type Receipt = {
 }
 export type DesktopThread = {
   id: string
+  session?: string
   title: string
   updated: number
   active: boolean

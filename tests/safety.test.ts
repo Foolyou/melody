@@ -300,6 +300,70 @@ test('只有管理端可预览候选历史，普通终端只同步已选对话�
   await assert.rejects(phone.action(send(session, '不能继续写入')), /只读/)
 })
 
+test('刷新原生历史保留手动归属、已读记录和同一会话，拒绝重复、截断和撤权后的读取', async (t) => {
+  const e = new Controlled()
+  const external = id()
+  const history = [{ role: 'assistant' as const, text: '最初的决定' }]
+  e.initial = (job) =>
+    job.external
+      ? { kind: 'done', text: '桌面历史已更新', history }
+      : {
+          kind: 'done',
+          text: '选择历史',
+          desktop: [{ id: external, title: '已选择的合成历史', updated: 1, active: false }],
+        }
+  const h = await harness(() => e, { native: true })
+  t.after(() => h.close())
+  const u = h.owner
+  const phone = await h.browser().pair((await u.action({ type: 'pair', target: 'client' })).code!)
+  const m = await h.register('测试机')
+  await h.approve(m.id, false, true)
+  await u.action(newBot('默认项目', m.id))
+  const scan = async () => {
+    const session = (await u.action(newSession(m.id, '', '桌面历史', false))).id!
+    await u.action({ type: 'history', session, external: '' })
+    return (await u.until((v) => v.focus?.phase === 'completed', session)).focus!
+  }
+  const c = await scan()
+  const request = { type: 'history' as const, session: c.id, external: '' }
+  await u.action({ ...request, external })
+  const first = (await u.until((v) => !!v.focus?.imported, c.id)).focus!
+  const entry = first.messages[0]!
+  assert.equal(first.name, '已选择的合成历史')
+  assert.ok(!JSON.stringify(first).includes(external))
+  await u.action({ type: 'seen', session: c.id, entry: entry.id })
+  const b = (await u.action(newBot('手动项目', m.id))).id!
+  await u.action({ type: 'associate', session: c.id, bot: b })
+  await h.restart()
+  await u.until((v) => v.space.machines.some((n) => n.online))
+  const candidate = await scan()
+  assert.equal(candidate.desktop![0]!.session, c.id)
+  await assert.rejects(u.action({ ...request, session: candidate.id, external }), /409/)
+  await assert.rejects(u.action({ ...request, external: id() }), /409/)
+  await assert.rejects(phone.action(request), /403/)
+  const update = async (phase: 'completed' | 'blocked') => {
+    await u.action(request)
+    return u.until((v) => v.focus?.phase === phase, c.id)
+  }
+  const same = await update('completed')
+  assert.equal(same.space.sessions.find((s) => s.id === c.id)!.unread, false)
+  history.push({ role: 'assistant', text: '新增的决定' })
+  const after = await update('completed')
+  assert.equal(after.focus!.bot, b)
+  assert.equal(after.focus!.messages[0]!.id, entry.id)
+  assert.equal(after.focus!.messages.length, 2)
+  assert.equal(after.space.sessions.find((s) => s.id === c.id)!.unread, true)
+  assert.equal((await phone.view(c.id)).focus!.messages.at(-1)!.text, '新增的决定')
+  history.pop()
+  const truncated = await update('blocked')
+  assert.deepEqual(truncated.focus!.messages, after.focus!.messages)
+  await h.approve(m.id, false, false)
+  const count = e.jobs.length
+  await assert.rejects(u.action(request), /403/)
+  assert.equal((await u.view(c.id)).focus!.imported, 'readonly')
+  assert.equal(e.jobs.length, count)
+})
+
 test('暂存期间取消授权立即受阻，恢复授权也不自动重放旧目标', async (t) => {
   const e = new Controlled()
   const h = await harness(() => e)

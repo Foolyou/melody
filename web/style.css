@@ -1443,6 +1443,10 @@ code {
 .working .status {
   font-size: 13px;
 }
+.locked .link {
+  flex-shrink: 0;
+  white-space: nowrap;
+}
 .locked {
   padding: 17px 20px calc(20px + var(--bottom-pad));
   justify-content: center;

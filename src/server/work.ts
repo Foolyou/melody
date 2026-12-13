@@ -129,19 +129,48 @@ export function submit(
 ) {
   requireThat(!c.closed && !active(c.phase), '请先处理当前会话中的工作', 409)
   requireThat(
-    !c.imported && (!c.desktop || mode === 'history'),
+    mode === 'history' || (!c.imported && !c.desktop),
     '原生历史为只读，无法确认原进程的运行状态',
   )
   requireThat(!c.parent || mode === 'chat', '委派会话只接受直接对话')
   const b = c.bot ? botById(s, c.bot) : undefined
   requireThat(mode !== 'plan' || b, '自主调度需要先选择 Bot')
   if (mode === 'history') {
-    requireThat(c.messages.length === 0 || !!c.desktop, '请使用新会话载入原生历史')
-    if (external)
-      requireThat(
-        c.desktop?.some((t) => t.id === external),
-        '请从本项目的会话列表中选择',
-      )
+    const source = machine(s, c.node)
+    requireThat(
+      !s.strict && isReady(source) && source.allowNative && source.info.native,
+      '未允许访问原生历史',
+      403,
+    )
+    requireThat(b?.mainSession !== c.id, '请使用新会话载入原生历史')
+    if (c.imported) {
+      requireThat(!external && c.imported !== 'readonly', '只能更新原会话的历史', 409)
+      external = c.imported
+    } else {
+      requireThat(c.messages.length === 0 || !!c.desktop, '请使用新会话载入原生历史')
+      if (external) {
+        requireThat(
+          c.desktop?.some((t) => t.id === external),
+          '请从本项目的会话列表中选择',
+        )
+        requireThat(
+          !s.sessions.some(
+            (other) =>
+              other.node === c.node && other.project === c.project && other.imported === external,
+          ) &&
+            !s.work.some(
+              (other) =>
+                other.mode === 'history' &&
+                other.node === c.node &&
+                other.project === c.project &&
+                other.goal === external &&
+                active(other.phase),
+            ),
+          '已导入或正在导入，请从会话列表打开',
+          409,
+        )
+      }
+    }
   }
   const w = create(s, c, actor, mode, text, b)
   w.selected = selected
@@ -166,7 +195,7 @@ export function submit(
   }
   if (mode === 'history') {
     w.goal = external || ''
-    c.desktop = []
+    if (!external) c.desktop = []
   }
   const m = machine(s, w.node)
   const why = checkGrants(s, w, m.online)
@@ -474,13 +503,27 @@ export function applyUpdate(s: Space, w: Work, event: Update) {
     transition(s, w, 'running', redact(event.text))
   } else if (event.kind === 'done') {
     if (w.mode === 'history') {
-      if (event.desktop) c.desktop = event.desktop
-      if (event.history && w.goal) {
-        c.imported = 'readonly'
+      if (!w.goal && event.desktop) c.desktop = event.desktop
+      else if (w.goal && event.history) {
+        const before = c.imported ? c.messages.filter((m) => m.role !== 'system') : []
+        const rows = event.history.filter((m) => m.role !== 'system' && m.text.trim())
+        if (before.some((entry, i) => rows[i]?.role !== entry.role || rows[i]?.text !== entry.text)) {
+          transition(s, w, 'blocked', '原历史发生变化，已保留上次记录，请在桌面核对')
+          return
+        }
+        if (!c.imported) {
+          const title = c.desktop?.find((d) => d.id === w.goal)?.title.trim()
+          if (title && c.name === '桌面历史')
+            c.name = Array.from(title.replace(/\p{C}/gu, ' ')).slice(0, 32).join('')
+        }
+        c.imported = w.goal
         w.goal = ''
         delete c.desktop
-        c.messages = []
-        for (const item of event.history) record(c, item.role, item.text, w.id)
+        c.messages = before
+        for (const item of rows.slice(before.length)) record(c, item.role, item.text, w.id)
+      } else {
+        transition(s, w, 'failed', '未取得完整的原生历史，已保留原记录')
+        return
       }
     } else if (w.mode === 'plan') {
       if (!event.plan) {

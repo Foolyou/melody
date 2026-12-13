@@ -319,7 +319,7 @@ function Decision({
   )
 }
 
-function DesktopHistory({ c, act, owner, linked }: ChatContext) {
+function DesktopHistory({ c, act, go, owner, linked }: ChatContext) {
   const busy = active(c.phase)
   if (!owner) return <p className="hint">仅管理端可选择要同步的桌面历史。</p>
   return (
@@ -333,20 +333,26 @@ function DesktopHistory({ c, act, owner, linked }: ChatContext) {
         <div className="step" key={d.id}>
           <button
             disabled={busy || !owner || !linked}
-            onClick={() => void act({ type: 'history', session: c.id, external: d.id })}
+            onClick={() =>
+              d.session ? go(d.session) : void act({ type: 'history', session: c.id, external: d.id })
+            }
           >
             <span className="grow">
               <b>{d.title}</b>
               <small>
                 {time(d.updated)}
-                {d.active ? ' · 可能仍在执行' : ''}
+                {d.session ? ' · 打开已导入会话' : d.active ? ' · 可能仍在执行' : ''}
               </small>
             </span>
             <ChevronRight />
           </button>
         </div>
       ))}
-      {!c.desktop?.length && <p className="hint">此目录没有可查阅的原生对话。</p>}
+      {!c.desktop?.length && (
+        <p className="hint">
+          {busy || c.phase !== 'completed' ? c.info : '此目录没有可查阅的原生对话。'}
+        </p>
+      )}
       {owner && (
         <button
           className="link"
@@ -422,7 +428,23 @@ function Composer(ctx: ChatContext & { w?: PublicWork; b?: Bot }) {
   if (c.closed || c.imported || c.desktop)
     return (
       <div className="locked">
-        <span>{c.closed ? '会话已结束，历史已保留' : '原生历史只读 · 实时操作请返回 Codex 桌面端'}</span>
+        <span role="status">
+          {c.closed
+            ? '会话已结束，历史已保留'
+            : c.imported && c.phase !== 'completed'
+              ? c.info
+              : '原生历史只读 · 实时操作请返回 Codex 桌面端'}
+        </span>
+        {!c.closed && ctx.owner && c.imported === 'refreshable' && (
+          <button
+            className="link"
+            disabled={!linked || live || !node?.online}
+            onClick={() => void act({ type: 'history', session: c.id, external: '' })}
+          >
+            <RefreshCcw size={15} />
+            更新历史
+          </button>
+        )}
         {c.closed && (
           <button
             className="link"
@@ -687,7 +709,8 @@ export function Chat(ctx: ChatContext) {
               查看更早的消息
             </button>
           )}
-          {!visible.length && !c.desktop && !active(c.phase) && (
+          {!visible.length && c.imported && <p className="hint">此会话还没有可读取的文本消息。</p>}
+          {!visible.length && !c.desktop && !c.imported && !active(c.phase) && (
             <div className="intro">
               <Wave compact />
               <h1>{b ? '与 ' + b.name + ' 对话' : '独立会话'}</h1>

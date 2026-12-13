@@ -202,15 +202,24 @@ export class Registry {
           (me.owner ? u.user.space === selected || u.user.owner : u.user.id === me.id),
       )
       .map((u) => u.user)
+    const native = new Set(
+      s.machines.filter((m) => isReady(m) && m.allowNative && m.info.native).map((m) => m.id),
+    )
+    const references = new Map(
+      s.sessions
+        .filter((c) => c.imported)
+        .map((c) => [c.node + ':' + c.project + ':' + c.imported, c.id]),
+    )
     for (const c of s.sessions) {
-      if (c.imported) c.imported = 'readonly'
-      if (
-        c.desktop &&
-        (!me.owner ||
-          s.strict ||
-          !s.machines.some((m) => m.id === c.node && isReady(m) && m.allowNative && m.info.native))
-      ) {
-        c.desktop = []
+      const readable = me.owner && !s.strict && native.has(c.node)
+      if (c.imported) c.imported = readable && c.imported !== 'readonly' ? 'refreshable' : 'readonly'
+      if (c.desktop) {
+        c.desktop = readable
+          ? c.desktop.map((d) => ({
+              ...d,
+              session: references.get(c.node + ':' + c.project + ':' + d.id),
+            }))
+          : []
       }
     }
     if (!me.owner) s.machines = s.machines.filter(isReady)

@@ -1,6 +1,6 @@
 import { useState, type ReactNode } from 'react'
 import { ArrowRight, Check, Clipboard, ShieldAlert } from 'lucide-react'
-import { isReady, type Bot, type Conversation, type Machine } from '../src/model.js'
+import { active, isReady, type Bot, type Conversation, type Machine } from '../src/model.js'
 import {
   Dialog,
   Field,
@@ -331,6 +331,16 @@ function NewSession({
       label={history ? '查看可用历史' : '进入会话'}
       submit={async () => {
         if (!n) return
+        const candidate =
+          history &&
+          space.sessions.find((c) => c.desktop && c.node === n.id && c.project === project && !c.closed)
+        if (candidate) {
+          if (!active(candidate.phase))
+            await act({ type: 'history', session: candidate.id, external: '' })
+          close()
+          go(candidate.id)
+          return
+        }
         const result = await act({
           type: 'session',
           name: name.trim() || (history ? '桌面历史' : b ? b.name + ' · 新会话' : '独立会话'),
