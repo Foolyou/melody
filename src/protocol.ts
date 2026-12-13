@@ -130,6 +130,7 @@ const request = z.strictObject({
   kind: z.enum(['approval', 'input', 'dispatch']),
   title: z.string().max(200),
   detail: z.string().max(8000),
+  patch: z.literal(true).optional(),
   reason: z.string().max(7800).optional(),
   folder: z.string().max(500).optional(),
   questions: z
@@ -156,6 +157,7 @@ const update = z.discriminatedUnion('kind', [
   z.strictObject({ kind: z.literal('confirmed'), key, ok: bool, error: comments.optional() }),
   z.strictObject({
     kind: z.literal('operation'),
+    patch: z.literal(true).optional(),
     outcome: z.enum(['completed', 'declined', 'failed']),
     code: z.number().int().optional(),
   }),

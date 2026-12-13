@@ -557,7 +557,9 @@ export class Hub {
     const key = id()
     const approval =
       a.type === 'answer' && c.ask?.kind === 'approval'
-        ? { command: c.ask.detail, folder: c.ask.folder }
+        ? c.ask.patch
+          ? { changes: c.ask.detail }
+          : { command: c.ask.detail, folder: c.ask.folder }
         : undefined
     w.control = { key, action, until: Date.now() + 30000, actor: me.id, approval }
     effects.push(() => {

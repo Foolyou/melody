@@ -57,15 +57,16 @@ export type LogEntry = {
   text: string
   run?: string
   source?: string
-  approval?: CommandRecord
+  approval?: OperationRecord
 }
 export type Question = { id: string; label: string; options: string[] }
-export type CommandRecord = { command: string; folder?: string }
+export type OperationRecord = { command: string; folder?: string } | { changes: string }
 export type Request = {
   id: string
   kind: 'approval' | 'input' | 'dispatch'
   title: string
   detail: string
+  patch?: true
   reason?: string
   folder?: string
   questions?: Question[]
@@ -131,7 +132,7 @@ export type Work = {
   selected?: string
   dispatchRequires?: string[]
   scope?: string
-  control?: { key: string; actor: string; action: Control; until: number; approval?: CommandRecord }
+  control?: { key: string; actor: string; action: Control; until: number; approval?: OperationRecord }
   allowed: string[]
   plan?: Step[]
   children: string[]
@@ -190,7 +191,7 @@ export type Assignment = {
 export type Update =
   | { kind: 'progress'; text: string }
   | { kind: 'confirmed'; key: string; ok: boolean; error?: string }
-  | { kind: 'operation'; outcome: 'completed' | 'declined' | 'failed'; code?: number }
+  | { kind: 'operation'; patch?: true; outcome: 'completed' | 'declined' | 'failed'; code?: number }
   | { kind: 'ask'; request: Request }
   | { kind: 'resumed'; text: string }
   | {

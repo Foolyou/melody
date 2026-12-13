@@ -1,4 +1,5 @@
 import { test, expect, type Page, type Locator } from '@playwright/test'
+import { randomUUID } from 'node:crypto'
 import { harness, newBot, newSession, send } from '../tests/harness.js'
 import { Controlled } from '../tests/controlled.js'
 
@@ -102,7 +103,7 @@ test('电脑发起，另一浏览器补充要求、处理审批和输入，原�
   isMobile,
 }) => {
   const engine = new Controlled()
-  const h = await harness(() => engine)
+  const h = await harness(() => engine, { write: true })
   const pc = await browser.newPage({ ignoreHTTPSErrors: true, viewport: { width: 1380, height: 830 } })
   const clean = detect(page)
   try {
@@ -138,6 +139,25 @@ test('电脑发起，另一浏览器补充要求、处理审批和输入，原�
     await expect(chat(page).locator('.command-record pre')).toHaveText(command)
     await fit(page)
     await expect(button(chat(pc), '批准本次')).toHaveCount(0)
+    const patch = '新增  guide.md\n修改  materials/lines.md'
+    engine.live
+      .get(id)!
+      .report({
+        kind: 'ask',
+        request: {
+          kind: 'approval',
+          patch: true,
+          id: randomUUID(),
+          detail: patch,
+          title: '允许本次项目修改？',
+        },
+      })
+    await expect(chat(page).locator('.decision pre')).toHaveText(patch)
+    await expect(chat(page).getByText(/未展示文件内容/)).toBeVisible()
+    await button(chat(page), '拒绝').click()
+    await expect(chat(pc).getByText('已拒绝本次操作')).toBeVisible()
+    await chat(pc).getByText('查看修改清单').click()
+    await expect(chat(pc).locator('.command-record pre').last()).toHaveText(patch)
     engine.ask(id, true)
     await button(chat(page), '手机').click()
     await button(chat(page), '提交回答').click()
@@ -154,7 +174,7 @@ test('电脑发起，另一浏览器补充要求、处理审批和输入，原�
     )
     await expect(chat(pc).getByText('已完成窄屏验证。')).toBeVisible()
     await expect(chat(page).locator('.markdown a, .markdown img')).toHaveCount(0)
-    expect(engine.controls.map((c) => c.kind)).toEqual(['steer', 'answer', 'answer'])
+    expect(engine.controls.map((c) => c.kind)).toEqual(['steer', 'answer', 'answer', 'answer'])
     await fit(page)
     await chat(pc).getByLabel('消息', { exact: true }).fill('再检查一次。')
     await button(chat(pc), '发送').click()

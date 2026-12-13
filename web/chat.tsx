@@ -74,11 +74,13 @@ function Message({ entry, b, main }: { entry: LogEntry; b?: Bot; main: boolean }
         )}
         {entry.approval && (
           <details className="command-record">
-            <summary>查看命令</summary>
-            {entry.approval.folder && (
+            <summary>{'changes' in entry.approval ? '查看修改清单' : '查看命令'}</summary>
+            {'folder' in entry.approval && entry.approval.folder && (
               <small>{entry.approval.folder === '.' ? '项目根目录' : entry.approval.folder}</small>
             )}
-            <pre dir="ltr">{entry.approval.command}</pre>
+            <pre dir="ltr">
+              {'changes' in entry.approval ? entry.approval.changes : entry.approval.command}
+            </pre>
           </details>
         )}
         {entry.role === 'user' && <time>{time(entry.time)}</time>}
@@ -256,7 +258,11 @@ function Decision({
       )}
       {!plan && request.detail && <pre dir="ltr">{request.detail}</pre>}
       {request.kind === 'approval' && (
-        <p className="hint">请核对完整命令。批准后可能在沙箱外运行，只批准你信任的操作。</p>
+        <p className="hint">
+          {request.patch
+            ? '以上为项目内的修改清单，未展示文件内容。批准后会写入这些位置，无法确认时请拒绝。'
+            : '请核对完整命令。批准后可能在沙箱外运行，只批准你信任的操作。'}
+        </p>
       )}
       {plan && (
         <ol>

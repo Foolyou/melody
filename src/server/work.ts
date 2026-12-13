@@ -457,9 +457,13 @@ export function applyUpdate(s: Space, w: Work, event: Update) {
   if (event.kind === 'progress') {
     if (!c.ask) transition(s, w, 'running', redact(event.text))
   } else if (event.kind === 'operation') {
-    const result = { completed: '命令已完成', declined: '命令被拒绝，未执行', failed: '命令执行失败' }[
-      event.outcome
-    ]
+    const result = event.patch
+      ? { completed: '项目修改已完成', declined: '项目修改被拒绝，未执行', failed: '项目修改未完成' }[
+          event.outcome
+        ]
+      : { completed: '命令已完成', declined: '命令被拒绝，未执行', failed: '命令执行失败' }[
+          event.outcome
+        ]
     const status = event.code !== undefined ? ' · 退出码 ' + event.code : ''
     record(c, 'system', result + status, w.id)
   } else if (event.kind === 'ask') {

@@ -2,7 +2,7 @@ import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { setTimeout as delay } from 'node:timers/promises'
 import { randomBytes } from 'node:crypto'
-import { mkdtempDisposableSync } from 'node:fs'
+import { mkdtempDisposableSync, writeFileSync, mkdirSync, symlinkSync } from 'node:fs'
 import { join } from 'node:path'
 import { tmpdir } from 'node:os'
 import { type AppServer, Codex } from '../src/manager/codex.js'
@@ -10,7 +10,7 @@ import { CodexTransport, type Json, type RpcId } from '../src/manager/rpc.js'
 import { id, Vault } from '../src/storage.js'
 import type { Assignment, Update } from '../src/model.js'
 
-function fixture(revoke = false, waiting?: Promise<void>) {
+function fixture(revoke = false, waiting?: Promise<void>, write = false) {
   const dir = mkdtempDisposableSync(join(tmpdir(), 'melody-app-'))
   const store = new Vault(join(dir.path, 'local'))
   const threadId = id()
@@ -50,7 +50,7 @@ function fixture(revoke = false, waiting?: Promise<void>) {
           approvalPolicy: params.approvalPolicy,
           approvalsReviewer: params.approvalsReviewer,
           runtimeWorkspaceRoots: params.runtimeWorkspaceRoots,
-          sandbox: { type: 'readOnly', networkAccess: false },
+          sandbox: { type: write ? 'workspaceWrite' : 'readOnly', networkAccess: false },
         }
       }
       if (method === 'turn/start') {
@@ -63,7 +63,7 @@ function fixture(revoke = false, waiting?: Promise<void>) {
       responses.push([key, result])
     },
   }
-  const agent = new Codex(store, join(dir.path, 'local'), false, process.execPath, [], () => rpc)
+  const agent = new Codex(store, join(dir.path, 'local'), write, process.execPath, [], () => rpc)
   const done = agent.execute(
     job,
     dir.path,
@@ -218,3 +218,63 @@ if (process.platform === 'win32') {
     },
   )
 }
+
+test('仅在允许写入的项目确认本轮新增和修改，拒绝路径替换、敏感文件与扩权', async (t) => {
+  const f = fixture(false, undefined, true)
+  t.after(f.close)
+  await delay(0)
+  const marker = randomBytes(24).toString('hex')
+  const requestMethod = 'item/fileChange/requestApproval'
+  let n = 1
+  function start(path: string, type = 'add', options: Json = {}, params: Json = {}) {
+    const itemId = id()
+    const changes = [{ path, kind: { type, ...options }, diff: marker }]
+    f.notify('item/started', { item: { type: 'fileChange', id: itemId, changes } })
+    f.notify(requestMethod, { itemId, ...params }, n++)
+    return itemId
+  }
+  const destination = join(f.cwd, 'notes.md')
+  const folder = join(f.cwd, 'real')
+  const alias = join(f.cwd, 'link')
+  mkdirSync(folder)
+  symlinkSync(folder, alias, 'junction')
+  start(join(f.cwd, '..', 'other.md'))
+  start(join(alias, 'copy.md'))
+  start(join(f.cwd, '.env'))
+  start(join(f.cwd, 'data.pem'))
+  start(join(f.cwd, '.git', 'config'))
+  start(destination, 'delete')
+  start(destination, 'update', { move_path: join(f.cwd, 'other.md') })
+  start(destination, 'add', {}, { grantRoot: f.cwd })
+  f.notify(requestMethod, { itemId: id() }, n++)
+  assert.equal(f.responses.length, 9)
+  assert.ok(f.responses.every(([, res]) => res?.decision === 'decline'))
+  assert.ok(!f.events.some((e) => e.kind === 'ask'))
+  const answer = () => {
+    const pending = f.events.at(-1)!
+    assert.equal(pending.kind, 'ask')
+    assert.equal(pending.request.patch, true)
+    return f.agent.control(f.job.id, {
+      kind: 'answer',
+      reply: { requestId: pending.request.id, accept: true },
+    })
+  }
+  start(destination)
+  assert.match(JSON.stringify(f.events), /新增  notes\.md/)
+  await answer()
+  assert.equal(f.responses.at(-1)?.[1]?.decision, 'accept')
+  start(destination)
+  writeFileSync(destination, 'changed')
+  await assert.rejects(answer(), /已拒绝/)
+  assert.equal(f.responses.at(-1)?.[1]?.decision, 'decline')
+  const itemId = start(destination, 'update')
+  f.notify('item/fileChange/patchUpdated', { itemId, changes: [] })
+  await assert.rejects(answer(), /已拒绝/)
+  start(destination, 'update')
+  await answer()
+  assert.equal(f.responses.at(-1)?.[1]?.decision, 'accept')
+  assert.ok(!JSON.stringify(f.events).includes(marker))
+  assert.ok(!JSON.stringify(f.events).includes(JSON.stringify(f.cwd).slice(1, -1)))
+  f.notify('turn/completed', { turn: { status: 'completed' } })
+  await f.done
+})

@@ -17,11 +17,12 @@ import {
 import type { Engine, Report } from './engine.js'
 import { commandFolder, permissionProfile, verifyProfile } from './permissions.js'
 import { readDesktop } from './native.js'
+import { changesFor, validChanges, type Changes } from './changes.js'
 import { inputSchema, instructions, outputSchema, planFrom, promptFor } from './planner.js'
 
 const run = promisify(execFile)
 export type AppServer = Pick<CodexTransport, 'call' | 'ready' | 'notify' | 'onEnd' | 'respond' | 'stop'>
-type Input = { id: RpcId; request: Request }
+type Input = { id: RpcId; request: Request; patch?: Changes }
 type Running = {
   job: Assignment
   dir: string
@@ -30,6 +31,7 @@ type Running = {
   report: Report
   finish: (value: Update) => void
   input: Input[]
+  changes: Map<string, Changes>
   answers: string[]
   responding: boolean
 }
@@ -239,6 +241,7 @@ export class Codex implements Engine {
       dir,
       report,
       input: [],
+      changes: new Map(),
       answers: [],
       responding: false,
       finish: (value) => {
@@ -282,10 +285,22 @@ export class Codex implements Engine {
       return
     }
     const item = object(p.item)
+    const change =
+      method === 'item/fileChange/patchUpdated'
+        ? p
+        : method === 'item/started' && item.type === 'fileChange'
+          ? item
+          : undefined
+    if (change && this.write && state.job.mode !== 'plan' && state.turn && turnId === state.turn) {
+      const key = string(change.itemId) || string(change.id)
+      const patch = changesFor(state.dir, key, change.changes)
+      if (patch) state.changes.set(key, patch)
+      else state.changes.delete(key)
+    }
     if (method === 'item/started') {
       const operations: Record<string, string> = {
         commandExecution: '正在执行命令',
-        fileChange: '正在更新项目文件',
+        fileChange: '正在准备项目修改',
         plan: '正在制定计划',
         reasoning: '正在分析',
         mcpToolCall: '正在使用工具',
@@ -295,10 +310,16 @@ export class Codex implements Engine {
     } else if (method === 'item/agentMessage/delta' && state.job.mode !== 'plan') {
       if (!state.responding) state.report({ kind: 'progress', text: '正在回复' })
       state.responding = true
-    } else if (method === 'item/completed' && item.type === 'commandExecution') {
+    } else if (
+      method === 'item/completed' &&
+      (item.type === 'commandExecution' || item.type === 'fileChange')
+    ) {
+      const patch = item.type === 'fileChange'
+      if (patch) state.changes.delete(string(item.id))
       if (item.status === 'completed' || item.status === 'failed' || item.status === 'declined') {
         state.report({
           kind: 'operation',
+          patch: patch ? true : undefined,
           outcome: item.status,
           code: typeof item.exitCode === 'number' ? item.exitCode : undefined,
         })
@@ -332,6 +353,7 @@ export class Codex implements Engine {
 
   private request(rpc: AppServer, state: Running, method: string, key: RpcId, p: Json) {
     let request: Request
+    let patch: Changes | undefined
     if (!state.turn || string(p.turnId) !== state.turn) {
       rpc.respond(key)
       return
@@ -340,16 +362,37 @@ export class Codex implements Engine {
       rpc.respond(key, { permissions: {}, scope: 'turn' })
       return
     }
-    if (
-      method === 'item/commandExecution/requestApproval' ||
-      method === 'item/fileChange/requestApproval'
-    ) {
+    if (method === 'item/fileChange/requestApproval') {
+      patch = state.changes.get(string(p.itemId))
+      const reason = string(p.reason)
+      if (
+        !this.write ||
+        state.job.mode === 'plan' ||
+        p.grantRoot != null ||
+        !patch ||
+        !validChanges(state.dir, patch) ||
+        reason.length > 2000 ||
+        redact(reason) !== reason ||
+        /[\p{C}]/u.test(reason)
+      ) {
+        rpc.respond(key, { decision: 'decline' })
+        state.report({ kind: 'progress', text: '已拒绝未授权、超出项目范围或无法核对的修改' })
+        return
+      }
+      request = {
+        kind: 'approval',
+        id: id(),
+        title: '允许本次项目修改？',
+        patch: true,
+        detail: patch.summary,
+        reason,
+      }
+    } else if (method === 'item/commandExecution/requestApproval') {
       const command = string(p.command)
       const reason = string(p.reason)
       const folder = commandFolder(state.dir, p.cwd)
       const detail = [reason, folder, command].join('\n')
       const permitted =
-        method === 'item/commandExecution/requestApproval' &&
         !!command.trim() &&
         !!folder &&
         folder.length <= 500 &&
@@ -396,7 +439,7 @@ export class Codex implements Engine {
       rpc.respond(key)
       return
     }
-    state.input.push({ id: key, request })
+    state.input.push({ id: key, request, patch })
     if (state.input.length === 1) state.report({ kind: 'ask', request })
   }
 
@@ -453,9 +496,14 @@ export class Codex implements Engine {
     } else {
       const q = state.input[0]
       requireThat(q && q.request.id === action.reply.requestId, '需要核对当前审批请求')
-      if (q.request.kind === 'approval')
-        rpc.respond(q.id, { decision: action.reply.accept ? 'accept' : 'decline' })
-      else {
+      const changed =
+        q.patch &&
+        action.reply.accept &&
+        (state.changes.get(q.patch.item) !== q.patch || !validChanges(state.dir, q.patch))
+      if (q.request.kind === 'approval') {
+        rpc.respond(q.id, { decision: action.reply.accept && !changed ? 'accept' : 'decline' })
+        if (q.patch) state.changes.delete(q.patch.item)
+      } else {
         requireSafe(JSON.stringify(action.reply.answers ?? {}))
         const answers = Object.fromEntries(
           (q.request.questions ?? []).map((v) => [
@@ -468,6 +516,7 @@ export class Codex implements Engine {
       state.input.shift()
       if (state.input[0]) state.report({ kind: 'ask', request: state.input[0].request })
       else state.report({ kind: 'resumed', text: '已回复，等待 Codex 继续' })
+      requireThat(!changed, '项目修改清单或路径已变化，本次已拒绝')
     }
   }
 
