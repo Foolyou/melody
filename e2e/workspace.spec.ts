@@ -206,3 +206,94 @@ test('主 Bot 计划由用户确认，子会话可介入并追溯，拒绝操作
     await h.close()
   }
 })
+
+test('Server 不可达时保留草稿，节点离线时可以留待办，重连后只执行一次', async ({ page }) => {
+  const engine = new Controlled()
+  engine.initial = () => ({ kind: 'done', text: '已确认的旧决定' })
+  const h = await harness(() => engine)
+  const clean = detect(page)
+  try {
+    const m = await h.register('离线设备')
+    await h.approve(m.id)
+    const c = (await h.owner.action(newSession(m.id, '', '离线接力'))).id!
+    await h.owner.action(send(c, '记录之前的决定'))
+    await h.owner.until((v) => v.focus?.phase === 'completed', c)
+    await pair(page, h, true)
+    await item(page, '离线接力').click()
+    const here = chat(page)
+    const input = here.getByLabel('消息', { exact: true })
+    await expect(here.getByText('已确认的旧决定')).toBeVisible()
+    m.close()
+    await expect(here.getByText(/执行设备离线/)).toBeVisible()
+    await input.fill('等设备上线再处理')
+    await h.restart(async () => {
+      await expect(here.getByText(/Server 连接中断/)).toBeVisible()
+      await expect(button(here, '发送')).toBeDisabled()
+      await expect(input).toHaveValue('等设备上线再处理')
+    })
+    await expect(button(here, '发送')).toBeEnabled({ timeout: 15000 })
+    await button(here, '发送').click()
+    await expect(here.getByText(/设备离线，任务已暂存/)).toBeVisible()
+    expect(engine.jobs.length).toBe(1)
+    await fit(page)
+    engine.initial = () => ({ kind: 'done', text: '补办完成' })
+    await h.register('离线设备')
+    await expect(here.getByText('补办完成')).toBeVisible()
+    await expect(here.getByText('已确认的旧决定')).toBeVisible()
+    expect(engine.jobs.map((j) => j.prompt)).toEqual(['记录之前的决定', '等设备上线再处理'])
+    expect((await h.owner.view(c)).focus!.messages).toHaveLength(4)
+    clean()
+  } finally {
+    await h.close()
+  }
+})
+
+test('两个项目同时等待输入和审批，处理一项后另一项仍在原会话', async ({ page, isMobile }) => {
+  const e = new Controlled()
+  const h = await harness(() => e)
+  const clean = detect(page)
+  try {
+    const n = await h.register('工作节点')
+    await h.approve(n.id)
+    const waiting = async (name: string, input: boolean) => {
+      const bot = (await h.owner.action(newBot(name, n.id))).id!
+      const c = (await h.owner.action(newSession(n.id, bot, name + '待办'))).id!
+      const w = (await h.owner.action(send(c, '进入等待状态'))).id!
+      await h.owner.until((v) => v.focus?.phase === 'running', c)
+      e.ask(w, input)
+      const v = await h.owner.until((v) => v.focus?.ask !== undefined, c)
+      return { c, w, request: v.focus!.ask!.id }
+    }
+    const a = await waiting('花园', false)
+    const b = await waiting('书单', true)
+    await pair(page, h, true)
+    await navigate(page, '待处理').click()
+    const rows = page.locator('.manage .list-row')
+    await expect(rows).toHaveCount(2)
+    await expect(rows.filter({ hasText: '花园待办' })).toContainText('等待授权')
+    await expect(rows.filter({ hasText: '书单待办' })).toContainText('等待输入')
+    await rows.filter({ hasText: '花园待办' }).click()
+    await button(chat(page), '拒绝').click()
+    await expect(chat(page).getByText('已拒绝本次操作')).toBeVisible()
+    await expect(
+      h.owner.action({ type: 'answer', run: a.w, requestId: a.request, accept: true }),
+    ).rejects.toThrow(/409/)
+    if (isMobile) await button(page, '返回会话列表').click()
+    await navigate(page, '待处理').click()
+    await expect(rows).toHaveCount(1)
+    expect((await h.owner.view(b.c)).focus!.ask!.id).toBe(b.request)
+    await rows.filter({ hasText: '书单待办' }).click()
+    await button(chat(page), '桌面').click()
+    await button(chat(page), '提交回答').click()
+    await expect(
+      chat(page)
+        .locator('.bubble')
+        .filter({ hasText: /^桌面$/ }),
+    ).toBeVisible()
+    expect(e.controls).toHaveLength(2)
+    await fit(page)
+    clean()
+  } finally {
+    await h.close()
+  }
+})
