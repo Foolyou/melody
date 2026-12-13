@@ -332,3 +332,34 @@ test('两个项目同时等待输入和审批，处理一项后另一项仍在�
     await h.close()
   }
 })
+
+test('切换空间读取失败后，配对权限始终绑定屏幕所示的空间', async ({ page }) => {
+  const h = await harness(() => new Controlled())
+  const clean = detect(page)
+  try {
+    const other = (await h.owner.action({ type: 'newSpace', name: '个人', strict: false })).id!
+    await pair(page, h)
+    await page.route('**/api/state?**', async (route) => {
+      if (new URL(route.request().url()).searchParams.get('space') === other) {
+        await route.fulfill({ status: 503, json: { error: '目标空间暂不可用' } })
+      } else await route.continue()
+    })
+    await page.getByLabel('切换空间').selectOption({ label: '个人' })
+    await expect(page.getByText('目标空间暂不可用')).toBeVisible()
+    await expect(page.locator('.switcher span')).toHaveText('工作')
+    await navigate(page, '设备').click()
+    await button(page, '配对浏览器').click()
+    await expect(dialog(page)).toContainText('「工作」')
+    const request = page.waitForRequest('**/api/action')
+    await button(dialog(page), '生成配对码').click()
+    const actual = await request
+    expect(actual.postDataJSON().space === h.owner.space).toBe(true)
+    await expect(dialog(page).locator('.code-slip')).toBeVisible()
+    const invite = await dialog(page).locator('.code-slip strong').innerText()
+    const peer = await h.browser().pair(invite.replaceAll(' ', ''))
+    expect((await peer.view()).space.name).toBe('工作')
+    clean()
+  } finally {
+    await h.close()
+  }
+})
