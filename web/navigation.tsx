@@ -28,7 +28,14 @@ import {
   Unplug,
   X,
 } from 'lucide-react'
-import { capabilities, isReady, type Bot, type PublicSession, type View } from '../src/model.js'
+import {
+  capabilities,
+  isReady,
+  unconfirmed,
+  type Bot,
+  type PublicSession,
+  type View,
+} from '../src/model.js'
 import {
   Avatar,
   Brand,
@@ -527,6 +534,9 @@ export function Management(ctx: Nav) {
                         .map((c) => (
                           <span key={c}>{c}</span>
                         ))}
+                      {unconfirmed(m).map((c) => (
+                        <span key={'pending-' + c}>{c} · 待确认</span>
+                      ))}
                     </div>
                     <p className="card-meta">
                       <Folder size={15} />

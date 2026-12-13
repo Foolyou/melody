@@ -1,6 +1,6 @@
 import { execFile } from 'node:child_process'
 import { promisify } from 'node:util'
-import { realpathSync, statSync } from 'node:fs'
+import { lstatSync, readFileSync, realpathSync, statSync } from 'node:fs'
 import { platform } from 'node:os'
 import { Failure, messageOf, requireThat } from '../errors.js'
 import type { Assignment, Control, NodeInfo, ToManager, ToServer, Update } from '../model.js'
@@ -28,6 +28,7 @@ export type Environment = {
   codex?: string
   roots: Record<string, string>
   tags: string[]
+  probes?: Record<string, string>
   native: boolean
   write: boolean
 }
@@ -67,7 +68,11 @@ export class Worker {
   constructor(store: Vault, engine: Engine, env: Environment) {
     this.db = store
     this.engine = engine
-    this.env = { ...env, roots: approvedRoots(env.roots) }
+    this.env = {
+      ...env,
+      roots: approvedRoots(env.roots),
+      tags: [...new Set([...env.tags, ...Object.keys(env.probes ?? {})])],
+    }
     const { roots, write, native, codex } = this.env
     requireThat(
       this.env.tags.length <= 48 &&
@@ -104,6 +109,19 @@ export class Worker {
     })
   }
 
+  private available() {
+    return Object.entries(this.env.probes ?? {}).flatMap(([name, file]) => {
+      try {
+        const stat = lstatSync(file)
+        const age = Date.now() - stat.mtimeMs
+        if (!stat.isFile() || stat.size > 16 || age < -1000 || age > 60_000) return []
+        return readFileSync(file, 'utf8').trim() === 'ready' ? [name] : []
+      } catch {
+        return []
+      }
+    })
+  }
+
   async inventory() {
     const tools = ['node']
     try {
@@ -123,6 +141,7 @@ export class Worker {
       native: this.env.native,
       write: this.env.write,
       features: this.env.tags,
+      available: this.available(),
       projects: Object.entries(this.env.roots)
         .filter(([, dir]) => {
           try {
@@ -156,7 +175,8 @@ export class Worker {
     )
     requireThat(this.info, '设备状态未确认')
     requireThat(job.target === p.node, '指定执行环境不匹配', 403)
-    const features = new Set(capabilities({ info: this.info, tags: p.tags }).map((n) => n.toLowerCase()))
+    const info = { ...this.info, available: returning ? [] : this.available() }
+    const features = new Set(capabilities({ info }).map((n) => n.toLowerCase()))
     if (job.bot || job.issuer) {
       const bot = p.grants.find((g) => g.id === job.bot)
       const issuer = p.grants.find((g) => g.id === job.issuer)
@@ -165,10 +185,13 @@ export class Worker {
       requireThat(
         returning ||
           [...issuer.requires, ...bot.requires].every((tag) => features.has(tag.toLowerCase())),
-        '项目或发起方的执行条件未满足',
+        '项目或发起方的执行条件未满足或状态未确认',
       )
     }
-    requireThat(returning || job.tags.every((n) => features.has(n.toLowerCase())), '缺少所需能力')
+    requireThat(
+      returning || job.tags.every((n) => features.has(n.toLowerCase())),
+      '本机能力缺失或状态未确认',
+    )
     if (job.mode !== 'check') {
       requireThat(returning || this.info.runtime === 'ready', 'Codex 当前不可用')
       if (job.mode === 'history') requireThat(p.native && this.env.native, '原生历史未获授权')

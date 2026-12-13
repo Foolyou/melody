@@ -27,6 +27,7 @@ export const emptyInfo = (): NodeInfo => ({
   tools: [],
   projects: [],
   features: [],
+  available: [],
   native: false,
   write: false,
 })

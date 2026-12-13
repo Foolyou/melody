@@ -19,6 +19,7 @@ export type NodeInfo = {
   tools: string[]
   projects: string[]
   features: string[]
+  available: string[]
   native: boolean
   write: boolean
   profile: string
@@ -243,8 +244,14 @@ export const terminal = (p: Phase) => ['completed', 'failed', 'blocked', 'stoppe
 export const active = (p: Phase) => p !== 'idle' && !terminal(p)
 export const reservedCapability = (text: string) =>
   ['windows', 'linux', 'macos', 'node', 'git', 'codex'].includes(text.toLowerCase())
-export function capabilities({ info, tags }: Pick<Machine, 'info' | 'tags'>) {
-  const declared = [...tags, ...info.features].filter((x) => !reservedCapability(x))
+export function unconfirmed({ info, tags }: Pick<Machine, 'info' | 'tags'>) {
+  const available = new Set((info.available ?? []).map((x) => x.toLowerCase()))
+  return [...new Set([...tags, ...info.features].filter((t) => !available.has(t.toLowerCase())))]
+}
+export function capabilities({ info }: Pick<Machine, 'info'>) {
+  const declared = (info.available ?? []).filter(
+    (x) => info.features.includes(x) && !reservedCapability(x),
+  )
   return [
     ...new Set([info.os, ...info.tools, ...declared, ...(info.runtime === 'ready' ? ['codex'] : [])]),
   ]

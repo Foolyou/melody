@@ -1,4 +1,4 @@
-import { capabilities, isReady } from '../model.js'
+import { capabilities, isReady, unconfirmed } from '../model.js'
 import type { Bot, Machine, Space, Work, Catalog } from '../model.js'
 import { known, requireThat } from '../errors.js'
 
@@ -45,6 +45,9 @@ export function eligible(
   }
   const has = new Set(capabilities(m).map((t) => t.toLowerCase()))
   const missing = w.capability.filter((t) => !has.has(t.toLowerCase()))
+  const unknown = unconfirmed(m).map((x) => x.toLowerCase())
+  const pending = missing.filter((t) => unknown.includes(t.toLowerCase()))
+  if (pending.length) return '能力状态未确认 · ' + pending.join('、')
   return missing.length ? '缺少条件 · ' + missing.join('、') : ''
 }
 

@@ -127,7 +127,10 @@ function DeviceForm({ m, act, close, open, space }: Section & { m: Machine }) {
         }
       />
       <Toggle label="标记为占用" value={busy} on={setBusy} hint="暂停分配新任务，已有工作单独核实。" />
-      <Field label="补充能力" hint="用逗号分隔。声明能力不会自动授予调用权限。">
+      <Field
+        label="补充能力"
+        hint="用逗号分隔。自定义能力需要 Manager 在本机核实可用，才能用于分配工作。"
+      >
         <input
           placeholder="例如，台架，构建工具"
           value={caps}

@@ -1,7 +1,7 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { execFileSync } from 'node:child_process'
-import { mkdtempSync, writeFileSync } from 'node:fs'
+import { mkdtempSync, utimesSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { tmpdir } from 'node:os'
 import { Controlled } from './controlled.js'
@@ -97,8 +97,10 @@ test('候选设备不能拼接条件，偏好只在同时满足条件的设备�
   const h = await harness(() => e)
   t.after(() => h.close())
   const u = h.owner
-  const a = (await h.register('常用机', { tags: ['构建'] })).id
-  const b = (await h.register('测试机', { tags: ['台架'] })).id
+  const file = join(h.root, 'local.ready')
+  writeFileSync(file, 'ready')
+  const a = (await h.register('常用机', { probes: { 构建: file } })).id
+  const b = (await h.register('测试机', { probes: { 台架: file } })).id
   await h.approve(a)
   await h.approve(b)
   const bot = (await u.action({ ...newBot('工程', a, [a, b]), preferred: a })).id!
@@ -192,4 +194,32 @@ test('同一版本的真实 Git 检查、版本不符与离线未执行分别显
   assert.equal(after.space.work.find((w) => w.id === again)!.result!.digest, receipt.digest)
   assert.equal(after.space.work.length, 5)
   await assert.rejects(u.action({ type: 'retry', run: steps[1]!.id }), /409/)
+})
+
+test('自定义能力只有声明或本机状态过期时不能启动工作，执行前重新核实', async (t) => {
+  const e = new Controlled()
+  const h = await harness(() => e)
+  t.after(() => h.close())
+  const u = h.owner
+  const file = join(h.root, 'probe.ready')
+  writeFileSync(file, 'ready')
+  const m = await h.register('测试机', { tags: ['手动声明'], probes: { 台架: file } })
+  await h.approve(m.id, true, false, ['补充设备'])
+  const c = (await u.action(newSession(m.id))).id!
+  const start = async (tag: string) => {
+    await u.action({ ...send(c, '验证能力'), requires: [tag] })
+    return u.until((v) => v.focus?.phase === 'blocked' || v.focus?.phase === 'running', c)
+  }
+  for (const tag of ['手动声明', '补充设备']) {
+    const view = await start(tag)
+    assert.match(view.focus!.info, /未确认/)
+  }
+  const old = new Date(Date.now() - 120000)
+  utimesSync(file, old, old)
+  const refused = await start('台架')
+  assert.match(refused.focus!.info, /未确认/)
+  assert.equal(e.jobs.length, 0)
+  writeFileSync(file, 'ready\n')
+  assert.equal((await start('台架')).focus!.phase, 'running')
+  assert.equal(e.jobs.length, 1)
 })

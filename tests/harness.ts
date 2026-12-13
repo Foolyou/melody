@@ -123,6 +123,7 @@ export async function harness(
       dir?: string
       roots?: Record<string, string>
       tags?: string[]
+      probes?: Record<string, string>
       client?: Client
       customEngine?: (db: Vault) => Engine
     } = {},
@@ -137,6 +138,7 @@ export async function harness(
       dir,
       roots: extra.roots ?? { garden: project },
       tags: extra.tags ?? [],
+      probes: extra.probes,
       native: !!options.native,
       write: !!options.write,
       enroll: async () => (await client.action({ type: 'pair', target: 'node' })).code!,

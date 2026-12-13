@@ -83,7 +83,7 @@ async function main() {
     console.log('  --state <目录>  --listen <地址>  --port <端口>  --cert <证书>  --key <私钥文件>')
     console.log('  --url <HTTPS 地址>  --trust <证书>  --name <设备别名>')
     console.log(
-      '  --project <代号=本机目录>  --capability <标签>  --codex <可执行文件>  --write  --native',
+      '  --project <代号=本机目录>  --capability <名称[=本机状态文件]>  --codex <可执行文件>  --write  --native',
     )
     return
   }
@@ -130,8 +130,20 @@ async function main() {
       roots[name] = resolve(value.slice(split + 1))
     }
     if (!Object.keys(roots).length) roots.inbox = ensureDir(join(root, 'inbox'))
-    const tags = values.capability ?? []
-    for (const tag of tags) requireSafe(tag)
+    const tags: string[] = []
+    const probes: Record<string, string> = {}
+    for (const value of values.capability ?? []) {
+      const split = value.indexOf('=')
+      const tag = (split === -1 ? value : value.slice(0, split)).trim()
+      requireSafe(tag)
+      requireThat(tag && !tags.includes(tag) && !(tag in probes), '请提供唯一的能力名称')
+      tags.push(tag)
+      if (split !== -1) {
+        const filename = value.slice(split + 1)
+        requireThat(filename.trim(), '请指定能力状态文件')
+        probes[tag] = resolve(filename)
+      }
+    }
     const localHost = host === '0.0.0.0' ? '127.0.0.1' : host
     const manager = await startManager({
       dir: agentDir,
@@ -140,6 +152,7 @@ async function main() {
       codex: values.codex ? resolve(values.codex) : undefined,
       roots,
       tags,
+      probes,
       write: !!values.write,
       native: !!values.native,
       url:
