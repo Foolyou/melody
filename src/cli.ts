@@ -9,7 +9,7 @@ import { ensureDir, Vault } from './storage.js'
 import { messageOf, requireThat } from './errors.js'
 import { requireSafe } from './guard.js'
 import { startServer } from './server/http.js'
-import { stopServer } from './server/local.js'
+import { serverInfo, stopServer } from './server/local.js'
 import { Registry } from './server/registry.js'
 import { startManager } from './manager/link.js'
 import { checkPrivatePaths } from './manager/permissions.js'
@@ -136,6 +136,9 @@ async function main() {
         await stopServer(db)
         console.log('本机 Server 已停止')
       } else {
+        const server = await serverInfo(db)
+        console.log('HTTPS 端口 ' + server.port)
+        console.log('证书 SHA-256  ' + server.fingerprint)
         const registry = new Registry(db)
         showCode(registry.issue('owner').code)
       }

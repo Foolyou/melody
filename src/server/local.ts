@@ -4,14 +4,20 @@ import { Failure, requireThat } from '../errors.js'
 
 const instance = 'control:server'
 const request = 'control:stop'
+const status = 'control:status'
+type Endpoint = { port: number; fingerprint: string }
+type Probe = { id: string; endpoint?: Endpoint }
 
-export function localControl(db: Vault, stop: () => Promise<void>) {
+export function localControl(db: Vault, stop: () => Promise<void>, endpoint: Endpoint) {
   const current = id()
   db.atomic(() => {
     db.remove(request)
+    db.remove(status)
     db.put(instance, current)
   })
   const timer = setInterval(() => {
+    const probe = db.get<Probe>(status)
+    if (probe && !probe.endpoint) db.put(status, { ...probe, endpoint })
     if (db.get<string>(request) !== current) return
     clearInterval(timer)
     void stop()
@@ -22,8 +28,21 @@ export function localControl(db: Vault, stop: () => Promise<void>) {
     db.atomic(() => {
       db.remove(request)
       db.remove(instance)
+      db.remove(status)
     })
   }
+}
+
+export async function serverInfo(db: Vault) {
+  requireThat(db.get<string>(instance), '请先启动本机 Server')
+  const nonce = id()
+  db.put(status, { id: nonce })
+  for (let attempts = 0; attempts < 32; attempts++) {
+    await delay(125)
+    const response = db.get<Probe>(status)
+    if (response?.id === nonce && response.endpoint) return response.endpoint
+  }
+  throw new Failure('未收到本机 Server 响应，请核实启动状态')
 }
 
 export async function stopServer(db: Vault) {

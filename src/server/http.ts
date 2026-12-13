@@ -276,7 +276,9 @@ export async function startServer(options: Options) {
   }
   const address = server.address()
   requireThat(address && typeof address !== 'string', '无法启动服务')
-  const releaseControl = options.onLocalStop ? localControl(db, options.onLocalStop) : undefined
+  const releaseControl = options.onLocalStop
+    ? localControl(db, options.onLocalStop, { port: address.port, fingerprint: tls.fingerprint })
+    : undefined
   return {
     port: address.port,
     cert: tls.cert,

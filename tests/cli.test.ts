@@ -7,6 +7,7 @@ import { mkdtempDisposableSync, readFileSync, existsSync, mkdirSync, symlinkSync
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { setTimeout as delay } from 'node:timers/promises'
+import { serverInfo } from '../src/server/local.js'
 import { Registry } from '../src/server/registry.js'
 import { tlsFiles } from '../src/server/tls.js'
 import { Vault } from '../src/storage.js'
@@ -49,6 +50,8 @@ function boot(state: string) {
       const dir = join(state, 'server')
       const db = new Vault(dir)
       try {
+        const cert = new X509Certificate(readFileSync(join(dir, 'server.crt')))
+        assert.deepEqual(await serverInfo(db), { port: Number(port), fingerprint: cert.fingerprint256 })
         const address = 'https://127.0.0.1:' + port
         const code = new Registry(db).issue('owner').code
         const client = new Client(address, readFileSync(join(dir, 'server.crt')))
