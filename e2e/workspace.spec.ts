@@ -1,0 +1,208 @@
+import { test, expect, type Page, type Locator } from '@playwright/test'
+import { harness, newBot, newSession, send } from '../tests/harness.js'
+import { Controlled } from '../tests/controlled.js'
+
+type TestHub = Awaited<ReturnType<typeof harness>>
+const button = (p: Page | Locator, name: string | RegExp) =>
+  p.getByRole('button', { name, exact: typeof name === 'string' })
+const navigate = (p: Page, name: string) =>
+  p.getByRole('navigation').getByRole('button', { name: new RegExp('^' + name) })
+const chat = (p: Page) => p.locator('.chat')
+const item = (p: Page, name: string) => p.locator('.chat-link').filter({ hasText: name })
+const dialog = (p: Page) => p.getByRole('dialog')
+function detect(p: Page) {
+  const errors: string[] = []
+  p.on('pageerror', () => errors.push('浏览器异常'))
+  p.on('request', (request) => {
+    if (new URL(request.url()).hostname !== '127.0.0.1') errors.push('非本机请求')
+  })
+  return () => expect(errors).toEqual([])
+}
+
+async function pair(p: Page, h: TestHub, member = false) {
+  const invite = member
+    ? await h.owner.action({ type: 'pair', target: 'client' })
+    : h.server.issue('owner')
+  await p.goto(h.url)
+  await p.getByLabel('设备名称').fill(member ? '随身端' : '工作端')
+  await p.getByLabel('配对码').fill(invite.code!)
+  await button(p, '配对并进入').click()
+  await expect(p.getByText('已连接', { exact: true })).toBeVisible()
+}
+
+async function fit(p: Page) {
+  const overflow = await p.evaluate(() =>
+    [
+      document.documentElement,
+      ...document.querySelectorAll(
+        '.shell, .side, .chat, .messages, .form-body, .manage, .compose-box, .session-list, .decision',
+      ),
+    ]
+      .filter((el) => el.clientWidth && el.scrollWidth > el.clientWidth + 2)
+      .map((el) => el.className),
+  )
+  expect(overflow).toEqual([])
+}
+
+test('配对、授权、设置主 Bot、结束会话、切换空间及撤销访问', async ({ page, browser, isMobile }) => {
+  const engine = new Controlled()
+  engine.initial = () => ({ kind: 'done', text: '已记录 **琥珀**。' })
+  const h = await harness(() => engine)
+  const peer = await browser.newPage({ ignoreHTTPSErrors: true })
+  const clean = detect(page)
+  try {
+    await h.register('测试设备')
+    await pair(page, h)
+    await fit(page)
+    await navigate(page, '设备').click()
+    await button(page, '确认接入').click()
+    await dialog(page).getByText('允许调用 Codex', { exact: true }).click()
+    await fit(page)
+    await button(dialog(page), '确认接入').click()
+    await expect(page.getByText('已允许模型调用')).toBeVisible()
+    await navigate(page, '会话').click()
+    await button(page.locator('.side'), '新建 Bot').click()
+    await page.getByLabel('Bot 名称').fill('花园项目')
+    await page.getByLabel('已确认的决定').fill('本项目使用琥珀。')
+    await button(dialog(page), '创建 Bot').click()
+    await expect(dialog(page)).toHaveCount(0)
+    await button(page.locator('.bot-row'), /花园项目.*主 Bot/).click()
+    await chat(page).getByLabel('工作方式').selectOption('chat')
+    await chat(page).getByLabel('消息', { exact: true }).fill('请检查决定。')
+    await button(chat(page), '发送').click()
+    await expect(chat(page).locator('strong')).toHaveText('琥珀')
+    expect(engine.jobs[0]?.memory).toBe('本项目使用琥珀。')
+    await fit(page)
+    await button(page, '会话设置').click()
+    await button(dialog(page), '结束会话并保留历史').click()
+    await expect(chat(page).getByText(/会话已结束/)).toBeVisible()
+    if (isMobile) await button(page, '返回会话列表').click()
+    await pair(peer, h, true)
+    await navigate(page, '设置').click()
+    await button(page, '新建空间').click()
+    await dialog(page).getByLabel('空间名称').fill('夜间测试')
+    await button(dialog(page), '保存').click()
+    await expect(page.locator('.switcher span')).toHaveText('夜间测试')
+    await expect(button(page, /花园项目/)).toHaveCount(0)
+    await page.getByLabel('切换空间').selectOption({ label: '工作' })
+    await navigate(page, '设备').click()
+    await button(page.locator('.list-row').filter({ hasText: '随身端' }), '撤销').click()
+    await button(page, '撤销访问').click()
+    await expect(button(peer, '配对并进入')).toBeVisible()
+    clean()
+  } finally {
+    await peer.close()
+    await h.close()
+  }
+})
+
+test('电脑发起，另一浏览器补充要求、处理审批和输入，原端收到结果并中止下一轮', async ({
+  page,
+  browser,
+  isMobile,
+}) => {
+  const engine = new Controlled()
+  const h = await harness(() => engine)
+  const pc = await browser.newPage({ ignoreHTTPSErrors: true, viewport: { width: 1380, height: 830 } })
+  const clean = detect(page)
+  try {
+    const node = await h.register('研发设备')
+    await h.approve(node.id)
+    await pair(pc, h)
+    await button(pc.locator('.side'), '新建会话').click()
+    await dialog(pc).getByLabel('会话名称').fill('移动端验收')
+    await button(dialog(pc), '进入会话').click()
+    await chat(pc).getByLabel('消息', { exact: true }).fill('请验证移动端。')
+    await button(chat(pc), '发送').click()
+    await expect(chat(pc).getByText('测试任务执行中')).toBeVisible()
+    const id = engine.jobs[0]!.id
+    await pair(page, h, true)
+    await item(page, '移动端验收').click()
+    await chat(page).getByLabel('补充要求', { exact: true }).fill('请加入窄屏场景。')
+    await button(chat(page), '发送补充要求').click()
+    await expect(chat(pc).getByText('请加入窄屏场景。')).toBeVisible()
+    if (isMobile) await button(page, '返回会话列表').click()
+    await navigate(page, '待处理').click()
+    engine.ask(id)
+    await page.locator('.list-row').filter({ hasText: '移动端验收' }).click()
+    await expect(button(chat(pc), '批准本次')).toBeVisible()
+    await fit(page)
+    await button(chat(page), '批准本次').click()
+    await expect(chat(pc).getByText('已批准本次操作')).toBeVisible()
+    await expect(button(chat(pc), '批准本次')).toHaveCount(0)
+    engine.ask(id, true)
+    await button(chat(page), '手机').click()
+    await button(chat(page), '提交回答').click()
+    await expect(
+      chat(pc)
+        .locator('.bubble')
+        .filter({ hasText: /^手机$/ }),
+    ).toBeVisible()
+    engine.complete(
+      id,
+      '已完成窄屏验证。\n\n' +
+        'a'.repeat(140) +
+        '\n\n![远程内容](https://example.invalid/ignore)\n[链接](https://example.invalid/ignore)',
+    )
+    await expect(chat(pc).getByText('已完成窄屏验证。')).toBeVisible()
+    await expect(chat(page).locator('.markdown a, .markdown img')).toHaveCount(0)
+    expect(engine.controls.map((c) => c.kind)).toEqual(['steer', 'answer', 'answer'])
+    await fit(page)
+    await chat(pc).getByLabel('消息', { exact: true }).fill('再检查一次。')
+    await button(chat(pc), '发送').click()
+    await expect(button(chat(page), '中止')).toBeVisible()
+    await button(chat(page), '中止').click()
+    await expect(chat(pc).getByText('已中止', { exact: true })).toBeVisible()
+    expect(engine.jobs.length).toBe(2)
+    clean()
+  } finally {
+    await pc.close()
+    await h.close()
+  }
+})
+
+test('主 Bot 计划由用户确认，子会话可介入并追溯，拒绝操作不会阻断其他步骤', async ({ page }) => {
+  const engine = new Controlled()
+  const h = await harness(() => engine)
+  const u = h.owner
+  try {
+    const node = await h.register('开发设备')
+    await h.approve(node.id)
+    const a = (await u.action(newBot('日历', node.id))).id!
+    const b = (await u.action(newBot('备忘', node.id))).id!
+    const main = (await u.action(newBot('工作助理', node.id, [node.id], [a, b]))).id!
+    await u.action({ type: 'primary', bot: main })
+    engine.plan = {
+      reply: '分别检查两个项目。',
+      steps: [a, b].map((bot, i) => ({
+        key: 'work' + i,
+        goal: i ? '检查备忘' : '检查日历',
+        bot,
+        node: '',
+        after: [],
+        requires: [],
+      })),
+    }
+    const c = (await u.action(newSession(node.id, main, '项目检查'))).id!
+    await u.action(send(c, '检查日历及备忘项目。', 'plan'))
+    await pair(page, h, true)
+    await item(page, '项目检查').click()
+    await button(page, '确认并调度').click()
+    await expect(button(page, '进入步骤 检查日历')).toBeVisible()
+    await expect.poll(() => engine.live.size).toBe(2)
+    const scheduled = engine.jobs.find((v) => v.prompt === '检查日历')!
+    const other = engine.jobs.find((v) => v.prompt === '检查备忘')!
+    engine.ask(scheduled.id)
+    engine.complete(other.id, '备忘项目正常')
+    await button(page, '进入步骤 检查日历').click()
+    await button(page, '拒绝').click()
+    await expect(chat(page).getByText('已拒绝本次操作')).toBeVisible()
+    engine.complete(scheduled.id, '日历跳过可选操作')
+    await button(page, /返回发起会话/).click()
+    await expect(chat(page).locator('.markdown').last()).toContainText('备忘项目正常')
+    await expect(chat(page).locator('.markdown').last()).toContainText('日历跳过可选操作')
+    await fit(page)
+  } finally {
+    await h.close()
+  }
+})

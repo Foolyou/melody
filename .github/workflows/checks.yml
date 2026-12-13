@@ -1,0 +1,42 @@
+name: Melody checks
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: melody-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  verify:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-latest, ubuntu-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
+        with:
+          node-version: 24
+          package-manager-cache: false
+      - run: npm run audit:privacy
+      - run: npm ci --ignore-scripts --no-fund --no-audit
+      - run: npm run format:check
+      - run: npm test
+      - if: runner.os == 'Linux'
+        run: npx --no-install playwright install --with-deps chromium webkit
+      - if: runner.os == 'Linux'
+        run: npm run test:web
+      - if: runner.os == 'Windows'
+        run: npx --no-install playwright install --only-shell chromium
+      - if: runner.os == 'Windows'
+        run: npm run test:web -- --project=desktop
