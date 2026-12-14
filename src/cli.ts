@@ -3,11 +3,12 @@ import { identity } from './security/identity.js'
 import { fingerprint } from './security/admission.js'
 import { readAuthority, provision, loadSigning, profile } from './relay/keys.js'
 import { backup, restore, inspectBackup } from './backup.js'
+import { certifiedAddress, managerProfile, strategy } from './connection.js'
 import { parseArgs } from 'node:util'
 import { createInterface } from 'node:readline/promises'
 import { Writable } from 'node:stream'
 import { homedir, hostname } from 'node:os'
-import { existsSync, readFileSync } from 'node:fs'
+import { existsSync, readFileSync, lstatSync } from 'node:fs'
 import { basename, join, resolve } from 'node:path'
 import { startRelay } from './relay/http.js'
 import { ensureDir, keyDirectory, Vault } from './storage.js'
@@ -46,6 +47,10 @@ function options() {
         'save-checkpoint': { type: 'string' },
         events: { type: 'boolean' },
         url: { type: 'string' },
+        route: { type: 'string' },
+        profile: { type: 'string' },
+        'export-profile': { type: 'string' },
+        'direct-origin': { type: 'string' },
         project: { type: 'string', multiple: true },
         capability: { type: 'string', multiple: true },
         name: { type: 'string', default: '本机' },
@@ -122,7 +127,13 @@ function managerConfig() {
     }
   }
 
-  const protect = [values.key, values['relay-key-file'], process.env.MELODY_SERVER_KEY_FILE]
+  const protect = [
+    values.key,
+    values.profile,
+    values['export-profile'],
+    values['relay-key-file'],
+    process.env.MELODY_SERVER_KEY_FILE,
+  ]
     .filter((item): item is string => !!item)
     .map((p) => resolve(p))
   const storageKey = process.env.MELODY_MANAGER_KEY_FILE
@@ -173,6 +184,8 @@ async function main() {
       '  --state <目录>  --listen <地址>  --port <端口>  --cert <证书>  --key <私钥文件>  --require-pq',
     )
     console.log('  --url <HTTPS 地址>  --trust <证书>  --name <设备别名>')
+    console.log('  server/start --direct-origin <私网 HTTPS 地址> --export-profile <Manager 连接配置>')
+    console.log('  manager --profile <可信配置文件> --route auto|direct|relay')
     console.log(
       '  --project <代号=本机目录>  --capability <名称[=本机状态文件]>  --codex <可执行文件>  --write  --native',
     )
@@ -294,7 +307,38 @@ async function main() {
   }
   requireThat(!values.url || action === 'manager', '远端地址只适用于独立 Manager')
   requireThat(!values.trust || action === 'manager', '仅独立 Manager 需要指定信任证书')
-  requireThat(action !== 'manager' || !!values.url, '请通过 --url 指定 Server 的 HTTPS 地址')
+  requireThat(
+    action !== 'manager' || !!values.url || !!values.profile,
+    '请通过 --url 或 --profile 指定接入配置',
+  )
+  requireThat(
+    action === 'manager' || (!values.profile && !values.route),
+    '策略和接入配置仅供独立 Manager 使用',
+  )
+  requireThat(
+    action === 'server' || action === 'start' || (!values['direct-origin'] && !values['export-profile']),
+    '仅协调端能指定直连入口和导出配置',
+  )
+  requireThat(
+    !values.profile ||
+      (!values.url &&
+        !values.trust &&
+        !values.relay &&
+        !values['relay-authority'] &&
+        !values['relay-trust'] &&
+        !values['relay-key-file']),
+    '接入配置不能与手动地址或证书混用',
+  )
+  const route = strategy.safeParse(values.route || 'auto')
+  requireThat(route.success, '请选择 auto、direct 或 relay')
+  const exportFile = values['export-profile']
+  requireThat(!exportFile || values.relay, '导出连接配置需要已核验的中继')
+  function loadProfile(file: string) {
+    const stat = lstatSync(file)
+    requireThat(stat.isFile() && stat.size <= 65536, '连接配置无效')
+    return managerProfile(JSON.parse(readFileSync(file, 'utf8')))
+  }
+  const settings = values.profile ? loadProfile(values.profile) : undefined
   const port = Number(values.port)
   requireThat(Number.isInteger(port) && port >= 0 && port < 65536, '端口无效')
   const host = values.listen
@@ -338,11 +382,14 @@ async function main() {
     '请指定中继公开身份 --relay-authority。仅协调端使用 --relay-key-file',
   )
   requireThat(
-    values.relay || (!file && !authority && !values['relay-trust'] && !values['confirm-relay']),
+    values.relay ||
+      values.profile ||
+      (!file && !authority && !values['relay-trust'] && !values['confirm-relay']),
     '请先指定 --relay',
   )
-  const relay =
-    values.relay && authority
+  const relay = settings
+    ? { ...settings.relay, confirm: values['confirm-relay'] }
+    : values.relay && authority
       ? {
           url: values.relay,
           publicKey: readAuthority(authority, 'relay'),
@@ -364,6 +411,7 @@ async function main() {
       cert: values.cert,
       key: values.key,
       storageKey: process.env.MELODY_SERVER_KEY_FILE,
+      directOrigin: values['direct-origin'],
       relay:
         relay && file
           ? {
@@ -376,6 +424,28 @@ async function main() {
       onLocalStop: stop,
     })
     tasks.push(() => server!.close())
+    if (exportFile && relay) {
+      const connection = {
+        version: 1,
+        direct: server.direct,
+        relay: profile(relay),
+        relayCertificate: relay.ca
+          ? certifiedAddress(relay.url, relay.ca, false).certificate
+          : undefined,
+        tunnelCertificate: server.tunnelCertificate,
+      }
+      const encoded = JSON.stringify(connection) + '\n'
+      managerProfile(JSON.parse(encoded))
+      if (!existsSync(exportFile)) writePrivate(exportFile, encoded)
+      else
+        requireThat(
+          lstatSync(exportFile).isFile() &&
+            lstatSync(exportFile).size <= 65536 &&
+            readFileSync(exportFile, 'utf8') === encoded,
+          '连接配置已有变化，请核对后另存新文件',
+        )
+      console.log('Manager 连接配置已核对，请经可信渠道传递')
+    }
     console.log(values['require-pq'] ? 'TLS 1.3 · 强制混合密钥协商' : 'TLS 1.3 · 优先混合密钥协商')
     console.log('Melody 已启动 · 原生客户端接口 · HTTPS 端口 ' + server.port)
     if (!values.cert) console.log('Server 证书文件  ' + basename(server.certFile))
@@ -395,16 +465,15 @@ async function main() {
       codex: values.codex ? resolve(values.codex) : undefined,
       write: !!values.write,
       native: !!values.native,
-      url:
-        values.url ||
-        'https://' +
-          (localHost.includes(':') ? '[' + localHost + ']' : localHost) +
-          ':' +
-          (local?.port ?? port),
+      url: local
+        ? 'https://' + (localHost.includes(':') ? '[' + localHost + ']' : localHost) + ':' + local.port
+        : (settings?.url ?? values.url),
       relay: local ? undefined : relay,
+      route: local ? 'direct' : route.data,
+      tunnelCertificate: settings?.tunnelCertificate,
       pin: local?.pin ?? values['coordinator-pin'],
       localSpace: local?.initial(),
-      ca: values.trust ? readFileSync(values.trust) : local?.cert,
+      ca: values.trust ? readFileSync(values.trust) : (settings?.ca ?? local?.cert),
       enroll: local ? async () => local.issue('node', local.initial()).code : joinCode,
       status: (state) => console.log('Manager · ' + state),
     })

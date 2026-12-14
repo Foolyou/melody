@@ -171,6 +171,7 @@ export async function harness(
     write?: boolean
     native?: boolean
     relay?: BridgeOptions
+    directOrigin?: string
     requirePQ?: boolean
   } = {},
 ) {
@@ -183,6 +184,7 @@ export async function harness(
     port: options.port || 0,
     dir: join(root, 'server'),
     relay: options.relay,
+    directOrigin: options.directOrigin,
     requirePQ: options.requirePQ,
   }
   let server = await startServer(config)
@@ -227,6 +229,8 @@ export async function harness(
       native: !!options.native,
       write: !!options.write,
       relay: extra.relay,
+      route: extra.relay ? 'relay' : undefined,
+      tunnelCertificate: extra.relay ? server.tunnelCertificate : undefined,
       status: extra.status,
       enroll: async () => (await client.action({ type: 'pair', target: 'node' })).code!,
     })

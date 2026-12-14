@@ -1,3 +1,5 @@
+import { enrollmentChannel } from './enrollment.js'
+import { strategy, type Strategy } from '../connection.js'
 import { verify } from 'node:crypto'
 import { fingerprint, formatPin, introduce } from '../security/admission.js'
 import { journal } from '../security/audit.js'
@@ -39,7 +41,10 @@ type Options = Environment & {
   storageKey?: string
   name: string
   pin?: string
-  url: string
+  url?: string
+  route?: Strategy
+  tunnelCertificate?: string
+  probeInterval?: number
   ca?: Buffer
   relay?: Relay
   localSpace?: string
@@ -50,7 +55,23 @@ type Options = Environment & {
   status?: (value: string) => void
 }
 
+class Offline extends Failure {}
+function offline(error: Error) {
+  return [
+    'ECONNREFUSED',
+    'ECONNRESET',
+    'ENETUNREACH',
+    'EHOSTUNREACH',
+    'ENETDOWN',
+    'EAI_AGAIN',
+    'ENOTFOUND',
+    'ETIMEDOUT',
+    'EHOSTDOWN',
+    'EADDRNOTAVAIL',
+  ].includes((error as NodeJS.ErrnoException).code ?? '')
+}
 function requestAdmission(options: Options, path: string, body: unknown) {
+  requireThat(options.url, '未配置直连地址')
   return new Promise<unknown>((resolve, reject) => {
     const req = request(
       new URL(path, options.url),
@@ -60,7 +81,7 @@ function requestAdmission(options: Options, path: string, body: unknown) {
         ca: options.ca,
         rejectUnauthorized: true,
         ...tlsPolicy(),
-        timeout: 10000,
+        timeout: options.relay && path === '/api/identity' ? 3000 : 10000,
       },
       (res) => {
         let data = ''
@@ -80,8 +101,17 @@ function requestAdmission(options: Options, path: string, body: unknown) {
         res.on('error', () => reject(new Failure('注册失败，请核对服务状态')))
       },
     )
-    req.on('error', () => reject(new Failure('无法建立受信任的连接，请检查地址和 Server 证书')))
-    req.on('timeout', () => req.destroy())
+    req.on('error', (err) =>
+      reject(
+        offline(err)
+          ? new Offline('直连网络不可达')
+          : new Failure('无法建立受信任的连接，请检查地址和 Server 证书'),
+      ),
+    )
+    req.on('timeout', () => {
+      reject(new Offline('直连超时'))
+      req.destroy()
+    })
     req.end(JSON.stringify(body))
   })
 }
@@ -89,51 +119,76 @@ function requestAdmission(options: Options, path: string, body: unknown) {
 async function register(options: Options, keys: Pair, db: Vault, prior?: Registration) {
   const pin = options.pin
   requireThat(pin, '首次连接或升级需要通过 --coordinator-pin 提供可信终端显示的协调端指纹')
-  const intro = await introduce(
-    prior ? 'upgrade' : 'register',
-    pin,
-    (path, body) => requestAdmission(options, path, body),
-    (peer, data, sig) => {
-      requireThat(
-        verify(null, data, verifyPair(peer).pq, Buffer.from(sig, 'base64url')),
-        '协调端签名无效',
-      )
-      if (prior?.coordinator)
-        requireThat(canonical(prior.coordinator) === canonical(peer), '原协调端身份已变化，拒绝自动更换')
-    },
-  )
-  if (options.relay)
-    requireThat(
-      intro.profile.relay && canonical(intro.profile.relay) === canonical(profile(options.relay)),
-      '指定的中继与协调端认可的身份不同，未提交配对码',
+  const direct = (path: string, body: unknown) => requestAdmission(options, path, body)
+  const authenticate = (request: typeof direct, channel?: string) =>
+    introduce(
+      prior ? 'upgrade' : 'register',
+      pin,
+      request,
+      (peer, data, sig) => {
+        requireThat(
+          verify(null, data, verifyPair(peer).pq, Buffer.from(sig, 'base64url')),
+          '协调端签名无效',
+        )
+        if (prior?.coordinator)
+          requireThat(
+            canonical(prior.coordinator) === canonical(peer),
+            '原协调端身份已变化，拒绝自动更换',
+          )
+      },
+      channel,
     )
-  if (options.relay) await pinRelay(db, options.relay)
-  else if (intro.profile.relay && !db.get('pinned-relay:v2')) await pinRelay(db, intro.profile.relay)
-  const form = prior
-    ? { token: prior.token, keys, seed: prior.seed }
-    : pairing
-        .extend({ keys: publicPair })
-        .parse({ name: options.name, code: await options.enroll!(), keys })
-  const result = credentials.parse(await intro.finish(form))
-  const { coordinator, certificate } = intro.profile
-  requireThat(canonical(result.coordinator) === canonical(coordinator), '注册响应的身份已变化')
-  trustCertificate(certificate)
-  return { ...result, certificate }
+  let enrollment: Awaited<ReturnType<typeof enrollmentChannel>> | undefined
+  async function viaRelay() {
+    requireThat(!prior, '旧版升级需要直连原协调端')
+    requireThat(
+      options.relay && options.tunnelCertificate,
+      '中继首次登记需要来自可信协调端的连接配置 --profile',
+    )
+    enrollment = await enrollmentChannel(options.relay, options.tunnelCertificate)
+    const intro = await authenticate(enrollment.request, enrollment.binding)
+    requireThat(intro.profile.certificate === options.tunnelCertificate, '内部通道证书不匹配')
+    return intro
+  }
+  try {
+    const intro =
+      !options.url || options.route === 'relay'
+        ? await viaRelay()
+        : await authenticate(direct).catch((error: unknown) => {
+            if (error instanceof Offline && options.relay && options.route !== 'direct' && !prior)
+              return viaRelay()
+            throw error
+          })
+    if (options.relay)
+      requireThat(
+        intro.profile.relay && canonical(intro.profile.relay) === canonical(profile(options.relay)),
+        '指定的中继与协调端认可的身份不同，未提交配对码',
+      )
+    if (options.relay) await pinRelay(db, options.relay)
+    else if (intro.profile.relay && !db.get('pinned-relay:v2')) await pinRelay(db, intro.profile.relay)
+    const form = prior
+      ? { token: prior.token, keys, seed: prior.seed }
+      : pairing
+          .extend({ keys: publicPair })
+          .parse({ name: options.name, code: await options.enroll!(), keys })
+    const result = credentials.parse(await intro.finish(form))
+    const { coordinator, certificate } = intro.profile
+    requireThat(canonical(result.coordinator) === canonical(coordinator), '注册响应的身份已变化')
+    trustCertificate(certificate)
+    return { ...result, certificate }
+  } finally {
+    enrollment?.close()
+  }
 }
 
 export async function startManager(options: Options) {
-  const url = new URL(options.url)
+  const mode = strategy.parse(options.route ?? 'auto')
+  const direct = options.url ? origin(options.url) : ''
   const relay = options.relay && origin(options.relay.url)
-  requireThat(relay !== url.origin, '中继和可信协调端需使用独立地址')
-  requireThat(
-    url.protocol === 'https:' &&
-      !url.username &&
-      !url.password &&
-      !url.search &&
-      !url.hash &&
-      url.pathname === '/',
-    '请使用不含凭据的 HTTPS 服务地址',
-  )
+  requireThat((direct || relay) && relay !== direct, '中继和可信协调端需使用独立地址')
+  requireThat(mode !== 'relay' || relay, '缺少中继入口')
+  requireThat(mode !== 'direct' || direct, '缺少直连入口')
+  if (options.tunnelCertificate) trustCertificate(options.tunnelCertificate)
   const roots = approvedRoots(options.roots)
   const locked = [
     join(dirname(options.dir), 'server'),
@@ -151,17 +206,22 @@ export async function startManager(options: Options) {
   const engine = options.engine?.(db) ?? new Codex(db, options.dir, options.write, options.codex, locked)
   let worker: Worker
   try {
+    if (options.tunnelCertificate && registration?.certificate)
+      requireThat(
+        registration.certificate === options.tunnelCertificate,
+        '内部通道证书变更，拒绝自动更新',
+      )
     if (registration?.coordinator && options.pin)
       requireThat(
         (await fingerprint(registration.coordinator)) === formatPin(options.pin),
         '协调端身份已变化，请先在原管理端撤权并重新配对',
       )
-    if (registration && registration.origin !== url.origin) {
+    if (registration && registration.origin !== direct) {
       requireThat(
         options.localSpace === registration.space && options.ca,
         '该目录已经配对到另一服务，请使用独立的本地目录',
       )
-      registration = { ...registration, origin: url.origin }
+      registration = { ...registration, origin: direct }
       db.put(key, registration)
     }
     worker = new Worker(db, engine, { ...options, roots })
@@ -181,7 +241,7 @@ export async function startManager(options: Options) {
         '旧设备登记与当前协调端不符',
       )
       verifyPair(result.coordinator)
-      registration = { ...result, origin: url.origin }
+      registration = { ...result, origin: direct }
       db.put(key, registration)
       journal(db)('pair', 'accepted', registration.id)
     } else await pinRelay(db, options.relay)
@@ -204,6 +264,53 @@ export async function startManager(options: Options) {
   let checking = false
   let authorized = false
   let delay = 250
+  let relaySelected = mode === 'relay' || !direct
+  let currentRoute: 'direct' | 'relay' | undefined
+  let probing = false
+  let lastWarning = ''
+  function warn(message: string) {
+    if (stopped || message === lastWarning) return
+    lastWarning = message
+    journal(db)('identity', 'denied')
+    options.status?.(message)
+  }
+  async function probe() {
+    const active = socket
+    if (stopped || mode !== 'auto' || !direct || currentRoute !== 'relay' || probing || !active) return
+    probing = true
+    try {
+      const pin = await fingerprint(bound.coordinator)
+      const result = await introduce(
+        'register',
+        pin,
+        (path, body) => requestAdmission(options, path, body),
+        (peer, data, sig) => {
+          requireThat(
+            canonical(peer) === canonical(bound.coordinator) &&
+              verify(null, data, verifyPair(peer).pq, Buffer.from(sig, 'base64url')),
+            '直连身份不符',
+          )
+        },
+      )
+      requireThat(
+        result.profile.certificate === bound.certificate &&
+          result.profile.relay &&
+          options.relay &&
+          canonical(result.profile.relay) === canonical(profile(options.relay)),
+        '直连配置已变更',
+      )
+      if (!stopped && active === socket && currentRoute === 'relay') {
+        relaySelected = false
+        options.status?.('直连身份已核验，正在切回')
+        active.terminate()
+      }
+    } catch (error) {
+      if (!(error instanceof Offline) && active === socket && !stopped)
+        warn('直连身份核验失败，保留已核验的中继连接')
+    } finally {
+      probing = false
+    }
+  }
 
   function revoke() {
     if (stopped) return
@@ -239,18 +346,21 @@ export async function startManager(options: Options) {
 
   function connect() {
     if (stopped) return
-    const dest = new URL('/node', url)
+    const useRelay = relaySelected
+    const dest = new URL('/node', direct || relay)
     dest.protocol = 'wss:'
+    let networkFailure = false
+    let denied = false
     let inner: Tunnel | undefined
     let ready = false
     const blocked = () => {
       if (stopped) return
-      journal(db)('identity', 'denied')
-      options.status?.(mismatch)
+      denied = true
+      warn(useRelay ? mismatch : '直连身份核验失败，未发送工作信息。请核对已登记身份。')
     }
-    const ws: WebSocket = options.relay
+    const ws: WebSocket = useRelay
       ? dial(
-          options.relay,
+          options.relay!,
           (peer) => {
             if (stopped || peer !== socket) return peer.terminate()
             inner = tunnel(
@@ -278,7 +388,7 @@ export async function startManager(options: Options) {
           ca: options.ca,
           headers: { 'x-melody-route': hash(bound.token) },
           ...tlsPolicy(),
-          handshakeTimeout: 10000,
+          handshakeTimeout: mode === 'auto' && relay ? 3000 : 10000,
           perMessageDeflate: false,
           maxPayload: maxFrame,
           rejectUnauthorized: true,
@@ -288,7 +398,7 @@ export async function startManager(options: Options) {
     channel = undefined
     identified = false
     authorized = false
-    if (!relay) ws.on('open', () => startChannel((raw) => ws.send(raw)))
+    if (!useRelay) ws.on('open', () => startChannel((raw) => ws.send(raw)))
     function startChannel(write: (data: string) => void) {
       if (stopped || ws !== socket) return ws.terminate()
       ready = true
@@ -319,7 +429,9 @@ export async function startManager(options: Options) {
             requireThat(message.space === bound.space && message.node === bound.id, '授权不匹配')
             if (!identified) {
               journal(db)('connection', 'verified', bound.id)
-              options.status?.('已连接到 Server · 双签名已验证')
+              currentRoute = useRelay ? 'relay' : 'direct'
+              lastWarning = ''
+              options.status?.('已连接到 Server · 双签名已验证 · ' + (useRelay ? '中继' : '直连'))
               delay = 250
             }
             identified = true
@@ -332,7 +444,7 @@ export async function startManager(options: Options) {
     }
     ws.on('message', (raw, binary) => {
       if (stopped || ws !== socket) return
-      if (relay) {
+      if (useRelay) {
         if (!binary) {
           if (!ready && !inner) return
           return ws.terminate()
@@ -343,31 +455,53 @@ export async function startManager(options: Options) {
     })
     ws.on('unexpected-response', (_, res) => {
       res.resume()
-      if (!relay && res.statusCode === 401) revoke()
-      else ws.terminate()
+      if (!useRelay && res.statusCode === 401) revoke()
+      else {
+        blocked()
+        ws.terminate()
+      }
     })
-    ws.on('error', () => {})
+    ws.on('error', (error) => {
+      if (stopped || ws !== socket || useRelay) return
+      if (offline(error) || error.message === 'Opening handshake has timed out') networkFailure = true
+      else if (!ready) blocked()
+    })
     ws.on('close', () => {
       if (stopped || ws !== socket) return
       inner?.close()
       channel?.close()
+      currentRoute = undefined
       journal(db)('connection', 'offline')
-      options.status?.('连接中断，正在重连')
-      reconnect = setTimeout(connect, delay)
+      if (mode === 'auto' && !denied) {
+        if (!useRelay && networkFailure && relay) relaySelected = true
+        if (useRelay && direct) relaySelected = false
+      }
+      if (!denied)
+        options.status?.(
+          useRelay !== relaySelected
+            ? '正在切换到' + (relaySelected ? '中继' : '直连')
+            : '连接中断，正在重连',
+        )
+      reconnect = setTimeout(connect, useRelay !== relaySelected && delay < 1000 ? 100 : delay)
       delay = Math.min(8000, delay * 2)
     })
   }
   const interval = setInterval(() => void announce(), options.interval ?? 20000)
+  const check =
+    mode === 'auto' && relay && direct
+      ? setInterval(() => void probe(), options.probeInterval ?? 15000)
+      : undefined
   function stop() {
     if (stopped) return
     stopped = true
     clearTimeout(reconnect)
     clearInterval(interval)
+    clearInterval(check)
     channel?.close()
     socket?.terminate()
     worker.close()
     db.close()
   }
   connect()
-  return { id: bound.id, close: stop, space: bound.space }
+  return { id: bound.id, close: stop, space: bound.space, route: () => currentRoute }
 }

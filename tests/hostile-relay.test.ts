@@ -114,6 +114,7 @@ test('已配对 Manager 和协调端遇到同地址同外层证书的替身均�
     url: h.url,
     ca: h.server.cert,
     relay: config,
+    route: 'relay',
     engine: () => engine,
     roots: { garden: h.project },
     tags: [],
