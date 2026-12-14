@@ -71,13 +71,17 @@ final class MacClientTests: XCTestCase {
         let answer: Fields = ["type": "answer", "run": run, "requestId": ask.id, "accept": true]
         let approved = await store.perform(answer)
         XCTAssertNotNil(approved)
+        try await waitForUpdate(store) { session in
+            session.phase == .running && session.ask == nil &&
+                session.messages?.contains { $0.approval?.command == "npm run test:search" } == true
+        }
         XCTAssertNil(store.board?.focus?.ask)
         let duplicate = await store.perform(answer)
         XCTAssertNil(duplicate)
         XCTAssertTrue(store.board?.focus?.messages?.contains { $0.approval?.command == "npm run test:search" } == true)
         let steered = await store.perform(["type": "steer", "run": run, "text": "补充离线搜索"])
         XCTAssertNotNil(steered)
-        XCTAssertTrue(store.board?.focus?.messages?.contains { $0.text == "补充离线搜索" } == true)
+        try await waitForUpdate(store) { $0.messages?.contains { $0.text == "补充离线搜索" } == true }
         store.suspend()
         XCTAssertFalse(store.paired)
         XCTAssertFalse(store.canAct)
@@ -104,7 +108,7 @@ final class MacClientTests: XCTestCase {
         let sent = await store.perform(["type": "send", "session": id, "mode": "chat", "node": node.id,
                                         "text": "检查发布记录", "requires": [String]()])
         XCTAssertNotNil(sent)
-        XCTAssertTrue(store.board?.focus?.messages?.contains { $0.text == "检查发布记录" } == true)
+        try await waitForUpdate(store) { $0.messages?.contains { $0.text == "检查发布记录" } == true }
         store.open(session.id)
         await store.refresh()
         XCTAssertEqual(store.path, [session.id])
@@ -125,6 +129,17 @@ final class MacClientTests: XCTestCase {
         store.suspend()
         store.activate()
         XCTAssertFalse(store.paired)
+    }
+
+    @MainActor
+    private func waitForUpdate(_ store: Store, line: UInt = #line, until matches: (Session) -> Bool) async throws {
+        let deadline = ContinuousClock.now.advanced(by: .seconds(10))
+        while ContinuousClock.now < deadline {
+            if let focus = store.board?.focus, matches(focus) { return }
+            try await Task.sleep(for: .milliseconds(80))
+            await store.refresh()
+        }
+        XCTFail("未收到执行端确认", line: line)
     }
 
     @MainActor
