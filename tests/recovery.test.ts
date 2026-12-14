@@ -90,6 +90,18 @@ test('丢失接收确认、重复启动包、回复后丢线和事件重投都�
   const run = (await action(start, key)).id!
   const offer = toLocal.shift()!
   assert.equal(offer.type, 'offer')
+  assert.throws(() => worker.receive({ ...offer, job: { ...offer.job, node: id() } }), /执行方/)
+  assert.throws(() => worker.receive({ ...offer, job: { ...offer.job, space: id() } }), /执行方/)
+  worker.receive({ ...offer, job: { ...offer.job, session: id() } })
+  assert.equal(toRemote.shift()?.type, 'rejected')
+  const tooLate = await authorize(
+    { ...signer, id: user.id },
+    { type: 'action', input: { action: start, request: key, space } },
+    registry.space(space),
+    Date.now() - 86401000,
+  )
+  worker.receive({ ...offer, job: { ...offer.job, authorization: tooLate } })
+  assert.equal(toRemote.shift()?.type, 'rejected')
   worker.receive({ ...offer, job: { ...offer.job, target: id() } })
   assert.equal(toRemote.shift()?.type, 'rejected')
   assert.equal(local.list('job:').length, 0)
@@ -97,6 +109,8 @@ test('丢失接收确认、重复启动包、回复后丢线和事件重投都�
   assert.equal(toRemote.shift()?.type, 'rejected')
   worker.receive(offer)
   assert.equal(toRemote.shift()?.type, 'received')
+  worker.receive({ ...offer, job: { ...offer.job, memory: '不同背景' } })
+  assert.equal(toRemote.shift()?.type, 'rejected')
   worker.receive({ ...offer, job: { ...offer.job, id: id() } })
   assert.equal(toRemote.shift()?.type, 'rejected')
   assert.equal(engine.jobs.length, 0)
@@ -119,6 +133,15 @@ test('丢失接收确认、重复启动包、回复后丢线和事件重投都�
   const view = () => registry.view(user, space, c).focus!
   assert.equal(view().phase, 'approval')
   const answer: Action = { type: 'answer', run, requestId: view().ask!.id, accept: true }
+  const input = { action: answer, request: id(), space }
+  const old = await authorize(
+    { ...signer, id: user.id },
+    { type: 'action', input },
+    registry.space(space),
+    Date.now() - 32000,
+  )
+  assert.throws(() => hub.action(user, input, old), /过期/)
+  assert.equal(toLocal.length, 0)
   await action(answer)
   const command = toLocal.shift()!
   assert.equal(command.type, 'command')

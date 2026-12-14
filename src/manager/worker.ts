@@ -212,6 +212,31 @@ export class Worker {
     return dir
   }
 
+  private historyBinding(job: Assignment) {
+    return 'origin:' + digest([job.space, job.node, job.project, job.session])
+  }
+
+  private sameHistory(job: Assignment) {
+    if (job.goal || !job.external) return job.goal === job.external
+    const key = this.historyBinding(job)
+    const source = this.db.get<string>(key)
+    if (source) return source === job.external
+    for (const name of this.db.list('job:')) {
+      const saved = this.db.get<RecordOfRun>(name)!
+      if (
+        saved.job.mode === 'history' &&
+        saved.job.external === job.external &&
+        this.historyBinding(saved.job) === key &&
+        saved.last?.kind === 'done' &&
+        saved.last.history
+      ) {
+        this.db.put(key, job.external)
+        return true
+      }
+    }
+    return false
+  }
+
   private mandate(job: Assignment) {
     const proof = job.authorization
     requireThat(this.policy && proof, '任务缺少设备授权', 403)
@@ -228,7 +253,7 @@ export class Worker {
       requireThat(
         step &&
           step.bot === job.bot &&
-          (!step.node || step.node === job.node) &&
+          step.node === job.node &&
           step.goal === job.goal &&
           step.requires.every((t) => job.tags.includes(t)) &&
           (job.prompt === step.goal ||
@@ -247,7 +272,7 @@ export class Worker {
         '消息与签名内容不符',
         403,
       )
-    if (job.mode === 'history' && job.goal) requireThat(job.goal === job.external, '原会话不匹配', 403)
+    if (job.mode === 'history') requireThat(this.sameHistory(job), '原会话不匹配', 403)
     const label = 'permit:' + proof.client + ':' + proof.nonce + ':' + grant
     const earlier = this.db.get<string>(label)
     requireThat(!earlier || earlier === job.id, '任务授权已经使用', 409)
@@ -300,19 +325,15 @@ export class Worker {
         return
       }
       const prior = this.get(job.id)
+      if (prior && digest(prior.job) !== digest(job)) {
+        this.send({ type: 'rejected', id: job.id, reason: '曾接收的任务内容不匹配，请在原设备核对' })
+        return
+      }
       if (!prior)
         this.db.atomic(() => {
           this.db.put(label, job.id)
           this.persist({ job, status: 'accepted', seq: 0, history: [], updates: [], commands: [] })
         })
-      else
-        requireThat(
-          prior.job.space === job.space &&
-            prior.job.node === job.node &&
-            prior.job.session === job.session &&
-            digest(prior.job) === digest(job),
-          '重复的标识不匹配',
-        )
       this.send({ type: 'received', id: job.id })
       return
     }
@@ -433,7 +454,11 @@ export class Worker {
     r.updates.push(outgoing)
     if (event.kind !== 'confirmed' && event.kind !== 'operation') r.last = event
     if (event.kind !== 'progress') r.history.push(event)
-    this.persist(r)
+    this.db.atomic(() => {
+      this.persist(r)
+      if (event.kind === 'done' && event.history && r.job.mode === 'history' && r.job.external)
+        this.db.put(this.historyBinding(r.job), r.job.external)
+    })
     if (this.mayReturn(r.job)) this.send(outgoing)
   }
 

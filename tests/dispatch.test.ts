@@ -114,7 +114,20 @@ test('候选设备不能拼接条件，偏好只在同时满足条件的设备�
   }
   const p = (await u.action(send(c, '按条件处理', 'plan'))).id!
   const ask = await u.until((v) => !!v.focus?.ask, c)
-  await u.action({ type: 'answer', run: p, requestId: ask.focus!.ask!.id, accept: true })
+  const plan = ask.space.work.find((w) => w.id === p)!.plan!
+  assert.deepEqual(
+    plan.map((x) => x.node),
+    [a, b, a],
+  )
+  const answer = { type: 'answer' as const, run: p, requestId: ask.focus!.ask!.id, accept: true }
+  plan[0]!.node = b
+  const wrong = await u.submit(
+    { type: 'action', input: { action: answer, request: crypto.randomUUID(), space: u.space } },
+    ask.space,
+  )
+  assert.equal(wrong.code, 409)
+  assert.equal(e.jobs.filter((j) => j.mode === 'step').length, 0)
+  await u.action(answer)
   const done = await u.until(() => e.live.size === 2, c)
   const children = done.space.work.filter((w) => w.parent === p)
   assert.equal(children[0]!.node, a)

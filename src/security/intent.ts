@@ -49,7 +49,7 @@ export const checkGrant = (node: string, project: string, bot: string, version: 
   bot,
   version,
 ]
-export const stepGrant = (step: Step) => ['step', step]
+export const stepGrant = (step: Step, issuer: string, project: string) => ['step', step, issuer, project]
 export const controlGrant = (
   c: Location,
   session: string,
@@ -79,12 +79,15 @@ export function grantsFor(a: Action, s?: Space | Summary): unknown[] {
     if (!w) return []
     if (a.type === 'retry') {
       if (w.version) return [checkGrant(w.node, w.project, w.bot, w.version)]
-      return w.step ? [stepGrant(w.step)] : []
+      const parent = s.work.find((item) => item.id === w.parent)
+      return w.step && parent ? [stepGrant(w.step, parent.bot, w.project)] : []
     }
     if (a.type === 'recover') return []
     const c = s.sessions.find((c) => c.id === w.session)
     const grants: unknown[] = [controlGrant(w, w.session, w.id, toControl(a), c?.ask)]
-    if (a.type === 'answer' && a.accept && w.plan) grants.push(...w.plan.map(stepGrant))
+    if (a.type === 'answer' && a.accept && w.plan)
+      for (const step of w.plan)
+        grants.push(stepGrant(step, w.bot, s.bots.find((b) => b.id === step.bot)?.project ?? ''))
     return grants
   }
   if (a.type === 'manage') {
@@ -98,7 +101,7 @@ export function grantsFor(a: Action, s?: Space | Summary): unknown[] {
 
 export function grantForJob(job: Assignment) {
   if (job.mode === 'check') return checkGrant(job.node, job.project, job.bot, job.version!)
-  if (job.mode === 'step') return stepGrant(job.step!)
+  if (job.mode === 'step') return stepGrant(job.step!, job.issuer, job.project)
   return submitGrant(job, job.session, job.mode, job.goal!)
 }
 

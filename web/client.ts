@@ -9,7 +9,6 @@ import type { Device } from '../src/security/channel.js'
 export type Operation = (a: Action) => Promise<Result | undefined>
 export function useMelody() {
   const active = useRef<Device | undefined>(undefined)
-  const shown = useRef<View['space'] | undefined>(undefined)
   const [offlineShell, setOfflineShell] = useState('')
   const [confirmation, setConfirmation] = useState('')
   const [remote, setRemote] = useState(() => localStorage.getItem('melody-transport') === 'relay')
@@ -31,7 +30,6 @@ export function useMelody() {
     const id = active.current?.id
     if (id) void forgetIdentity(id).catch(() => {})
     active.current = undefined
-    shown.current = undefined
     setConfirmation('')
     localStorage.removeItem('melody-transport')
     setRemote(false)
@@ -60,7 +58,6 @@ export function useMelody() {
         if (err.status === 502 && remote) {
           viewAvailable.current = false
           setView(undefined)
-          shown.current = undefined
         }
         if (err.status === 401) forget()
         else setProblem(err.message)
@@ -98,7 +95,6 @@ export function useMelody() {
       if (!viewAvailable.current) setProblem('')
       viewAvailable.current = true
       setConfirmation('')
-      shown.current = data.space
       setView(data)
       setSpace(data.space.id)
       setFocus(here.focus)
@@ -230,7 +226,7 @@ export function useMelody() {
         const data = await exchange<Result>(
           device,
           { type: 'action', input: { space: sid, request: key, action: parsed.data } },
-          shown.current,
+          view?.space,
           remote,
         )
         pending.current.delete(content)
@@ -241,7 +237,7 @@ export function useMelody() {
         if (current()) onError(err)
       }
     },
-    [space, identity, refresh, onError, remote],
+    [space, identity, refresh, onError, remote, view?.space],
   )
   const pair = async (name: string, code: string) => {
     try {

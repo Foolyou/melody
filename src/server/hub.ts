@@ -38,6 +38,7 @@ export class Hub {
     for (const sid of registry.data().spaces) {
       const s = registry.space(sid)
       for (const m of s.machines.filter((n) => n.online)) this.offline(s, m)
+      this.enforceGrants(s)
       registry.save(s)
     }
   }
@@ -224,6 +225,8 @@ export class Hub {
   }
 
   private recheck(s: Space, w: Work, returning = false) {
+    if (w.delivery === 'pending' && (!w.proof || Date.now() - w.proof.time > 86400000))
+      return '签名已过期或缺失，请重新发起任务'
     return this.authorizedActor(s, w) ? checkGrants(s, w, true, returning) : '发起设备的授权已失效'
   }
 
@@ -297,7 +300,7 @@ export class Hub {
     const { space, request, action: a } = input
     requireThat(this.registry.permits(me.id, space), '空间不可用或未授权', 403)
     const signer = this.registry.signers(space).find((v) => v.id === me.id)
-    verifyIdentity(proof, space, signer)
+    verifyIdentity(proof, space, signer, ['answer', 'stop', 'steer'].includes(a.type) ? 30000 : 90000)
     requireThat(proof.content === digest({ type: 'action', input }), '操作与签名不匹配', 403)
     requireSafe(JSON.stringify(a))
     const db = this.registry.db

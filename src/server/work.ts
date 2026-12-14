@@ -227,12 +227,11 @@ function graph(s: Space, parent: Work, steps: Step[]) {
       options.bots.some((b) => b.id === step.bot),
       '计划超出 Bot 委派范围',
     )
-    if (!step.node && parent.selected) step.node = parent.selected
-    if (step.node)
-      requireThat(
-        options.nodes.some((n) => n.id === step.node) && within(botById(s, step.bot), step.node),
-        '计划超出设备授权范围',
-      )
+    if (!step.node) step.node = parent.selected || chooseTarget(s, parent, step).node.id
+    requireThat(
+      options.nodes.some((n) => n.id === step.node) && within(botById(s, step.bot), step.node),
+      '计划超出设备授权范围',
+    )
   }
   const done = new Set<string>()
   while (done.size < steps.length) {
@@ -242,7 +241,7 @@ function graph(s: Space, parent: Work, steps: Step[]) {
   }
 }
 
-function makeStep(s: Space, parent: Work, step: Step, version?: string) {
+function chooseTarget(s: Space, parent: Work, step: Step, version?: string) {
   const bot = step.bot ? botById(s, step.bot) : undefined
   const m = parent.selected || step.node
   const allowed = allowedNodes(s, bot).filter((n) => parent.allowed.includes(n) && (!m || m === n))
@@ -258,13 +257,19 @@ function makeStep(s: Space, parent: Work, step: Step, version?: string) {
       ...(version ? ['git'] : []),
     ]),
   ]
-  const mode = version ? 'check' : 'step'
+  const mode: 'check' | 'step' = version ? 'check' : 'step'
   const prefer = bot?.preferred || bot?.host || parent.node
   const test = (node: (typeof candidates)[number]) =>
     eligible(s, node, { bot: step.bot, capability, project, mode, allowed })
   const sorted = candidates.sort((a, b) => Number(a.id !== prefer) - Number(b.id !== prefer))
   const node = sorted.find((n) => !test(n)) ?? sorted[0]
   requireThat(node && within(from, node.id), '没有获准使用同一项目目录的设备')
+  return { bot, node, project, capability, allowed, mode }
+}
+
+function makeStep(s: Space, parent: Work, step: Step, version?: string) {
+  const { bot, node, project, capability, allowed, mode } = chooseTarget(s, parent, step, version)
+  requireThat(step.node === node.id, '执行设备已变化，请重新确认计划', 409)
   const c = openSession(s, step.goal.slice(0, 52), node.id, project, step.bot, true)
   c.parent = parent.id
   const w = create(s, c, parent.actor, mode, step.goal, bot)
