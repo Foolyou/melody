@@ -11,6 +11,7 @@ import { Vault, readKey, newKey } from '../src/storage.js'
 import { Registry } from '../src/server/registry.js'
 import { harness, newBot, newSession, send } from './harness.js'
 import { Controlled } from './controlled.js'
+import { verifyJournal } from '../src/security/audit.js'
 import { backup, restore, inspectBackup } from '../src/backup.js'
 
 const cli = (...args: string[]) => {
@@ -137,6 +138,9 @@ test('离线密文恢复两个空间和完整历史，不复活配对、队列�
   await cli('restore', '--state', destination, ...args)
   const db = new Vault(join(destination, 'server'))
   try {
+    const events: string[] = []
+    verifyJournal(db, undefined, (e) => events.push(e.category + '-' + e.outcome))
+    assert.deepEqual(events, ['recovery-completed'])
     const r = new Registry(db)
     const s = r.space(sid)
     assert.equal(r.data().spaces.length, 2)

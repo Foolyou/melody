@@ -1,3 +1,4 @@
+import { journal } from '../security/audit.js'
 import { controlGrant, grantForJob } from '../security/intent.js'
 import { digest, verifyIdentity } from '../security/verify.js'
 import { execFile } from 'node:child_process'
@@ -76,6 +77,7 @@ export class Worker {
   onRevoke: () => void = () => {}
   constructor(store: Vault, engine: Engine, env: Environment) {
     this.db = store
+    journal(store)
     this.engine = engine
     this.env = {
       ...env,
@@ -292,10 +294,19 @@ export class Worker {
   receive(message: ToManager) {
     if (message.type === 'revoke') {
       this.policy = undefined
+      journal(this.db)('permission', 'revoked')
       this.onRevoke()
       return
     }
     if (message.type === 'hello') {
+      if (
+        this.policy &&
+        (message.approved !== this.policy.approved ||
+          message.models !== this.policy.models ||
+          message.native !== this.policy.native ||
+          message.strict !== this.policy.strict)
+      )
+        journal(this.db)('permission', 'changed', message.node)
       this.policy = message
       this.db.put('hosting', { space: message.space, node: message.node, bots: message.bots })
       if (message.approved && !message.strict) {
@@ -318,6 +329,7 @@ export class Worker {
         const { authorization: _, ...content } = job
         requireSafe(JSON.stringify(content))
       } catch (error) {
+        journal(this.db)('job', 'denied', undefined, job.id)
         this.send({
           type: 'rejected',
           id: job.id,
@@ -327,11 +339,13 @@ export class Worker {
       }
       const prior = this.get(job.id)
       if (prior && digest(prior.job) !== digest(job)) {
+        journal(this.db)('job', 'denied', undefined, job.id)
         this.send({ type: 'rejected', id: job.id, reason: '曾接收的任务内容不匹配，请在原设备核对' })
         return
       }
       if (!prior)
         this.db.atomic(() => {
+          journal(this.db)('job', 'accepted', job.authorization?.client, job.id)
           this.db.put(label, job.id)
           this.persist({ job, status: 'accepted', seq: 0, history: [], updates: [], commands: [] })
         })
@@ -372,22 +386,39 @@ export class Worker {
     }
     if (message.type === 'command') {
       const { proof, action } = message
-      requireThat(message.key === proof.nonce, '指令序号不一致', 403)
-      if (r.commands.includes(message.key)) return
-      verifyIdentity(
-        proof,
-        r.job.space,
-        this.policy.signers.find((s) => s.id === proof.client),
-        30000,
+      try {
+        requireThat(message.key === proof.nonce, '指令序号不一致', 403)
+        if (r.commands.includes(message.key)) return
+        verifyIdentity(
+          proof,
+          r.job.space,
+          this.policy.signers.find((s) => s.id === proof.client),
+          30000,
+        )
+        const expected = controlGrant(r.job, r.job.session, r.job.id, action, r.pending)
+        requireThat(
+          proof.grants.length === 1 && proof.grants[0] === digest(expected),
+          '指令与本机任务或审批内容不符',
+          403,
+        )
+        if (action.kind === 'answer')
+          requireThat(r.pending && action.reply.requestId === r.pending.id, '待处理请求已变化', 409)
+      } catch (error) {
+        journal(this.db)(
+          action.kind === 'answer' ? 'approval' : 'command',
+          'denied',
+          undefined,
+          r.job.id,
+        )
+        throw error
+      }
+      journal(this.db)(
+        action.kind === 'answer' ? 'approval' : 'command',
+        action.kind === 'answer' && !action.reply.accept ? 'refused' : 'accepted',
+        proof.client,
+        r.job.id,
+        proof.nonce,
       )
-      const expected = controlGrant(r.job, r.job.session, r.job.id, action, r.pending)
-      requireThat(
-        proof.grants.length === 1 && proof.grants[0] === digest(expected),
-        '指令与本机任务或审批内容不符',
-        403,
-      )
-      if (action.kind === 'answer')
-        requireThat(r.pending && action.reply.requestId === r.pending.id, '待处理请求已变化', 409)
       r.commands.push(message.key)
       this.persist(r)
       void this.command(r.job, message.action).then(
@@ -457,6 +488,22 @@ export class Worker {
     if (event.kind !== 'progress') r.history.push(event)
     this.db.atomic(() => {
       this.persist(r)
+      const audit = journal(this.db)
+      if (
+        event.kind === 'done' ||
+        event.kind === 'failed' ||
+        event.kind === 'stopped' ||
+        event.kind === 'blocked' ||
+        event.kind === 'unknown'
+      )
+        audit(
+          recovery ? 'recovery' : 'result',
+          event.kind === 'done' ? 'completed' : event.kind === 'unknown' ? 'uncertain' : event.kind,
+          undefined,
+          jobId,
+        )
+      if (event.kind === 'confirmed')
+        audit('command', event.ok ? 'confirmed' : 'failed', undefined, jobId, event.key)
       if (event.kind === 'done' && event.history && r.job.mode === 'history' && r.job.external)
         this.db.put(this.historyBinding(r.job), r.job.external)
     })
@@ -481,8 +528,10 @@ export class Worker {
         if (this.info) Object.assign(this.info, { runtime, version })
       }
       const dir = this.validate(job)
+      this.mandate(job)
       requireSafe(job.prompt)
       if (controller.signal.aborted) throw new Failure('任务已中止')
+      journal(this.db)('job', 'started', job.authorization?.client, job.id)
       this.preparing.delete(job.id)
       if (job.mode === 'check') {
         requireThat(job.version, '缺少指定版本')
@@ -491,6 +540,7 @@ export class Worker {
         await this.engine.execute(job, dir, report, () => {
           requireThat(!this.closed && !controller.signal.aborted, '任务已停止')
           this.validate(job)
+          this.mandate(job)
         })
     } catch (err) {
       report(

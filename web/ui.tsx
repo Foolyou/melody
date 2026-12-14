@@ -320,6 +320,16 @@ export function Multi({
   )
 }
 
+function pinDisplay(text: string) {
+  const value = text.toUpperCase().replace(/[\s-]/g, '')
+  if (!/^[A-F0-9]{0,32}$/.test(value)) return text
+  const groups = value.match(/.{1,4}/g) ?? []
+  return [groups.slice(0, 4), groups.slice(4)]
+    .map((row) => row.join('-'))
+    .filter(Boolean)
+    .join('\n')
+}
+
 export function Pairing({
   pair,
   problem,
@@ -328,12 +338,13 @@ export function Pairing({
 }: {
   fingerprint?: string
   cancel?: () => Promise<void>
-  pair: (name: string, code: string) => Promise<void>
+  pair: (name: string, code: string, pin: string) => Promise<void>
   problem: string
 }) {
   const [name, setName] = useState(
     matchMedia('(max-width: 760px)').matches ? '手机浏览器' : '电脑浏览器',
   )
+  const [pin, setPin] = useState('')
   const [code, setCode] = useState('')
   const [busy, setBusy] = useState(false)
   return (
@@ -368,7 +379,7 @@ export function Pairing({
               if (busy) return
               setBusy(true)
               try {
-                await pair(name, code)
+                await pair(name, code, pin)
               } finally {
                 setBusy(false)
               }
@@ -376,9 +387,26 @@ export function Pairing({
           >
             <Brand />
             <h1>连接到 Melody</h1>
-            <p>使用一次性配对码，让这台设备接入工作空间。</p>
+            <p>从可信终端或已配对的管理端获取指纹和一次性配对码。</p>
             <Field label="设备名称">
               <input value={name} onChange={(e) => setName(e.target.value)} maxLength={48} required />
+            </Field>
+            <Field label="协调端指纹">
+              <textarea
+                className="coordinator-pin"
+                rows={2}
+                value={pin}
+                onChange={(e) => setPin(pinDisplay(e.target.value))}
+                autoComplete="off"
+                spellCheck={false}
+                autoCapitalize="characters"
+                autoCorrect="off"
+                placeholder="粘贴或输入 8 组指纹"
+                maxLength={80}
+                required
+              />
+              {pin && !/^[A-F0-9\s-]+$/.test(pin) && <small>指纹只含数字和 A 到 F。</small>}
+              {pin.replace(/[\s-]/g, '').length > 32 && <small>请只输入协调端的 8 组指纹。</small>}
             </Field>
             <Field label="配对码">
               <input
@@ -397,7 +425,15 @@ export function Pairing({
                 {problem}
               </div>
             )}
-            <button className="primary" disabled={busy || code.length !== 10 || !name.trim()}>
+            <button
+              className="primary"
+              disabled={
+                busy ||
+                code.length !== 10 ||
+                !name.trim() ||
+                !/^[A-F0-9]{32}$/.test(pin.replace(/[\s-]/g, ''))
+              }
+            >
               {busy ? '正在连接' : '配对并进入'} <ArrowRight size={17} />
             </button>
             <details>
@@ -406,7 +442,9 @@ export function Pairing({
                 第一次使用，请在 Server 所在电脑的项目目录运行 <code>npm run pair</code>
                 。使用自定义存储目录时，附上相同的 <code>-- --state</code> 参数。
               </p>
-              <p>已有管理端时，进入「设备」，选择「配对浏览器」。请先核对服务器证书，再输入配对码。</p>
+              <p>
+                已有管理端时，进入「设备」，选择「配对浏览器」。请先核对服务器证书，输入管理端提供的指纹和配对码。
+              </p>
             </details>
           </form>
         )}

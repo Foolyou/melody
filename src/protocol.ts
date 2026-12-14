@@ -128,7 +128,7 @@ export const action = z.discriminatedUnion('type', [
 export type Action = z.infer<typeof action>
 export const envelope = z.strictObject({ space: key, request: key, action })
 export type Envelope = z.infer<typeof envelope>
-export type Result = { id?: string; code?: string; expires?: number }
+export type Result = { pin?: string; id?: string; code?: string; expires?: number }
 
 export const step = z.strictObject({
   key,

@@ -1,3 +1,10 @@
+import { verify } from 'node:crypto'
+import { fingerprint, formatPin, introduce } from '../security/admission.js'
+import { journal } from '../security/audit.js'
+import { pinRelay, profile } from '../relay/keys.js'
+import { mismatch } from '../relay/proof.js'
+import { dial } from '../relay/dial.js'
+import { tunnel, type Tunnel } from '../security/tunnel.js'
 import { dirname, join, resolve } from 'node:path'
 import { request } from 'node:https'
 import { WebSocket } from 'ws'
@@ -10,7 +17,8 @@ import { identity, publicPair, verifyPair, type Pair } from '../security/identit
 import { verificationCode } from '../security/verify.js'
 import { canonical } from '../security/intent.js'
 import { hash, keyDirectory, Vault, ticket } from '../storage.js'
-import { origin, type Relay } from '../relay/wire.js'
+import { deliver, origin, type Relay } from '../relay/wire.js'
+import { trustCertificate } from '../security/certificate.js'
 import { tlsPolicy } from '../tls-policy.js'
 import { Codex } from './codex.js'
 import { checkPrivatePaths } from './permissions.js'
@@ -25,11 +33,12 @@ const credentials = z.strictObject({
   coordinator: publicPair,
 })
 type Credentials = z.infer<typeof credentials>
-type Registration = Credentials & { origin: string }
+type Registration = Credentials & { origin: string; certificate?: string }
 type Options = Environment & {
   dir: string
   storageKey?: string
   name: string
+  pin?: string
   url: string
   ca?: Buffer
   relay?: Relay
@@ -41,33 +50,31 @@ type Options = Environment & {
   status?: (value: string) => void
 }
 
-function register(options: Options, keys: Pair, code?: string, token?: string, seed?: string) {
-  const form = token
-    ? { token, keys, seed }
-    : pairing.extend({ keys: publicPair }).parse({ name: options.name, code, keys })
-  return new Promise<Credentials>((resolve, reject) => {
+function requestAdmission(options: Options, path: string, body: unknown) {
+  return new Promise<unknown>((resolve, reject) => {
     const req = request(
-      new URL(token ? '/api/upgrade' : '/api/register', options.url),
+      new URL(path, options.url),
       {
         method: 'POST',
         headers: { 'content-type': 'application/json', 'x-melody': '1' },
         ca: options.ca,
+        rejectUnauthorized: true,
         ...tlsPolicy(),
         timeout: 10000,
       },
       (res) => {
-        let body = ''
+        let data = ''
         res.setEncoding('utf-8')
-        res.on('data', (d) => {
-          body += d
-          if (body.length > 8000) req.destroy()
+        res.on('data', (chunk) => {
+          data += chunk
+          if (data.length > 32000) req.destroy()
         })
         res.on('end', () => {
           try {
-            if (res.statusCode !== 200) throw new Error()
-            resolve(credentials.parse(JSON.parse(body)))
+            requireThat(res.statusCode === 200, '注册失败，请核对协调端身份和配对信息')
+            resolve(JSON.parse(data))
           } catch {
-            reject(new Failure('注册失败，请核对配对码和设备名称'))
+            reject(new Failure('注册失败，请核对协调端身份和配对信息'))
           }
         })
         res.on('error', () => reject(new Failure('注册失败，请核对服务状态')))
@@ -75,8 +82,43 @@ function register(options: Options, keys: Pair, code?: string, token?: string, s
     )
     req.on('error', () => reject(new Failure('无法建立受信任的连接，请检查地址和 Server 证书')))
     req.on('timeout', () => req.destroy())
-    req.end(JSON.stringify(form))
+    req.end(JSON.stringify(body))
   })
+}
+
+async function register(options: Options, keys: Pair, db: Vault, prior?: Registration) {
+  const pin = options.pin
+  requireThat(pin, '首次连接或升级需要通过 --coordinator-pin 提供可信终端显示的协调端指纹')
+  const intro = await introduce(
+    prior ? 'upgrade' : 'register',
+    pin,
+    (path, body) => requestAdmission(options, path, body),
+    (peer, data, sig) => {
+      requireThat(
+        verify(null, data, verifyPair(peer).pq, Buffer.from(sig, 'base64url')),
+        '协调端签名无效',
+      )
+      if (prior?.coordinator)
+        requireThat(canonical(prior.coordinator) === canonical(peer), '原协调端身份已变化，拒绝自动更换')
+    },
+  )
+  if (options.relay)
+    requireThat(
+      intro.profile.relay && canonical(intro.profile.relay) === canonical(profile(options.relay)),
+      '指定的中继与协调端认可的身份不同，未提交配对码',
+    )
+  if (options.relay) await pinRelay(db, options.relay)
+  else if (intro.profile.relay && !db.get('pinned-relay:v2')) await pinRelay(db, intro.profile.relay)
+  const form = prior
+    ? { token: prior.token, keys, seed: prior.seed }
+    : pairing
+        .extend({ keys: publicPair })
+        .parse({ name: options.name, code: await options.enroll!(), keys })
+  const result = credentials.parse(await intro.finish(form))
+  const { coordinator, certificate } = intro.profile
+  requireThat(canonical(result.coordinator) === canonical(coordinator), '注册响应的身份已变化')
+  trustCertificate(certificate)
+  return { ...result, certificate }
 }
 
 export async function startManager(options: Options) {
@@ -109,6 +151,11 @@ export async function startManager(options: Options) {
   const engine = options.engine?.(db) ?? new Codex(db, options.dir, options.write, options.codex, locked)
   let worker: Worker
   try {
+    if (registration?.coordinator && options.pin)
+      requireThat(
+        (await fingerprint(registration.coordinator)) === formatPin(options.pin),
+        '协调端身份已变化，请先在原管理端撤权并重新配对',
+      )
     if (registration && registration.origin !== url.origin) {
       requireThat(
         options.localSpace === registration.space && options.ca,
@@ -118,19 +165,13 @@ export async function startManager(options: Options) {
       db.put(key, registration)
     }
     worker = new Worker(db, engine, { ...options, roots })
-    if (!registration?.coordinator) {
+    if (!registration?.coordinator || !registration.certificate) {
       if (!registration) requireThat(options.enroll, '请先配对设备')
       if (registration && !registration.seed) {
         registration = { ...registration, seed: ticket() }
         db.put(key, registration)
       }
-      const result = await register(
-        options,
-        signing.publicKeys,
-        registration ? undefined : await options.enroll!(),
-        registration?.token,
-        registration?.seed,
-      )
+      const result = await register(options, signing.publicKeys, db, registration)
       requireThat(
         !registration ||
           (registration.id === result.id &&
@@ -142,10 +183,15 @@ export async function startManager(options: Options) {
       verifyPair(result.coordinator)
       registration = { ...result, origin: url.origin }
       db.put(key, registration)
-    }
+      journal(db)('pair', 'accepted', registration.id)
+    } else await pinRelay(db, options.relay)
   } catch (err) {
-    engine.close()
-    db.close()
+    try {
+      journal(db)('identity', 'denied')
+    } finally {
+      engine.close()
+      db.close()
+    }
     throw err
   }
   const bound = registration
@@ -193,21 +239,59 @@ export async function startManager(options: Options) {
 
   function connect() {
     if (stopped) return
-    const dest = new URL('/node', relay || url)
+    const dest = new URL('/node', url)
     dest.protocol = 'wss:'
-    const ws = new WebSocket(dest, {
-      ca: options.relay ? options.relay.ca : options.ca,
-      headers: { 'x-melody-route': hash(bound.token) },
-      ...tlsPolicy(),
-      handshakeTimeout: 10000,
-      perMessageDeflate: false,
-      maxPayload: maxFrame,
-    })
+    let inner: Tunnel | undefined
+    let ready = false
+    const blocked = () => {
+      if (stopped) return
+      journal(db)('identity', 'denied')
+      options.status?.(mismatch)
+    }
+    const ws: WebSocket = options.relay
+      ? dial(
+          options.relay,
+          (peer) => {
+            if (stopped || peer !== socket) return peer.terminate()
+            inner = tunnel(
+              {
+                write: (bytes) => {
+                  if (!deliver(peer, bytes)) peer.terminate()
+                },
+                close: () => peer.terminate(),
+              },
+              bound.certificate!,
+              (write) => {
+                if (stopped || peer !== socket) return
+                write(JSON.stringify({ node: hash(bound.token) }))
+                startChannel(write)
+              },
+              (raw) => {
+                if (!stopped && peer === socket) channel?.read(raw)
+              },
+              blocked,
+            )
+          },
+          blocked,
+        )
+      : new WebSocket(dest, {
+          ca: options.ca,
+          headers: { 'x-melody-route': hash(bound.token) },
+          ...tlsPolicy(),
+          handshakeTimeout: 10000,
+          perMessageDeflate: false,
+          maxPayload: maxFrame,
+          rejectUnauthorized: true,
+        })
     socket = ws
+    ws.once('close', () => inner?.close())
     channel = undefined
     identified = false
     authorized = false
-    ws.on('open', () => {
+    if (!relay) ws.on('open', () => startChannel((raw) => ws.send(raw)))
+    function startChannel(write: (data: string) => void) {
+      if (stopped || ws !== socket) return ws.terminate()
+      ready = true
       channel = stream(
         'node',
         signing,
@@ -217,10 +301,16 @@ export async function startManager(options: Options) {
           write: (raw) => {
             if (ws.readyState === WebSocket.OPEN) {
               if (ws.bufferedAmount > 3 * maxFrame) ws.terminate()
-              else ws.send(raw)
+              else write(raw)
             }
           },
-          end: () => ws.terminate(),
+          end: (code) => {
+            if (!stopped && ws === socket && code === 4000) {
+              journal(db)('connection', 'uncertain', bound.id)
+              options.status?.('设备通道超时或校验失败，操作结果待核对')
+            }
+            ws.terminate()
+          },
         },
         (raw) => {
           if (stopped || ws !== socket) return
@@ -228,6 +318,7 @@ export async function startManager(options: Options) {
           if (message.type === 'hello') {
             requireThat(message.space === bound.space && message.node === bound.id, '授权不匹配')
             if (!identified) {
+              journal(db)('connection', 'verified', bound.id)
               options.status?.('已连接到 Server · 双签名已验证')
               delay = 250
             }
@@ -238,10 +329,17 @@ export async function startManager(options: Options) {
         },
         () => void announce(),
       )
-    })
-    ws.on('message', (raw) => {
+    }
+    ws.on('message', (raw, binary) => {
       if (stopped || ws !== socket) return
-      channel?.read(raw.toString())
+      if (relay) {
+        if (!binary) {
+          if (!ready && !inner) return
+          return ws.terminate()
+        }
+        if (!inner || !Buffer.isBuffer(raw)) return ws.terminate()
+        inner.read(raw)
+      } else channel?.read(raw.toString())
     })
     ws.on('unexpected-response', (_, res) => {
       res.resume()
@@ -251,7 +349,9 @@ export async function startManager(options: Options) {
     ws.on('error', () => {})
     ws.on('close', () => {
       if (stopped || ws !== socket) return
+      inner?.close()
       channel?.close()
+      journal(db)('connection', 'offline')
       options.status?.('连接中断，正在重连')
       reconnect = setTimeout(connect, delay)
       delay = Math.min(8000, delay * 2)

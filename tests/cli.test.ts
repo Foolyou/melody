@@ -11,6 +11,9 @@ import { serverInfo } from '../src/server/local.js'
 import { Registry } from '../src/server/registry.js'
 import { tlsFiles } from '../src/server/tls.js'
 import { Vault } from '../src/storage.js'
+import { fingerprint } from '../src/security/admission.js'
+import { identity } from '../src/security/identity.js'
+import { readAuthority, provision, profile } from '../src/relay/keys.js'
 import { Client } from './harness.js'
 
 function boot(state: string) {
@@ -54,7 +57,11 @@ function boot(state: string) {
         assert.deepEqual(await serverInfo(db), { port: Number(port), fingerprint: cert.fingerprint256 })
         const address = 'https://127.0.0.1:' + port
         const code = new Registry(db).issue('owner').code
-        const client = new Client(address, readFileSync(join(dir, 'server.crt')))
+        const client = new Client(
+          address,
+          readFileSync(join(dir, 'server.crt')),
+          await fingerprint(identity(db).publicKeys),
+        )
         await client.pair(code)
         const v = await client.until((v) => v.space.machines[0]?.online === true)
         assert.equal(v.space.machines.length, 1)
@@ -179,4 +186,32 @@ test('监听地址改变时匹配新证书，切回原入口仍沿用原证书',
   } finally {
     state.remove()
   }
+})
+
+test('通过本机命令离线核对中继公钥与地址绑定指纹，私钥文件与公开验证文件不可混用', async () => {
+  using temp = mkdtempDisposableSync(join(tmpdir(), 'melody-pin-'))
+  const file = join(temp.path, 'link.key')
+  const relay = join(temp.path, 'identity.key')
+  const run = async (...args: string[]) =>
+    (
+      await promisify(execFile)(process.execPath, ['dist/src/cli.js', ...args], {
+        windowsHide: true,
+        timeout: 15000,
+      })
+    ).stdout
+  const output = await run('connector', '--relay-key-file', file)
+  const connector = readAuthority(file + '.pub', 'connector')
+  assert.ok(output.includes(await fingerprint(connector)) && !output.includes(connector))
+  const publicKey = provision(relay, 'relay')
+  const url = 'https://relay.invalid'
+  const show = (address: string, path = relay + '.pub') =>
+    run('relay-pin', '--relay', address, '--relay-authority', path)
+  const first = await show(url + '/')
+  const pin = await fingerprint(profile({ url, publicKey }))
+  assert.ok(first.includes(pin) && first.includes(await fingerprint(publicKey)))
+  assert.ok(!first.includes(url) && !first.includes(publicKey))
+  assert.ok(!(await show('https://other.invalid')).includes(pin))
+  await assert.rejects(show(url, file + '.pub'))
+  await assert.rejects(show(url, relay))
+  await assert.rejects(run('connector', '--relay-key-file', file))
 })

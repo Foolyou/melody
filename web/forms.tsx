@@ -479,17 +479,25 @@ function NewSession({
 
 function PairDevice({ act, target, space }: Section & { target: 'node' | 'client' }) {
   const [value, setValue] = useState('')
+  const [pin, setPin] = useState('')
   const [expires, setExpires] = useState(0)
   const [copied, setCopied] = useState(false)
   return (
     <div className="form-body">
       <p>
         {target === 'client'
-          ? '在新浏览器打开同一服务地址，输入此码即可访问「' + space.name + '」中的项目和会话。'
+          ? '在新浏览器打开同一服务地址，输入下方指纹和配对码，确认设备身份后可访问「' +
+            space.name +
+            '」中的项目和会话。'
           : '在设备上运行 Manager，核对 Server 证书后按提示输入配对码。登记后需在设备页确认权限。'}
       </p>
       {value && (
         <>
+          <div className="pair-pin">
+            <span>协调端指纹</span>
+            <code>{pin}</code>
+            {target === 'node' && <small>通过 --coordinator-pin 指定此指纹。</small>}
+          </div>
           <div className="code-slip">
             <strong>
               {value.slice(0, 5)} {value.slice(5)}
@@ -519,6 +527,7 @@ function PairDevice({ act, target, space }: Section & { target: 'node' | 'client
         onClick={async () => {
           const r = await act({ type: 'pair', target })
           if (r?.code && r.expires) {
+            setPin(r.pin ?? '')
             setValue(r.code)
             setExpires(r.expires)
             setCopied(false)

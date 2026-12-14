@@ -25,6 +25,9 @@ function App() {
     remote,
     canRelay,
     relayConflict,
+    receipts,
+    connectionIssue,
+    relayChanged,
     offlineShell,
     switchTransport,
   } = useMelody()
@@ -148,54 +151,100 @@ function App() {
     if (mobile() && history.state?.inside) history.back()
     else select('sessions')
   }
+  const remoteState = view.security?.relay
+  const warning =
+    connectionIssue ||
+    (relayChanged
+      ? '中继配置已变更。核对新的绑定指纹后，请通过可信直连重新配对。'
+      : remoteState === 'identity'
+        ? '协调端发现中继身份异常，已阻止接入。'
+        : remoteState === 'uncertain'
+          ? '检测到通道校验异常，请核对原设备的执行记录。'
+          : remoteState === 'offline'
+            ? '中继不可用，远程执行情况待确认。仍可使用本机直连。'
+            : '')
   return (
-    <div
-      className={'shell ' + (collapsed ? 'collapsed ' : '') + (focus ? 'chat-open' : '')}
-      key={space.id}
-    >
-      <Sidebar {...nav} />
-      <main className={'content ' + (page === 'sessions' && !focus ? 'desktop-only' : '')}>
-        {collapsed && !focus && (
-          <div className="top collapsed-head">
-            <IconButton label="展开侧栏" onClick={expand}>
-              <PanelLeftOpen size={19} />
+    <div className="workspace">
+      {(warning || receipts.missing || receipts.note) && (
+        <section className="security-note" role="alert">
+          <div className="grow">
+            {warning && <div>{warning}</div>}
+            {receipts.missing && <div>有操作未收到回执。核对前请勿重复提交。</div>}
+            {receipts.note && <div>{receipts.note}</div>}
+          </div>
+          <div className="note-controls">
+            {warning && remote && (
+              <button className="link" onClick={switchTransport}>
+                切回本机直连
+              </button>
+            )}
+            {receipts.missing && (
+              <button
+                disabled={receipts.checking}
+                className="link"
+                onClick={() => void receipts.review()}
+              >
+                核对原操作
+              </button>
+            )}
+            {receipts.note && (
+              <button className="link" onClick={receipts.dismiss}>
+                {receipts.manual ? '已在原设备核对' : '已核对'}
+              </button>
+            )}
+          </div>
+        </section>
+      )}
+      <div
+        className={'shell ' + (collapsed ? 'collapsed ' : '') + (focus ? 'chat-open' : '')}
+        key={space.id}
+      >
+        <Sidebar {...nav} />
+        <main className={'content ' + (page === 'sessions' && !focus ? 'desktop-only' : '')}>
+          {collapsed && !focus && (
+            <div className="top collapsed-head">
+              <IconButton label="展开侧栏" onClick={expand}>
+                <PanelLeftOpen size={19} />
+              </IconButton>
+              <Brand />
+            </div>
+          )}
+          {page !== 'sessions' ? (
+            <Management {...nav} />
+          ) : focus ? (
+            current ? (
+              <Chat
+                {...ctx}
+                key={current.id}
+                c={current}
+                linked={linked}
+                back={back}
+                collapsed={collapsed}
+                expand={expand}
+                drafts={drafts.current}
+              />
+            ) : (
+              <div className="splash">
+                <LoaderCircle className="spin" />
+              </div>
+            )
+          ) : (
+            <Start {...nav} />
+          )}
+        </main>
+        {!focus && <TabBar page={page} select={select} space={space} mobile />}
+        {modal && (
+          <Forms {...ctx} modal={modal} change={switchSpace} current={current} error={problem} />
+        )}
+        {problem && problem !== warning && !modal && (
+          <div className="toast" role="alert">
+            <span>{problem}</span>
+            <IconButton label="关闭提示" onClick={() => setProblem('')}>
+              <X size={16} />
             </IconButton>
-            <Brand />
           </div>
         )}
-        {page !== 'sessions' ? (
-          <Management {...nav} />
-        ) : focus ? (
-          current ? (
-            <Chat
-              {...ctx}
-              key={current.id}
-              c={current}
-              linked={linked}
-              back={back}
-              collapsed={collapsed}
-              expand={expand}
-              drafts={drafts.current}
-            />
-          ) : (
-            <div className="splash">
-              <LoaderCircle className="spin" />
-            </div>
-          )
-        ) : (
-          <Start {...nav} />
-        )}
-      </main>
-      {!focus && <TabBar page={page} select={select} space={space} mobile />}
-      {modal && <Forms {...ctx} modal={modal} change={switchSpace} current={current} error={problem} />}
-      {problem && !modal && (
-        <div className="toast" role="alert">
-          <span>{problem}</span>
-          <IconButton label="关闭提示" onClick={() => setProblem('')}>
-            <X size={16} />
-          </IconButton>
-        </div>
-      )}
+      </div>
     </div>
   )
 }

@@ -1,8 +1,6 @@
-import { createHmac } from 'node:crypto'
 import { WebSocket } from 'ws'
 import { z } from 'zod'
 import { requireThat } from '../errors.js'
-import { maxFrame } from '../security/stream.js'
 
 export const packet = z.strictObject({
   route: z.string().regex(/^[\w-]{43}$/),
@@ -11,21 +9,22 @@ export const packet = z.strictObject({
 export const address = z.string().regex(/^[\da-f]{64}$/)
 const id = z.uuid()
 const close = z.strictObject({ type: z.literal('close'), id })
-const data = z.strictObject({ type: z.literal('data'), id, frame: z.string().max(maxFrame) })
+export const chunk = 128 * 1024
+const data = z.strictObject({
+  type: z.literal('data'),
+  id,
+  bytes: z
+    .string()
+    .max(2 * chunk)
+    .regex(/^[\w-]+$/),
+})
 export const inbound = z.discriminatedUnion('type', [
   close,
   data,
-  z.strictObject({ type: z.literal('request'), id, packet }),
-  z.strictObject({ type: z.literal('attach'), id, address }),
+  z.strictObject({ type: z.literal('attach'), id }),
 ])
-export const maxBridge = 32 * 1024 * 1024
-export const outbound = z.discriminatedUnion('type', [
-  close,
-  data,
-  z.strictObject({ type: z.literal('response'), id, body: z.string().max(maxBridge) }),
-])
-export const linkAccess = (key: Buffer) =>
-  createHmac('sha384', key).update('melody-relay-v1').digest('base64url')
+export const maxBridge = 48 * 1024 * 1024
+export const outbound = z.discriminatedUnion('type', [close, data])
 export function origin(value: string) {
   const url = new URL(value)
   requireThat(
@@ -34,19 +33,36 @@ export function origin(value: string) {
       !url.password &&
       !url.search &&
       !url.hash &&
-      url.pathname === '/',
+      url.pathname === '/' &&
+      value.length < 2048,
     '中继需要不含凭据或路径的 HTTPS 地址',
   )
   return url.origin
 }
-export type Relay = { url: string; ca?: Buffer }
-export function transmit(ws: WebSocket, packet: z.infer<typeof inbound> | z.infer<typeof outbound>) {
+export type RelayState = 'disabled' | 'connecting' | 'verified' | 'offline' | 'identity' | 'uncertain'
+export type Relay = { url: string; ca?: Buffer; publicKey: string; confirm?: string }
+export function deliver(ws: WebSocket, data: string | Buffer) {
   if (ws.readyState !== WebSocket.OPEN) return false
-  const data = JSON.stringify(packet)
-  if (ws.bufferedAmount > maxBridge || Buffer.byteLength(data) > maxBridge) {
+  if (ws.bufferedAmount > maxBridge || Buffer.byteLength(data) > 3 * chunk) {
     ws.terminate()
     return false
   }
   ws.send(data)
+  return true
+}
+export function transmit(ws: WebSocket, message: z.infer<typeof inbound>) {
+  return deliver(ws, JSON.stringify(message))
+}
+export function forward(ws: WebSocket, id: string, bytes: Buffer) {
+  for (let offset = 0; offset < bytes.length; offset += chunk) {
+    if (
+      !transmit(ws, {
+        type: 'data',
+        id,
+        bytes: bytes.subarray(offset, offset + chunk).toString('base64url'),
+      })
+    )
+      return false
+  }
   return true
 }

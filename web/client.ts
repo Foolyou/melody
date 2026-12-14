@@ -4,9 +4,13 @@ import type { Action, Result } from '../src/protocol.js'
 
 import { action as normalize } from '../src/protocol.js'
 import { enroll, loadIdentity, forgetIdentity, exchange, Problem, conflictingRelay } from './device.js'
+import { clearReceipts, useReceipts } from './receipts.js'
 import type { Device } from '../src/security/channel.js'
 
 export type Operation = (a: Action) => Promise<Result | undefined>
+import { fingerprint } from '../src/security/admission.js'
+import { Failure } from '../src/errors.js'
+import { leave } from './remote.js'
 export function useMelody() {
   const active = useRef<Device | undefined>(undefined)
   const [offlineShell, setOfflineShell] = useState('')
@@ -14,6 +18,8 @@ export function useMelody() {
   const [remote, setRemote] = useState(() => localStorage.getItem('melody-transport') === 'relay')
   const [view, setView] = useState<View | null>()
   const [problem, setProblem] = useState('')
+  const [relayChanged, setRelayChanged] = useState(false)
+  const [connectionIssue, setConnectionIssue] = useState('')
   const [linked, setLinked] = useState(false)
   const [loading, setLoading] = useState(true)
   const [focus, setFocus] = useState('')
@@ -27,9 +33,13 @@ export function useMelody() {
   const viewAvailable = useRef(false)
   const pending = useRef(new Map<string, string>())
   const forget = useCallback(() => {
+    leave()
     tick.current++
     const id = active.current?.id
-    if (id) void forgetIdentity(id).catch(() => {})
+    if (id) {
+      clearReceipts(id)
+      void forgetIdentity(id).catch(() => {})
+    }
     active.current = undefined
     setConfirmation('')
     localStorage.removeItem('melody-transport')
@@ -42,6 +52,8 @@ export function useMelody() {
     setProblem('')
     viewAvailable.current = false
     setView(null)
+    setConnectionIssue('')
+    setRelayChanged(false)
     setLoading(false)
     setFocus('')
     setSpace('')
@@ -50,13 +62,20 @@ export function useMelody() {
   }, [])
   const onError = useCallback(
     (err: unknown) => {
+      if (err instanceof Failure) {
+        setProblem(err.message)
+        return
+      }
       if (err instanceof Problem) {
         if (err.status === 202) {
           setConfirmation(err.message)
           setProblem('')
           return
         }
-        if (err.status >= 500) setLinked(false)
+        if (err.status >= 500) {
+          setLinked(false)
+          setConnectionIssue(err.message)
+        }
         if (err.status === 502 && remote) {
           viewAvailable.current = false
           setView(undefined)
@@ -90,6 +109,15 @@ export function useMelody() {
         setProblem('浏览器的配对身份已变化，请重新打开页面。')
         return
       }
+      if (data.security?.pin !== (await fingerprint(device.profile.coordinator)))
+        throw new Problem('协调端身份发生变化，请在可信终端核对并重新配对。', 503)
+      if (tick.current !== n) return
+      const expected = device.profile.relay ? await fingerprint(device.profile.relay) : undefined
+      if (tick.current !== n) return
+      const changed = data.security?.relayPin !== expected
+      if (changed && remote) throw new Problem('中继身份配置已变化，请切回可信直连核对并重新配对。', 503)
+      setRelayChanged(changed)
+      setConnectionIssue('')
       account.current = data.me.id
       revision.current = data.revision ?? ''
       displayed.current = { space: data.space.id, focus: here.focus }
@@ -248,6 +276,8 @@ export function useMelody() {
     }
   }, [space, refresh, forget, remote, onError])
 
+  const receipts = useReceipts(active.current, space, remote, refresh, onError)
+  const track = receipts.track
   const identity = view?.me.id
   const action: Operation = useCallback(
     async (a: Action) => {
@@ -258,21 +288,25 @@ export function useMelody() {
       const content = JSON.stringify({ space: sid, action: a })
       const key = pending.current.get(content) ?? crypto.randomUUID()
       pending.current.set(content, key)
+      const reviewable = a.type !== 'seen' && a.type !== 'pair'
       try {
         const device = active.current
         if (!device || device.id !== identity) throw new Problem('设备授权已失效', 401)
         const parsed = normalize.safeParse(a)
         if (!parsed.success) throw new Problem('请核对填写内容与长度', 400)
+        if (reviewable) track(key, 'sending')
         const data = await exchange<Result>(
           device,
           { type: 'action', input: { space: sid, request: key, action: parsed.data } },
           view?.space,
           remote,
         )
+        if (reviewable) track(key, 'known')
         pending.current.delete(content)
         if (current() && a.type !== 'seen') await refresh()
         if (current()) return data
       } catch (err) {
+        if (reviewable) track(key, err instanceof Problem && err.status < 500 ? 'known' : 'unknown')
         if (err instanceof Problem && err.status < 500) pending.current.delete(content)
         if (current()) {
           onError(err)
@@ -280,11 +314,11 @@ export function useMelody() {
         }
       }
     },
-    [space, identity, refresh, onError, remote, view?.space],
+    [space, identity, refresh, onError, remote, view?.space, track],
   )
-  const pair = async (name: string, code: string) => {
+  const pair = async (name: string, code: string, pin: string) => {
     try {
-      active.current = await enroll(name, code)
+      active.current = await enroll(name, code, pin)
       setProblem('')
       setLoading(true)
       await refresh()
@@ -301,7 +335,8 @@ export function useMelody() {
     }
   }
   useEffect(() => {
-    if (!remote || !active.current?.relay || conflictingRelay(active.current) || !identity) return
+    if (!remote || !active.current?.profile?.relay || conflictingRelay(active.current) || !identity)
+      return
     let closed = false
     const prepare = async () => {
       try {
@@ -312,8 +347,16 @@ export function useMelody() {
           navigator.serviceWorker.ready,
           new Promise((_, reject) => window.setTimeout(reject, 8000)),
         ])
-        const cached = await caches.match('/')
-        if (!cached) throw new Error('未缓存界面')
+        const entries = await Promise.all(
+          [
+            '/',
+            '/assets/session.wasm',
+            '/assets/secure-worker.js',
+            '/assets/pipe.js',
+            '/assets/go.js',
+          ].map((path) => caches.match(path)),
+        )
+        if (!entries.every((entry) => entry?.ok)) throw new Error('未缓存界面')
         if (!closed) setOfflineShell('已缓存应用界面。可从原地址重新打开，不缓存聊天内容。')
       } catch {
         if (!closed) setOfflineShell('此浏览器未缓存界面。离开直连网络前，请保留当前标签页。')
@@ -325,6 +368,9 @@ export function useMelody() {
     }
   }, [remote, identity])
   const switchTransport = () => {
+    if (remote) leave()
+    setConnectionIssue('')
+    tick.current++
     if (remote) localStorage.removeItem('melody-transport')
     else localStorage.setItem('melody-transport', 'relay')
     setOfflineShell('')
@@ -346,7 +392,11 @@ export function useMelody() {
     logout,
     confirmation,
     remote,
-    canRelay: remote || (!!active.current?.relay && !conflictingRelay(active.current)),
+    receipts,
+    connectionIssue,
+    relayChanged,
+    canRelay:
+      remote || (!relayChanged && !!active.current?.profile?.relay && !conflictingRelay(active.current)),
     relayConflict: conflictingRelay(active.current),
     offlineShell,
     switchTransport,

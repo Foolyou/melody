@@ -1,3 +1,4 @@
+import type { Anchor } from './admission.js'
 import { base64url, CompactEncrypt, compactDecrypt } from 'jose'
 import { callSpace, canonical, grantsFor, statement, type Call, type Proof } from './intent.js'
 import type { Summary, Space } from '../model.js'
@@ -6,9 +7,10 @@ type CryptoKey = Awaited<ReturnType<typeof importRoot>>
 const utf8 = new TextEncoder()
 const bytes = (data: string) => new Uint8Array(base64url.decode(data))
 const version = 'melody-v1'
-export type Channel = 'web-request' | 'web-response' | 'node-request' | 'node-response'
+export type Channel =
+  'enroll-response' | 'web-request' | 'web-response' | 'node-request' | 'node-response'
 export type Parcel = { route: string; data: string }
-export type Device = { id: string; signing: CryptoKey; route: string; root: CryptoKey; relay?: string }
+export type Device = { id: string; signing: CryptoKey; route: string; root: CryptoKey; profile: Anchor }
 
 export async function importRoot(value: string) {
   const material = bytes(value)

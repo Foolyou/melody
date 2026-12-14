@@ -1,3 +1,5 @@
+import { journal } from '../security/audit.js'
+import type { RelayState } from '../relay/wire.js'
 import { z } from 'zod'
 import { id } from '../storage.js'
 import { Failure, requireThat } from '../errors.js'
@@ -13,6 +15,7 @@ const call = z.discriminatedUnion('type', [
   z.strictObject({ type: z.literal('state'), space: z.string().max(100), session: z.string().max(100) }),
   z.strictObject({ type: z.literal('watch'), space: z.uuid(), revision: z.uuid() }),
   z.strictObject({ type: z.literal('logout') }),
+  z.strictObject({ type: z.literal('receipt'), space: z.uuid(), request: z.uuid() }),
 ])
 const body = z.strictObject({ call, proof })
 type Request = z.infer<typeof body>
@@ -22,7 +25,15 @@ export class Exchange {
   constructor(
     private registry: Registry,
     private hub: Hub,
-  ) {}
+    private pin: string,
+    private relayPin?: string,
+  ) {
+    this.relay = relayPin ? 'connecting' : 'disabled'
+  }
+  private relay: RelayState
+  setRelay(state: RelayState) {
+    this.relay = state
+  }
 
   private revisions = new Map<string, string>()
   private watching = new Set<{ actor: string; space: string; wake: () => void }>()
@@ -94,13 +105,27 @@ export class Exchange {
       requireThat(call.type === 'state', '请先在管理端核对设备指纹', 403)
       return { code: 202, value: { fingerprint: user.fingerprint } }
     }
+    if (call.type === 'receipt') {
+      return { code: 200, value: { recorded: this.hub.recorded(user, call.space, call.request) } }
+    }
     if (call.type === 'watch')
       return { code: 200, value: { changed: await this.watch(user.id, call.space, call.revision) } }
     if (call.type === 'state') {
       const value = this.registry.view(user, call.space || undefined, call.session || undefined)
-      return { code: 200, value: { ...value, revision: this.revision(value.space.id) } }
+      return {
+        code: 200,
+        value: {
+          ...value,
+          security: { pin: this.pin, relayPin: this.relayPin, relay: this.relay },
+          revision: this.revision(value.space.id),
+        },
+      }
     }
-    return { code: 200, value: this.hub.action(user, call.input, proof) }
+    const result = this.hub.action(user, call.input, proof)
+    return {
+      code: 200,
+      value: call.input.action.type === 'pair' ? { ...result, pin: this.pin } : result,
+    }
   }
 
   async answer(parcel: Parcel) {
@@ -110,12 +135,14 @@ export class Exchange {
     try {
       request = body.parse(await open(root, 'web-request', parcel.data))
     } catch {
+      journal(this.registry.db)('packet', 'denied')
       throw new Failure('无法校验加密请求，请核对配对或客户端版本', 400)
     }
     let result
     try {
       result = await this.respond(parcel.route, request)
     } catch (err) {
+      if (!this.closed) journal(this.registry.db)('packet', 'denied')
       result =
         err instanceof Failure
           ? { code: err.status, value: { error: err.message } }

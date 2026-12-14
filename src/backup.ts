@@ -7,6 +7,7 @@ import type { Space } from './model.js'
 import { active } from './model.js'
 import { newKey, readKey, Vault } from './storage.js'
 import { Registry } from './server/registry.js'
+import { journal } from './security/audit.js'
 import { inside } from './manager/permissions.js'
 
 const archiveType = 'melody-history-v1'
@@ -45,6 +46,7 @@ function snapshot(s: Space): Space {
     work: s.work.map((w) => ({
       ...w,
       allowed: [],
+      confirmedResult: undefined,
       actor: '',
       control: undefined,
       proof: undefined,
@@ -152,7 +154,10 @@ export async function restore(root: string, archive: string, keyFile: string, st
   prepareState(root, 'server')
   const db = new Vault(join(root, 'server'), storageKey, true)
   try {
-    new Registry(db).restore(spaces)
+    db.atomic(() => {
+      new Registry(db).restore(spaces)
+      journal(db)('recovery', 'completed')
+    })
     return { time, count: spaces.length }
   } finally {
     db.close()

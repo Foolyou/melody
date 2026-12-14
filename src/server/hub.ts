@@ -1,3 +1,4 @@
+import { journal } from '../security/audit.js'
 import { digest, verifyIdentity } from '../security/verify.js'
 import { grantsFor, type Proof } from '../security/intent.js'
 import { isDeepStrictEqual } from 'node:util'
@@ -27,7 +28,7 @@ import { Registry } from './registry.js'
 
 type Socket = { send: (data: ToManager) => void; end: () => void }
 type Connection = { socket: Socket; space: string; known: Set<string>; ready: boolean }
-type SavedResult = { fingerprint: string; result: Result }
+type SavedResult = { space?: string; fingerprint: string; result: Result }
 
 export class Hub {
   private links = new Map<string, Connection>()
@@ -35,6 +36,7 @@ export class Hub {
   private registry: Registry
   constructor(registry: Registry) {
     this.registry = registry
+    journal(registry.db)
     for (const sid of registry.data().spaces) {
       const s = registry.space(sid)
       for (const m of s.machines.filter((n) => n.online)) this.offline(s, m)
@@ -44,6 +46,7 @@ export class Hub {
   }
 
   private offline(s: Space, m: Machine) {
+    journal(this.registry.db)('connection', 'offline', m.id)
     m.online = false
     m.lastSeen = Date.now()
     for (const w of s.work.filter(
@@ -146,6 +149,7 @@ export class Hub {
           else if (!w.plan) transition(s, w, 'unknown', '本机权限范围已变化，请核对原任务')
         }
       }
+      if (!was) journal(this.registry.db)('connection', 'verified', m.id)
       link.ready = true
       m.online = true
       m.info = msg.info
@@ -161,6 +165,7 @@ export class Hub {
     requireThat(w.node === node, '执行方不匹配', 403)
     if (msg.type === 'rejected') {
       if (w.delivery === 'pending' && link.known.has(w.id) && active(w.phase)) {
+        journal(this.registry.db)('job', 'denied', node, w.id)
         refuse(s, w, redact(msg.reason) || '执行设备拒绝接收任务')
         this.registry.save(s)
       }
@@ -170,6 +175,7 @@ export class Hub {
         const reason = this.recheck(s, w)
         if (reason) refuse(s, w, reason)
         else {
+          journal(this.registry.db)('job', 'confirmed', node, w.id)
           w.delivery = 'received'
           delete w.proof
           if (w.mode === 'chat' || w.mode === 'plan') w.goal = ''
@@ -199,7 +205,34 @@ export class Hub {
           transition(s, w, 'unknown', '权限或设备条件变化，原执行结果未同步')
           if (w.parent) reconcile(s, workById(s, w.parent))
         } else if (!denied) {
-          applyUpdate(s, w, sanitized(event))
+          const wasActive = !terminal(w.phase)
+          const update = sanitized(event)
+          const confirmed = update.kind === 'confirmed' && w.control?.key === update.key
+          applyUpdate(s, w, update)
+          if (confirmed && update.kind === 'confirmed')
+            journal(this.registry.db)(
+              'command',
+              update.ok ? 'confirmed' : 'failed',
+              node,
+              w.id,
+              update.key,
+            )
+          if (wasActive && update.kind === 'unknown')
+            journal(this.registry.db)('result', 'uncertain', node, w.id)
+          if (
+            wasActive &&
+            ((update.kind === 'done' && w.phase === 'completed') ||
+              ((update.kind === 'failed' || update.kind === 'stopped' || update.kind === 'blocked') &&
+                w.phase === update.kind))
+          ) {
+            w.confirmedResult = Date.now()
+            journal(this.registry.db)(
+              'result',
+              update.kind === 'done' ? 'completed' : update.kind,
+              node,
+              w.id,
+            )
+          }
         }
         w.n = msg.n
         this.registry.save(s)
@@ -301,6 +334,12 @@ export class Hub {
     if (modified) this.registry.save(s)
   }
 
+  recorded(me: ClientInfo, space: string, request: string) {
+    requireThat(this.registry.permits(me.id, space), '空间不可用或未授权', 403)
+    const prior = this.registry.db.get<SavedResult>('actions:' + me.id + ':' + hash(request))
+    return prior?.space === space
+  }
+
   action(me: ClientInfo, input: Envelope, proof: Proof): Result {
     const { space, request, action: a } = input
     requireThat(this.registry.permits(me.id, space), '空间不可用或未授权', 403)
@@ -326,8 +365,33 @@ export class Hub {
     const response = db.atomic(() => {
       const count = s.work.length
       const result = this.apply(me, s, a, effects, proof)
+      const audit = journal(db)
+      if (
+        [
+          'editSpace',
+          'manage',
+          'saveBot',
+          'confirmClient',
+          'revokeClient',
+          'revokeNode',
+          'pair',
+        ].includes(a.type)
+      )
+        audit(
+          'permission',
+          a.type.startsWith('revoke') ? 'revoked' : 'changed',
+          me.id,
+          'node' in a ? a.node : 'client' in a ? a.client : result.id,
+        )
+      if (a.type === 'answer')
+        audit('approval', a.accept ? 'accepted' : 'refused', me.id, a.run, proof.nonce)
+      if (a.type === 'steer' || a.type === 'stop')
+        audit('command', 'accepted', me.id, a.run, proof.nonce)
+      if (a.type === 'recover' || a.type === 'retry')
+        audit('recovery', 'accepted', me.id, a.run, proof.nonce)
       for (const work of s.work.slice(count)) {
         if (work.delivery === 'pending') {
+          audit('job', 'accepted', me.id, work.id)
           work.authorizedBy = me.id
           work.proof = proof
         }
@@ -335,7 +399,7 @@ export class Hub {
       if (['editSpace', 'manage', 'revokeNode', 'saveBot'].includes(a.type)) this.enforceGrants(s)
       if (a.type !== 'seen') {
         this.registry.save(s)
-        db.put(saveKey, { fingerprint, result: a.type === 'pair' ? {} : result })
+        db.put(saveKey, { space, fingerprint, result: a.type === 'pair' ? {} : result })
       }
       return result
     })

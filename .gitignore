@@ -9,6 +9,10 @@ coverage/
 *.sqlite*
 *.pem
 *.key
+*.key.pub
+*.checkpoint
+*.wasm
+*.wasm.gz
 *.jwe
 *.melody-backup
 *.log

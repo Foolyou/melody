@@ -7,13 +7,14 @@ import {
   type KeyObject,
 } from 'node:crypto'
 import { z } from 'zod'
+import { coordinator } from './admission.js'
 import { requireThat } from '../errors.js'
 import type { Vault } from '../storage.js'
 import { canonical } from './intent.js'
 import { browserPublicKey } from './verify.js'
 
 const binary = z.string().regex(/^[A-Za-z0-9_-]+$/)
-export const publicPair = z.strictObject({ ec: binary.max(240), pq: binary.max(3000) })
+export const publicPair = coordinator
 const signatures = z.strictObject({ ec: binary.length(128), pq: binary.max(4600) })
 export type Pair = z.infer<typeof publicPair>
 type Keys = { ec: KeyObject; pq: KeyObject }
@@ -73,7 +74,7 @@ export class SignedStream {
   }
   private bytes(role: string, count: number, time: number, body: string) {
     return Buffer.from(
-      canonical(['melody-link-v1/ES384+ML-DSA-65', this.session, role, count, time, body]),
+      canonical(['melody-link-v2/ES384+ML-DSA-65', this.session, role, count, time, body]),
     )
   }
   issue(value: unknown) {

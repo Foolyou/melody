@@ -7,12 +7,17 @@
     "node": ">=24.15"
   },
   "scripts": {
-    "format:check": "prettier --check src tests web e2e scripts *.config.ts package.json tsconfig*.json",
-    "build": "npm run check && tsc -p tsconfig.node.json && vite build",
+    "format:check": "prettier --check src tests web e2e scripts secureweb/*.js *.config.ts package.json tsconfig*.json",
+    "build": "npm run check && npm run build:node && vite build && node scripts/tunnel.mjs",
+    "build:node": "tsc -p tsconfig.node.json",
     "check": "tsc -p tsconfig.json --noEmit",
+    "check:tunnel": "node scripts/tunnel.mjs --check",
     "start": "node dist/src/cli.js start",
     "stop": "node dist/src/cli.js stop",
     "relay": "node dist/src/cli.js relay",
+    "relay:keys": "node dist/src/cli.js connector",
+    "relay:pin": "node dist/src/cli.js relay-pin",
+    "audit:security": "node dist/src/cli.js audit",
     "server": "node dist/src/cli.js server",
     "manager": "node dist/src/cli.js manager",
     "pair": "node dist/src/cli.js pair",
@@ -23,7 +28,7 @@
     "test": "npm run build && node --test dist/tests/*.test.js",
     "test:web": "playwright test",
     "audit:privacy": "node scripts/privacy.mjs",
-    "verify": "npm run audit:privacy && npm test && npm run test:web"
+    "verify": "npm run audit:privacy && npm run check:tunnel && npm test && npm run test:web"
   },
   "dependencies": {
     "canonicalize": "5.1.0",

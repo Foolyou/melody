@@ -705,6 +705,22 @@ export function Management(ctx: Nav) {
                       {ctx.remote ? '密文中继' : '本机直连'} · {linked ? '已连接' : '正在重连'}
                     </b>
                     <small>此浏览器与可信协调端之间端到端加密。每次操作由本设备签名。</small>
+                    {view.security && (
+                      <div className="trust-details">
+                        <details>
+                          <summary>核对连接身份</summary>
+                          <span>协调端指纹</span>
+                          <code>{view.security.pin}</code>
+                          {view.security.relayPin && (
+                            <>
+                              <span>中继绑定指纹</span>
+                              <code>{view.security.relayPin}</code>
+                            </>
+                          )}
+                          <small>变更中继需先在本机确认，再从可信直连重新配对。</small>
+                        </details>
+                      </div>
+                    )}
                     {ctx.relayConflict && (
                       <small>请为中继使用独立的主机名，仅更换端口无法隔离 Cookie。</small>
                     )}

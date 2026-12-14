@@ -1,148 +1,147 @@
 import { createServer } from 'node:https'
-import type { ServerResponse, IncomingMessage } from 'node:http'
-import { timingSafeEqual, randomUUID } from 'node:crypto'
+import { randomUUID } from 'node:crypto'
 import { WebSocketServer, WebSocket } from 'ws'
 import { tlsPolicy, trackConnections } from '../tls-policy.js'
 import { tlsFiles } from '../server/tls.js'
-import { maxFrame } from '../security/stream.js'
-import { address, packet, outbound, maxBridge, transmit, linkAccess } from './wire.js'
+import { browserPublicKey } from '../security/verify.js'
 import { requireThat } from '../errors.js'
+import { outbound, chunk, deliver, transmit, forward } from './wire.js'
+import { bind, checkConnector, present, relayIdentity } from './keys.js'
+import { greeting, ready } from './proof.js'
 
 type Options = {
   key?: string
   cert?: string
-  access: Buffer
+  authority: string
   dir: string
   port: number
   host: string
   requirePQ?: boolean
 }
-function reply(res: ServerResponse, status: number, body = '') {
-  if (res.writableEnded || res.destroyed) return
-  res.writeHead(status, { 'Content-Type': 'application/json; charset=utf-8' })
-  res.end(JSON.stringify(body ? { data: body } : {}))
-}
-
 export async function startRelay(options: Options) {
+  browserPublicKey(options.authority)
   const tls = await tlsFiles(options.dir, options.cert, options.key, options.host)
-  const credential = Buffer.from('Bearer ' + linkAccess(options.access))
-  const waiting = new Map<string, ServerResponse>()
-  const devices = new Map<string, WebSocket>()
-  const upstream = new WebSocketServer({
+  const identity = relayIdentity(options.dir)
+  requireThat(options.authority !== identity.publicKey, '请分开保管中继和连接身份')
+  const clients = new WebSocketServer({
     noServer: true,
-    maxPayload: maxBridge,
+    maxPayload: 3 * chunk,
     perMessageDeflate: false,
   })
-  const peers = new WebSocketServer({ noServer: true, maxPayload: maxFrame, perMessageDeflate: false })
+  const tunnels = new Map<string, WebSocket>()
   const alive = new Set<WebSocket>()
-  let bridge: WebSocket | undefined
-  function monitor(ws: WebSocket) {
-    ws.on('error', () => ws.terminate())
-    alive.add(ws)
-    ws.on('pong', () => alive.add(ws))
-    ws.on('close', () => alive.delete(ws))
-  }
-  function closeBridge(ws: WebSocket) {
-    if (bridge !== ws) return
-    bridge = undefined
-    for (const res of waiting.values()) reply(res, 503)
-    waiting.clear()
-    for (const node of devices.values()) node.terminate()
-    devices.clear()
-  }
+  let upstream: WebSocket | undefined
   function connect(ws: WebSocket) {
-    bridge = ws
-    monitor(ws)
-    ws.on('close', () => closeBridge(ws))
-    ws.on('message', (raw) => {
+    if (upstream) return ws.terminate()
+    upstream = ws
+    ws.on('close', () => {
+      if (upstream !== ws) return
+      upstream = undefined
+      for (const peer of tunnels.values()) peer.terminate()
+      tunnels.clear()
+    })
+    ws.on('message', (raw, binary) => {
       try {
+        if (binary || ws !== upstream) return ws.terminate()
         const msg = outbound.parse(JSON.parse(raw.toString()))
-        if (msg.type === 'response') {
-          const res = waiting.get(msg.id)
-          if (res) reply(res, msg.body ? 200 : 403, msg.body)
-          return
-        }
-        const node = devices.get(msg.id)
-        if (!node || node.readyState !== WebSocket.OPEN) return
-        if (msg.type === 'close' || node.bufferedAmount > maxBridge) node.close()
-        else node.send(msg.frame)
+        const peer = tunnels.get(msg.id)
+        if (!peer) return
+        if (msg.type === 'close') peer.terminate()
+        else deliver(peer, Buffer.from(msg.bytes, 'base64url'))
       } catch {
         ws.terminate()
       }
     })
+    deliver(ws, JSON.stringify({ ready: true }))
   }
-  async function exchange(req: IncomingMessage, res: ServerResponse) {
-    res.setHeader('Cache-Control', 'no-store')
-    res.setHeader('Content-Security-Policy', "default-src 'none'; frame-ancestors 'none'")
-    res.setHeader('X-Content-Type-Options', 'nosniff')
-    if (req.url !== '/exchange') return reply(res, 404)
-    res.setHeader('Access-Control-Allow-Origin', '*')
-    res.setHeader('Access-Control-Allow-Methods', 'POST, OPTIONS')
-    res.setHeader('Access-Control-Allow-Headers', 'content-type, x-melody')
-    if (req.method === 'OPTIONS') return reply(res, 204)
-    if (
-      req.method !== 'POST' ||
-      req.headers.cookie ||
-      req.headers.authorization ||
-      req.headers['x-melody'] !== '1' ||
-      req.headers['content-type'] !== 'application/json'
-    )
-      return reply(res, 400)
-    const parts: Buffer[] = []
-    let size = 0
-    for await (const part of req) {
-      size += part.length
-      if (size > 210000) return reply(res, 413)
-      parts.push(part)
-    }
+  function attach(ws: WebSocket) {
+    const bridge = upstream
+    if (!bridge || tunnels.size >= 96) return ws.terminate()
     const id = randomUUID()
-    const data = packet.parse(JSON.parse(Buffer.concat(parts).toString()))
-    if (!bridge || waiting.size >= 128 || !transmit(bridge, { type: 'request', id, packet: data }))
-      return reply(res, 503)
-    waiting.set(id, res)
-    const timer = setTimeout(() => reply(res, 504), 12000)
-    res.on('close', () => {
-      clearTimeout(timer)
-      waiting.delete(id)
+    tunnels.set(id, ws)
+    ws.on('close', () => {
+      tunnels.delete(id)
+      transmit(bridge, { type: 'close', id })
     })
+    ws.on('message', (bytes, binary) => {
+      if (!binary || !Buffer.isBuffer(bytes) || !bytes.length || !forward(bridge, id, bytes))
+        ws.terminate()
+    })
+    if (!transmit(bridge, { type: 'attach', id })) ws.terminate()
   }
   const server = createServer(
     {
       key: tls.key,
       cert: tls.cert,
       ...tlsPolicy(!!options.requirePQ),
-      requestTimeout: 15000,
+      requestTimeout: 12000,
       headersTimeout: 8000,
     },
-    (req, res) => {
-      void exchange(req, res).catch(() => reply(res, 400))
+    (_, res) => {
+      res.writeHead(404, {
+        'Content-Type': 'application/json',
+        'Cache-Control': 'no-store',
+        'Content-Security-Policy': "default-src 'none'; frame-ancestors 'none'",
+        'X-Content-Type-Options': 'nosniff',
+      })
+      res.end('{}')
     },
   )
   const disconnect = trackConnections(server)
   server.on('upgrade', (req, socket, head) => {
-    if (req.headers.origin || req.headers.cookie) return socket.destroy()
-    if (req.url === '/sync') {
-      const supplied = Buffer.from(req.headers.authorization || '')
-      if (bridge || supplied.length !== credential.length || !timingSafeEqual(supplied, credential))
-        return socket.destroy()
-      upstream.handleUpgrade(req, socket, head, connect)
-      return
+    const web = req.headers.origin === 'null'
+    const sync = req.url === '/v2/sync'
+    if (
+      (!sync && req.url !== '/v2/link') ||
+      req.headers.authorization ||
+      req.headers.cookie ||
+      req.headers.referer ||
+      (req.headers.origin !== undefined && (!web || sync)) ||
+      clients.clients.size >= 144
+    )
+      return socket.destroy()
+    let channel: string
+    try {
+      channel = web ? '' : bind(req.socket as import('node:tls').TLSSocket)
+    } catch {
+      return socket.destroy()
     }
-    const route = address.safeParse(req.headers['x-melody-route'])
-    const master = bridge
-    if (!master || req.url !== '/node' || !route.success || devices.size >= 64) return socket.destroy()
-    peers.handleUpgrade(req, socket, head, (ws) => {
-      monitor(ws)
-      const id = randomUUID()
-      devices.set(id, ws)
+    clients.handleUpgrade(req, socket, head, (ws) => {
+      const timer = setTimeout(() => ws.terminate(), 8000)
+      ws.on('error', () => ws.terminate())
       ws.on('close', () => {
-        devices.delete(id)
-        transmit(master, { type: 'close', id })
+        clearTimeout(timer)
+        alive.delete(ws)
       })
-      ws.on('message', (raw) => {
-        if (!transmit(master, { type: 'data', id, frame: raw.toString() })) ws.terminate()
+      alive.add(ws)
+      ws.on('pong', () => alive.add(ws))
+      ws.once('message', (raw, binary) => {
+        try {
+          requireThat(!binary && raw.toString().length < 512, '握手无效')
+          const hello = greeting.parse(JSON.parse(raw.toString()))
+          requireThat(hello.role === (sync ? 'sync' : web ? 'browser' : 'link'), '角色不匹配')
+          const proof = present(identity, hello, channel)
+          ws.once('message', (raw, binary) => {
+            try {
+              requireThat(!binary && raw.toString().length < 512, '握手无效')
+              const body = JSON.parse(raw.toString())
+              clearTimeout(timer)
+              if (sync) {
+                checkConnector(options.authority, hello, proof.nonce, channel, body)
+                connect(ws)
+              } else {
+                ready.parse(body)
+                attach(ws)
+              }
+            } catch {
+              ws.terminate()
+            }
+          })
+          deliver(ws, JSON.stringify(proof))
+        } catch {
+          ws.terminate()
+        }
       })
-      if (!transmit(master, { type: 'attach', id, address: route.data })) ws.terminate()
     })
   })
   await new Promise<void>((resolve, reject) => {
@@ -155,11 +154,10 @@ export async function startRelay(options: Options) {
   const local = server.address()
   requireThat(local && typeof local !== 'string', '中继服务启动失败')
   const check = setInterval(() => {
-    for (const group of [upstream, peers])
-      for (const ws of group.clients) {
-        if (!alive.delete(ws)) ws.terminate()
-        else if (ws.readyState === WebSocket.OPEN) ws.ping()
-      }
+    for (const ws of clients.clients) {
+      if (!alive.delete(ws)) ws.terminate()
+      else if (ws.readyState === WebSocket.OPEN) ws.ping()
+    }
   }, 12000)
   check.unref()
   return {
@@ -167,21 +165,15 @@ export async function startRelay(options: Options) {
     cert: tls.cert,
     fingerprint: tls.fingerprint,
     certFile: tls.certFile,
-    connected: () => bridge?.readyState === WebSocket.OPEN,
+    publicKey: identity.publicKey,
+    connected: () => upstream?.readyState === WebSocket.OPEN,
     async close() {
       clearInterval(check)
-      if (bridge) closeBridge(bridge)
-      const closing = [upstream, peers].map(
-        (group) =>
-          new Promise<void>((resolve) => {
-            for (const ws of group.clients) ws.terminate()
-            group.close(() => resolve())
-          }),
-      )
+      for (const ws of clients.clients) ws.terminate()
+      const closing = new Promise<void>((resolve) => clients.close(() => resolve()))
       const done = new Promise<void>((resolve) => server.close(() => resolve()))
       disconnect()
-      await Promise.all([done, ...closing])
-      credential.fill(0)
+      await Promise.all([done, closing])
     },
   }
 }

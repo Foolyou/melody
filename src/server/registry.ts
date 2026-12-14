@@ -56,10 +56,16 @@ export class Registry {
       const d = this.data()
       const active = d.users.filter((x) => x.publicKey && x.expires > Date.now())
       if (active.length !== d.users.length) this.store({ ...d, users: active })
-      if (!db.get('pairing:v1')) {
-        this.store({ ...d, users: active, invites: [] })
-        db.put('pairing:v1', true)
-      }
+    })
+  }
+
+  beginVerifiedPairing() {
+    return this.db.atomic(() => {
+      if (this.db.get('pairing:v2')) return false
+      const previous = this.data()
+      this.store({ ...previous, users: [], invites: [] })
+      this.db.put('pairing:v2', true)
+      return !!(previous.users.length || previous.invites.length || previous.keys.length)
     })
   }
 

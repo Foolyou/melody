@@ -1,6 +1,7 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { randomBytes } from 'node:crypto'
+import { generateProofKey } from '../src/relay/keys.js'
+import { forwardPacket } from './tunnel.js'
 import { mkdtempDisposableSync, readdirSync } from 'node:fs'
 import { join } from 'node:path'
 import { tmpdir } from 'node:os'
@@ -14,8 +15,9 @@ import { id } from '../src/storage.js'
 
 test('仅通过中继传递密文，伪造失败，断线重连后不重复审批或发起任务', async (t) => {
   using tmp = mkdtempDisposableSync(join(tmpdir(), 'melody-relay-'))
+  const connector = generateProofKey('connector')
   const options = {
-    access: randomBytes(32),
+    authority: connector.publicKey,
     host: '127.0.0.1',
     port: 0,
     dir: join(tmp.path, 'relay'),
@@ -23,7 +25,7 @@ test('仅通过中继传递密文，伪造失败，断线重连后不重复审�
   }
   let relay = await startRelay(options)
   const url = 'https://' + options.host + ':' + relay.port
-  const config = { access: options.access, url, ca: relay.cert }
+  const config = { connector, url, ca: relay.cert, publicKey: relay.publicKey }
   const gateway = new Client(url, relay.cert)
   const samples = ['PLANT-246', 'GARDEN-137', 'SEED-190', 'FLOWER-892']
   const transmitted: string[] = []
@@ -45,11 +47,14 @@ test('仅通过中继传递密文，伪造失败，断线重连后不重复审�
     const s = (await u.action(newSession(m.id, bot))).id!
     const peer = await h.browser().pair((await u.action({ type: 'pair', target: 'client' })).code!)
     const device = peer.device!
-    assert.equal(device.relay, url)
+    assert.equal(device.profile.relay?.url, url)
+    assert.equal((await gateway.fetch('/exchange', {})).code, 404)
+    const through = (packet: import('../src/security/channel.js').Parcel) =>
+      forwardPacket(config, device.profile.certificate, packet)
     const view = await peer.view(s)
     const observe = async (revision: string, space = u.space) => {
       const watch = await pack(device, { type: 'watch', space, revision })
-      const res = await gateway.fetch('/exchange', watch.parcel)
+      const res = await through(watch.parcel)
       if (res.code !== 200) return { code: res.code, value: undefined }
       return unpack(device, watch.nonce, (res.data as { data: string }).data)
     }
@@ -60,10 +65,10 @@ test('仅通过中继传递密文，伪造失败，断线重连后不重复审�
       { type: 'action', input: { space: u.space, request: id(), action: send(s, samples[2]!) } },
       view.space,
     )
-    const request = () => gateway.fetch('/exchange', parcel)
+    const request = () => through(parcel)
     const corrupt = parcel.data.split('.')
     corrupt[3] = 'AAAA'
-    assert.equal((await gateway.fetch('/exchange', { ...parcel, data: corrupt.join('.') })).code, 403)
+    assert.equal((await through({ ...parcel, data: corrupt.join('.') })).code, 403)
     const response = await request()
     const opened = await unpack(device, nonce, (response.data as { data: string }).data)
     assert.equal(opened.code, 200)
@@ -82,7 +87,7 @@ test('仅通过中继传递密文，伪造失败，断线重连后不重复审�
       action: { type: 'answer' as const, run, requestId: asking.focus!.ask!.id, accept: true },
     }
     const approval = await pack(device, { type: 'action', input }, asking.space)
-    const answer = () => gateway.fetch('/exchange', approval.parcel)
+    const answer = () => through(approval.parcel)
     const result = await answer()
     assert.equal(
       (await unpack(device, approval.nonce, (result.data as { data: string }).data)).code,
@@ -114,15 +119,27 @@ test('仅通过中继传递密文，伪造失败，断线重连后不重复审�
         transmitted.some((x) => x.includes(marker)),
         false,
       )
-    assert.ok(transmitted.some((raw) => JSON.parse(raw).type === 'response'))
-    assert.ok(transmitted.some((raw) => JSON.parse(raw).type === 'request'))
-    const frames = transmitted.map((x) => JSON.parse(x)).filter((x) => x.type === 'data')
-    assert.ok(frames.length > 10)
-    for (const { frame } of frames) {
-      if (frame.startsWith('{')) assert.deepEqual(Object.keys(JSON.parse(frame)), ['nonce'])
-      else assert.equal(frame.split('.').length, 5)
+    const frames = transmitted.map((x) => JSON.parse(x))
+    const sockets = frames.filter((m) => m.type === 'attach').map((m) => m.id)
+    assert.ok(sockets.length > 5)
+    assert.equal(new Set(sockets).size, sockets.length)
+    const greetings = frames.filter((m) => m.version === 2)
+    assert.ok(greetings.length >= sockets.length)
+    assert.equal(new Set(greetings.map((v) => v.random)).size, greetings.length)
+    assert.ok(greetings.every((v) => Object.keys(v).sort().join(',') === 'random,role,version'))
+    assert.ok(frames.filter((m) => m.type === 'data').length > 10)
+    assert.ok(frames.every((m) => !m.address && !m.route && !m.packet && !m.body && !m.frame))
+    for (const encrypted of frames.filter((m) => m.type === 'data')) {
+      const data = Buffer.from(encrypted.bytes, 'base64url').toString('latin1')
+      for (const marker of [...samples, device.route, device.id, u.space, s, m.id, run, view.revision!])
+        assert.ok(!data.includes(marker))
     }
-    assert.deepEqual(readdirSync(options.dir).sort(), ['server.crt', 'server.key'])
+    assert.deepEqual(readdirSync(options.dir).sort(), [
+      'identity.key',
+      'identity.key.pub',
+      'server.crt',
+      'server.key',
+    ])
   } finally {
     capture.mock.restore()
     await h.close()
@@ -132,17 +149,22 @@ test('仅通过中继传递密文，伪造失败，断线重连后不重复审�
 
 test('错误接入密钥不能让中继取得协调端权限，也不影响本机直连', async () => {
   using tmp = mkdtempDisposableSync(join(tmpdir(), 'melody-relay-auth-'))
-  const relay = await startRelay({ access: randomBytes(32), host: '127.0.0.1', port: 0, dir: tmp.path })
+  const relay = await startRelay({
+    authority: generateProofKey('connector').publicKey,
+    host: '127.0.0.1',
+    port: 0,
+    dir: tmp.path,
+  })
   const url = 'https://127.0.0.1:' + relay.port
   const h = await harness(() => new Controlled(), {
-    relay: { access: randomBytes(32), url, ca: relay.cert },
+    relay: { connector: generateProofKey('connector'), publicKey: relay.publicKey, url, ca: relay.cert },
   })
   try {
     await delay(300)
     assert.ok(!relay.connected())
     const gateway = new Client(url, relay.cert)
     const { parcel } = await pack(h.owner.device!, { type: 'state', space: h.owner.space, session: '' })
-    assert.equal((await gateway.fetch('/exchange', parcel)).code, 503)
+    assert.equal((await gateway.fetch('/exchange', parcel)).code, 404)
     assert.equal((await h.owner.view()).space.id, h.owner.space)
   } finally {
     await h.close()

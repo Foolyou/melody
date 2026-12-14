@@ -3,8 +3,9 @@ import { tmpdir } from 'node:os'
 import { mkdtempDisposableSync, mkdirSync } from 'node:fs'
 import { backup, restore } from '../src/backup.js'
 import { join } from 'node:path'
+import { generateProofKey } from '../src/relay/keys.js'
 import { startRelay } from '../src/relay/http.js'
-import { createHash, X509Certificate, randomBytes, randomUUID } from 'node:crypto'
+import { createHash, X509Certificate, randomUUID } from 'node:crypto'
 import { harness, newBot, newSession, repository, send } from '../tests/harness.js'
 import { Controlled } from '../tests/controlled.js'
 
@@ -31,6 +32,7 @@ async function pair(p: Page, h: TestHub, member = false, manager?: Page) {
     : h.server.issue('owner')
   await p.goto(h.url)
   await p.getByLabel('设备名称').fill(member ? '随身端' : '工作端')
+  await p.getByLabel('协调端指纹').fill(invite.pin!)
   await p.getByLabel('配对码').fill(invite.code!)
   await button(p, '配对并进入').click()
   if (member) {
@@ -440,9 +442,19 @@ test('中继只接收密文，关闭直连 API 后仍能发起任务和审批', 
   isMobile,
 }) => {
   using tmp = mkdtempDisposableSync(join(tmpdir(), 'melody-web-relay-'))
-  const access = randomBytes(32)
-  const relay = await startRelay({ dir: tmp.path, access, port: 0, host: '127.0.0.1' })
-  const config = { access, url: 'https://localhost:' + relay.port, ca: relay.cert }
+  const connector = generateProofKey('connector')
+  const relay = await startRelay({
+    dir: tmp.path,
+    authority: connector.publicKey,
+    port: 0,
+    host: '127.0.0.1',
+  })
+  const config = {
+    connector,
+    publicKey: relay.publicKey,
+    url: 'https://localhost:' + relay.port,
+    ca: relay.cert,
+  }
   const engine = new Controlled()
   const h = await harness(() => engine, { relay: config })
   const pins = [h.server.cert, relay.cert].map((cert) =>
@@ -467,15 +479,17 @@ test('中继只接收密文，关闭直连 API 后仍能发起任务和审批', 
     await h.approve(m.id)
     const session = (await h.owner.action(newSession(m.id, '', '兰花记录'))).id!
     const visible: string[] = []
+    page.on('websocket', (ws) => {
+      if (ws.url() !== config.url.replace(/^https:/, 'wss:') + '/v2/link') visible.push('unexpected')
+      const record = ({ payload }: { payload: string | Buffer }) => {
+        visible.push(typeof payload === 'string' ? payload : payload.toString('latin1'))
+      }
+      ws.on('framesent', record)
+      ws.on('framereceived', record)
+    })
     page.on('request', (request) => {
       if (request.url().startsWith(config.url + '/')) {
-        visible.push(request.postData() || '')
-        if (
-          request.headers().cookie ||
-          request.headers().authorization ||
-          !request.url().endsWith('/exchange')
-        )
-          visible.push('unexpected')
+        visible.push('unexpected')
       }
     })
     await pair(page, h, true)
@@ -495,7 +509,15 @@ test('中继只接收密文，关闭直连 API 后仍能发起任务和审批', 
         const store = await caches.open(keys.find((n) => n.startsWith('melody-shell-'))!)
         return (await store.keys()).map((r) => new URL(r.url).pathname)
       })
-      expect(cached).toContain('/')
+      expect(cached).toEqual(
+        expect.arrayContaining([
+          '/',
+          '/assets/session.wasm',
+          '/assets/secure-worker.js',
+          '/assets/go.js',
+          '/assets/pipe.js',
+        ]),
+      )
       expect(cached.some((p) => p.startsWith('/api/'))).toBe(false)
     } else await navigate(page, '会话').click()
     await item(page, '兰花记录').click()
@@ -533,15 +555,26 @@ test('中继只接收密文，关闭直连 API 后仍能发起任务和审批', 
 
 test('与协调端同主机的其他端口不能作为浏览器中继', async ({ page }) => {
   using tmp = mkdtempDisposableSync(join(tmpdir(), 'melody-same-host-'))
-  const access = randomBytes(32)
-  const relay = await startRelay({ dir: tmp.path, access, port: 0, host: '127.0.0.1' })
-  const config = { access, url: 'https://127.0.0.1:' + relay.port, ca: relay.cert }
+  const connector = generateProofKey('connector')
+  const relay = await startRelay({
+    dir: tmp.path,
+    authority: connector.publicKey,
+    port: 0,
+    host: '127.0.0.1',
+  })
+  const config = {
+    connector,
+    publicKey: relay.publicKey,
+    url: 'https://127.0.0.1:' + relay.port,
+    ca: relay.cert,
+  }
   const h = await harness(() => new Controlled(), { relay: config })
   try {
     let requests = 0
     page.on('request', (request) => {
       if (request.url().startsWith(config.url + '/')) requests++
     })
+    page.on('websocket', () => requests++)
     await pair(page, h)
     await navigate(page, '设置').click()
     await expect(page.getByText(/仅更换端口无法隔离/)).toBeVisible()
@@ -668,5 +701,186 @@ test('设备签名只读导入与更新同一桌面历史，撤权后不再发�
     expect(JSON.stringify(done).includes(external)).toBe(false)
   } finally {
     await h.close()
+  }
+})
+test('核对独立指纹后才发送配对材料，首次输错可安全更正', async ({ page }) => {
+  const h = await harness(() => new Controlled())
+  const clean = detect(page)
+  try {
+    const invite = h.server.issue('owner')
+    let submitted = 0
+    let visible = false
+    page.on('request', (r) => {
+      if (r.url() === h.url + '/api/pair') submitted++
+      if (r.url().startsWith(h.url + '/api/')) visible ||= (r.postData() ?? '').includes(invite.code)
+    })
+    await page.goto(h.url)
+    const field = page.getByLabel('协调端指纹')
+    await field.fill((invite.pin[0] === 'B' ? 'C' : 'B') + invite.pin.slice(1))
+    await page.getByLabel('设备名称').fill('样例浏览器')
+    await page.getByLabel('配对码').fill(invite.code)
+    await button(page, '配对并进入').click()
+    await expect(page.getByText(/协调端身份不匹配/)).toBeVisible()
+    await fit(page)
+    expect(submitted).toBe(0)
+    await field.fill(invite.pin.toLowerCase().replaceAll('-', ''))
+    expect(
+      await field.evaluate(
+        (el) => el.scrollHeight <= el.clientHeight + 1 && el.scrollWidth <= el.clientWidth + 1,
+      ),
+    ).toBe(true)
+    await button(page, '配对并进入').click()
+    await expect(page.getByText('已连接', { exact: true })).toBeVisible()
+    expect(submitted).toBe(1)
+    expect(visible).toBe(false)
+    await navigate(page, '设置').click()
+    await page.getByText('核对连接身份').click()
+    expect((await page.locator('.trust-details code').first().textContent()) === invite.pin).toBe(true)
+    await fit(page)
+    clean()
+  } finally {
+    await h.close()
+  }
+})
+
+test('网页丢失任务回执并重新打开后能核对原操作，不重发且区分执行端结果', async ({ page }) => {
+  const engine = new Controlled()
+  const h = await harness(() => engine)
+  try {
+    const m = await h.register('桔梗')
+    await h.approve(m.id)
+    const sid = (await h.owner.action(newSession(m.id, '', '收据测试'))).id!
+    await pair(page, h, true)
+    await item(page, '收据测试').click()
+    await chat(page).getByLabel('消息', { exact: true }).fill('ORIGINAL-419')
+    let lost = false
+    await page.route('**/api/packet', async (route) => {
+      const response = await route.fetch()
+      if (!lost && response.ok()) {
+        lost = true
+        return route.abort('failed')
+      }
+      return route.fulfill({ response })
+    })
+    await button(chat(page), '发送').click()
+    await expect(button(page, '核对原操作')).toBeVisible()
+    await h.owner.until((v) => v.focus?.phase === 'running', sid)
+    await page.unroute('**/api/packet')
+    await page.evaluate(() => {
+      const key = Object.keys(sessionStorage).find((name) => name.startsWith('melody-pending/'))!
+      const known = JSON.parse(sessionStorage.getItem(key)!)
+      sessionStorage.setItem(key, JSON.stringify([...known, crypto.randomUUID()]))
+    })
+    await page.reload()
+    await expect(button(page, '核对原操作')).toBeVisible()
+    await fit(page)
+    expect(await page.evaluate(() => JSON.stringify(sessionStorage).includes('ORIGINAL-419'))).toBe(
+      false,
+    )
+    await button(page, '核对原操作').click()
+    await expect(page.getByText('协调端已接收。执行结果请查看原会话中的设备回执。')).toBeVisible()
+    await button(page, '已核对').click()
+    await button(page, '核对原操作').click()
+    await expect(page.getByText(/暂未查到接收记录/)).toBeVisible()
+    await expect(button(page, '已核对')).toHaveCount(0)
+    await button(page, '已在原设备核对').click()
+    await expect(button(page, '核对原操作')).toHaveCount(0)
+    await item(page, '收据测试').click()
+    await expect(chat(page).getByText('执行端已接收，等待最终回执')).toBeVisible()
+    engine.complete(engine.jobs[0]!.id, '完成一次')
+    await expect(chat(page).getByText('执行端回执已核验')).toBeVisible()
+    await expect(chat(page).getByText('完成一次')).toBeVisible()
+    expect(engine.jobs).toHaveLength(1)
+    expect(lost).toBe(true)
+  } finally {
+    await h.close()
+  }
+})
+
+test('同地址同 HTTPS 证书下替换中继身份，浏览器在发出通道数据前告警且能切回直连', async ({
+  page: fixture,
+  browserName,
+  isMobile,
+}) => {
+  using temp = mkdtempDisposableSync(join(tmpdir(), 'melody-rotate-'))
+  const connector = generateProofKey('connector')
+  const base = { host: '127.0.0.1', authority: connector.publicKey }
+  const relay = await startRelay({ ...base, dir: temp.path, port: 0 })
+  const config = {
+    connector,
+    publicKey: relay.publicKey,
+    url: 'https://localhost:' + relay.port,
+    ca: relay.cert,
+  }
+  const engine = new Controlled()
+  const h = await harness(() => engine, { relay: config })
+  const pins = [h.server.cert, relay.cert].map((cert) =>
+    createHash('sha256')
+      .update(new X509Certificate(cert).publicKey.export({ format: 'der', type: 'spki' }))
+      .digest('base64'),
+  )
+  const pinned =
+    browserName === 'chromium'
+      ? await chromium.launch({ args: ['--ignore-certificate-errors-spki-list=' + pins.join(',')] })
+      : undefined
+  let current: typeof relay | undefined = relay
+  try {
+    const page = pinned
+      ? await pinned.newPage({
+          viewport: fixture.viewportSize(),
+          isMobile,
+          hasTouch: isMobile,
+          locale: 'zh-CN',
+        })
+      : fixture
+    await pair(page, h, true)
+    await navigate(page, '设置').click()
+    await h.owner.until((v) => v.security?.relay === 'verified')
+    await relay.close()
+    current = undefined
+    current = await startRelay({
+      ...base,
+      port: relay.port,
+      dir: join(temp.path, 'other'),
+      cert: relay.certFile,
+      key: join(temp.path, 'server.key'),
+    })
+    expect(current.fingerprint === relay.fingerprint && current.publicKey !== relay.publicKey).toBe(true)
+    await expect(page.locator('.security-note')).toContainText('协调端发现中继身份异常', {
+      timeout: 15000,
+    })
+    let attempts = 0
+    let invalid = false
+    page.on('websocket', (ws) => {
+      if (ws.url() !== config.url.replace('https:', 'wss:') + '/v2/link') invalid = true
+      ws.on('framesent', ({ payload }) => {
+        if (typeof payload !== 'string') {
+          invalid = true
+          return
+        }
+        const hello = JSON.parse(payload)
+        if (
+          hello.role !== 'browser' ||
+          hello.version !== 2 ||
+          Object.keys(hello).sort().join(',') !== 'random,role,version'
+        )
+          invalid = true
+        attempts++
+      })
+    })
+    await button(page, '使用中继').click()
+    await expect(page.locator('.security-note')).toContainText('中继身份核验失败', { timeout: 12000 })
+    await fit(page)
+    await button(page, '切回本机直连').click()
+    await expect(page.getByText('本机直连 · 已连接')).toBeVisible()
+    await expect(page.locator('.security-note')).toContainText('协调端发现中继身份异常')
+    expect(current.connected()).toBe(false)
+    expect(attempts).toBeGreaterThan(0)
+    expect(invalid).toBe(false)
+    expect(engine.jobs).toHaveLength(0)
+  } finally {
+    await pinned?.close()
+    await h.close()
+    await current?.close()
   }
 })

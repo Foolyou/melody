@@ -180,7 +180,16 @@ test('旧设备升级中断后仅原凭据可以继续，不能用原令牌替�
     })
     db.close()
   })
-  const upgrade = (body: unknown) => h.owner.fetch('/api/upgrade', body)
+  const upgrade = async (body: unknown) => {
+    try {
+      await h.owner.enroll('upgrade', body)
+      return { code: 200 }
+    } catch (err) {
+      if (err instanceof Error && /Admission failed: \d{3}/.test(err.message))
+        return { code: Number(err.message.slice(-3)) }
+      throw err
+    }
+  }
   assert.equal((await upgrade({ token, keys })).code, 400)
   assert.equal((await upgrade({ token, keys, seed })).code, 200)
   assert.equal((await upgrade({ token, keys, seed: ticket() })).code, 403)

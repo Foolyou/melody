@@ -1,4 +1,5 @@
-import { readFileSync } from 'node:fs'
+import { existsSync, readFileSync } from 'node:fs'
+import { createHash } from 'node:crypto'
 import { basename, extname, join } from 'node:path'
 import type { IncomingMessage, ServerResponse } from 'node:http'
 import { createServer } from 'node:https'
@@ -6,6 +7,11 @@ import { WebSocketServer, WebSocket } from 'ws'
 import { z } from 'zod'
 import { requireSafe } from '../guard.js'
 import { Failure, requireThat } from '../errors.js'
+import { fingerprint, knock, lockbox } from '../security/admission.js'
+import { Admission } from './admission.js'
+import { tunnelKeys } from '../security/certificate.js'
+import { journal } from '../security/audit.js'
+import { pinRelay } from '../relay/keys.js'
 import { identity, publicPair } from '../security/identity.js'
 import { maxFrame } from '../security/stream.js'
 import { origin, packet, address as addressSchema } from '../relay/wire.js'
@@ -68,8 +74,10 @@ const types: Record<string, string> = {
   '.woff2': 'font/woff2',
   '.html': 'text/html',
   '.png': 'image/png',
+  '.wasm': 'application/wasm',
+  '.txt': 'text/plain',
 }
-function staticFile(base: string, path: string, res: ServerResponse) {
+function staticFile(base: string, path: string, res: ServerResponse, encoding = '') {
   const name = path === '/' ? 'index.html' : basename(path)
   requireThat(
     path === '/' || path === '/mark.svg' || (/^\/assets\/[\w.-]+$/.test(path) && !name.startsWith('.')),
@@ -80,13 +88,28 @@ function staticFile(base: string, path: string, res: ServerResponse) {
   requireThat(mime, '未找到', 404)
   let content: Buffer
   try {
-    content = readFileSync(join(base, path.startsWith('/assets/') ? 'assets' : '', name))
+    const file = join(base, path.startsWith('/assets/') ? 'assets' : '', name)
+    const compressed =
+      name === 'session.wasm' &&
+      encoding
+        .split(',')
+        .some((item) =>
+          /^gzip\s*(?:;\s*q=(?:1(?:\.0{1,3})?|0\.(?=\d*[1-9])\d{1,3}))?$/i.test(item.trim()),
+        ) &&
+      existsSync(file + '.gz')
+    if (name === 'session.wasm') res.setHeader('Vary', 'Accept-Encoding')
+    if (compressed) res.setHeader('Content-Encoding', 'gzip')
+    content = readFileSync(compressed ? file + '.gz' : file)
   } catch {
     throw new Failure('客户端尚未构建或资源不可用', 404)
   }
   res.writeHead(200, {
     'Content-Type': mime,
-    'Cache-Control': path.startsWith('/assets/') ? 'private,max-age=86400,immutable' : 'no-store',
+    'Cache-Control':
+      path.startsWith('/assets/') &&
+      !['go.js', 'pipe.js', 'secure-worker.js', 'session.wasm', 'LICENSE.txt'].includes(name)
+        ? 'private,max-age=86400,immutable'
+        : 'no-store',
   })
   res.end(content)
 }
@@ -106,12 +129,39 @@ type Options = {
 
 export async function startServer(options: Options) {
   const relay = options.relay && origin(options.relay.url)
+  const transport = join(options.web, 'assets', 'pipe.js')
+  const source =
+    relay && existsSync(transport)
+      ? " 'sha256-" + createHash('sha256').update(readFileSync(transport)).digest('base64') + "'"
+      : ''
   const tls = await tlsFiles(options.dir, options.cert, options.key, options.host)
   const db = new Vault(options.dir, options.storageKey, true)
+  const security = await (async () => {
+    try {
+      const audit = journal(db)
+      const relay = await pinRelay(db, options.relay)
+      const keys = await tunnelKeys(db)
+      const signing = identity(db)
+      const pin = await fingerprint(signing.publicKeys)
+      const relayPin = relay ? await fingerprint(relay) : undefined
+      const admission = new Admission(signing, {
+        coordinator: signing.publicKeys,
+        certificate: keys.certificate,
+        relay,
+      })
+      return { audit, keys, signing, pin, relayPin, admission }
+    } catch (e) {
+      db.close()
+      throw e
+    }
+  })()
+  const { audit, keys, signing, pin, relayPin, admission } = security
   const registry = new Registry(db)
+  db.atomic(() => {
+    if (registry.beginVerifiedPairing()) audit('identity', 'changed')
+  })
   const hub = new Hub(registry)
-  const signing = identity(db)
-  const exchange = new Exchange(registry, hub)
+  const exchange = new Exchange(registry, hub, pin, relayPin)
   const watchers = new Map<ServerResponse, { client: string; sid: string }>()
   const failures = new Map<string, number[]>()
   const streams = new WebSocketServer({
@@ -137,8 +187,10 @@ export async function startServer(options: Options) {
     res.setHeader('Cache-Control', 'no-store')
     res.setHeader(
       'Content-Security-Policy',
-      "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; connect-src 'self'" +
-        (relay ? ' ' + relay : '') +
+      "default-src 'self'; script-src 'self' 'wasm-unsafe-eval'" +
+        source +
+        "; worker-src 'self'; frame-src 'self'; style-src 'self' 'unsafe-inline'; connect-src 'self'" +
+        (relay ? ' ' + relay.replace(/^https:/, 'wss:') : '') +
         "; img-src 'self' data:; form-action 'self'; base-uri 'none'; frame-ancestors 'none'; object-src 'none'",
     )
     res.setHeader('X-Content-Type-Options', 'nosniff')
@@ -168,51 +220,68 @@ export async function startServer(options: Options) {
       res.end(worker)
       return
     }
-    if (req.method === 'GET' && !path.startsWith('/api/')) return staticFile(options.web, path, res)
+    if (req.method === 'GET' && !path.startsWith('/api/'))
+      return staticFile(options.web, path, res, req.headers['accept-encoding'])
     if (req.method === 'POST' && path === '/api/packet') {
       const parcel = await read(req, packet)
       const user = registry.resolve(session(req))
       requireThat(registry.device(parcel.route).user.id === user.id, '设备身份已变更', 401)
       return json(res, { data: await exchange.answer(parcel) })
     }
-    if (req.method === 'POST' && ['/api/pair', '/api/register', '/api/upgrade'].includes(path)) {
+    if (
+      req.method === 'POST' &&
+      ['/api/identity', '/api/pair', '/api/register', '/api/upgrade'].includes(path)
+    ) {
       const source = req.socket.remoteAddress || 'local'
       const recent = (failures.get(source) ?? []).filter((t) => t > Date.now() - 60000)
       requireThat(recent.length < 8, '配对尝试过多，请稍后重试', 429)
       failures.set(source, [...recent, Date.now()])
-      if (path === '/api/upgrade') {
-        const input = await read(
-          req,
-          z.strictObject({
-            token: z.string().length(43),
-            keys: publicPair,
-            seed: z.string().regex(/^[\w-]{43}$/),
-          }),
-        )
-        const result = registry.upgrade(input.token, input.keys, input.seed)
-        failures.delete(source)
-        refresh(result.space)
-        return json(res, { ...result, coordinator: signing.publicKeys })
-      }
-      if (path === '/api/register') {
-        const input = await read(req, pairing.extend({ keys: publicPair }))
+      try {
+        if (path === '/api/identity') {
+          const result = await admission.identify(await read(req, knock))
+          return json(res, result)
+        }
+        const purpose =
+          path === '/api/upgrade' ? 'upgrade' : path === '/api/register' ? 'register' : 'pair'
+        const request = await admission.unlock(purpose, await read(req, lockbox))
+        if (purpose !== 'pair') {
+          const result = (() => {
+            if (purpose === 'upgrade') {
+              const input = z
+                .strictObject({
+                  token: z.string().length(43),
+                  keys: publicPair,
+                  seed: z.string().regex(/^[\w-]{43}$/),
+                })
+                .parse(request.body)
+              return registry.upgrade(input.token, input.keys, input.seed)
+            }
+            const input = pairing.extend({ keys: publicPair }).parse(request.body)
+            requireSafe(input.name)
+            return registry.addNode(input.name, input.code, input.keys)
+          })()
+          failures.delete(source)
+          audit('pair', 'accepted', result.id)
+          refresh(result.space)
+          return json(res, await request.respond({ ...result, coordinator: signing.publicKeys }))
+        }
+        const input = pairing.extend({ publicKey: webPublic }).parse(request.body)
         requireSafe(input.name)
-        const result = registry.addNode(input.name, input.code, input.keys)
+        const { user, token, seed, route } = registry.addClient(input.name, input.code, input.publicKey)
         failures.delete(source)
-        refresh(result.space)
-        return json(res, { ...result, coordinator: signing.publicKeys })
+        audit('pair', 'accepted', user.id)
+        res.setHeader(
+          'Set-Cookie',
+          cookieName + '=' + token + '; Path=/; Secure; HttpOnly; SameSite=Strict; Max-Age=2592000',
+        )
+        if (user.owner) hub.refreshSigners()
+        refresh()
+        return json(res, await request.respond({ user, seed, route }))
+      } catch (error) {
+        audit('pair', 'denied')
+        if (error instanceof z.ZodError) throw new Failure('配对内容不匹配')
+        throw error
       }
-      const input = await read(req, pairing.extend({ publicKey: webPublic }))
-      requireSafe(input.name)
-      const { user, token, seed, route } = registry.addClient(input.name, input.code, input.publicKey)
-      failures.delete(source)
-      res.setHeader(
-        'Set-Cookie',
-        cookieName + '=' + token + '; Path=/; Secure; HttpOnly; SameSite=Strict; Max-Age=2592000',
-      )
-      if (user.owner) hub.refreshSigners()
-      refresh()
-      return json(res, { user, seed, route, relay })
     }
     const me = registry.resolve(session(req))
     const sid = url.searchParams.get('space') || undefined
@@ -291,6 +360,7 @@ export async function startServer(options: Options) {
       if (!alive.delete(ws)) ws.terminate()
       else if (ws.readyState === WebSocket.OPEN) ws.ping()
     }
+    admission.expire()
     for (const [addr, attempts] of failures)
       if (attempts.at(-1)! < Date.now() - 60000) failures.delete(addr)
     for (const [res, v] of watchers) {
@@ -317,16 +387,28 @@ export async function startServer(options: Options) {
   requireThat(address && typeof address !== 'string', '无法启动服务')
   const shutdownBridge =
     options.relay &&
-    bridge(options.relay, exchange, (address, wire) => acceptNode(address, wire, registry, hub, signing))
+    bridge(
+      options.relay,
+      keys,
+      exchange,
+      (address, wire) => acceptNode(address, wire, registry, hub, signing),
+      audit,
+      (state) => {
+        exchange.setRelay(state)
+        refresh()
+      },
+    )
   const releaseControl = options.onLocalStop
     ? localControl(db, options.onLocalStop, { port: address.port, fingerprint: tls.fingerprint })
     : undefined
   return {
+    pin,
+    relayPin,
     port: address.port,
     cert: tls.cert,
     fingerprint: tls.fingerprint,
     certFile: tls.certFile,
-    issue: (type: 'owner' | 'node', space?: string) => registry.issue(type, space),
+    issue: (type: 'owner' | 'node', space?: string) => ({ ...registry.issue(type, space), pin }),
     initial: () => registry.data().spaces[0]!,
     async close() {
       exchange.close()

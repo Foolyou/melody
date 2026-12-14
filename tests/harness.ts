@@ -1,3 +1,4 @@
+import { introduce, type Destination } from '../src/security/admission.js'
 import type { BridgeOptions } from '../src/server/bridge.js'
 import type { Relay } from '../src/relay/wire.js'
 import { request } from 'node:https'
@@ -26,6 +27,7 @@ export class Client {
   constructor(
     url: string,
     cert: Buffer,
+    readonly pin = '',
     private approve?: (user: View['me']) => Promise<void>,
   ) {
     this.base = url
@@ -71,13 +73,26 @@ export class Client {
       req.end(body ? JSON.stringify(body) : undefined)
     })
   }
+  async enroll(purpose: Destination, body: unknown, pin = this.pin) {
+    const hello = await introduce(purpose, pin, async (path, input) => {
+      const res = await this.fetch(path, input)
+      if (res.code !== 200) throw new Error('Admission failed: ' + res.code)
+      return res.data
+    })
+    return { data: await hello.finish(body), profile: hello.profile }
+  }
   async pair(code: string, name = '浏览器', confirm = true) {
     const keys = await clientKeys()
-    const result = await this.fetch('/api/pair', { code, name, publicKey: keys.publicKey })
-    if (result.code !== 200) throw new Error('Pair failed: ' + result.code)
-    const enrollment = result.data as { user: View['me']; seed: string; route: string; relay?: string }
-    const { user, seed, route, relay } = enrollment
-    this.device = { id: user.id, signing: keys.signing, root: await importRoot(seed), route, relay }
+    const result = await this.enroll('pair', { code, name, publicKey: keys.publicKey })
+    const enrollment = result.data as { user: View['me']; seed: string; route: string }
+    const { user, seed, route } = enrollment
+    this.device = {
+      id: user.id,
+      signing: keys.signing,
+      root: await importRoot(seed),
+      route,
+      profile: result.profile,
+    }
     this.space = user.space
     if (user.pending) {
       if (!confirm) return this
@@ -152,7 +167,7 @@ export async function harness(
   let server = await startServer(config)
   const url = 'https://' + config.host + ':' + server.port
   const browser = () =>
-    new Client(url, server.cert, async (user) => {
+    new Client(url, server.cert, server.pin, async (user) => {
       const scope = owner.space
       owner.space = user.space
       try {
@@ -172,6 +187,7 @@ export async function harness(
       probes?: Record<string, string>
       client?: Client
       relay?: Relay
+      status?: (value: string) => void
       customEngine?: (db: Vault) => Engine
     } = {},
   ) => {
@@ -181,6 +197,7 @@ export async function harness(
       name,
       url,
       ca: server.cert,
+      pin: server.pin,
       engine: extra.customEngine ?? engine,
       dir,
       roots: extra.roots ?? { garden: project },
@@ -189,6 +206,7 @@ export async function harness(
       native: !!options.native,
       write: !!options.write,
       relay: extra.relay,
+      status: extra.status,
       enroll: async () => (await client.action({ type: 'pair', target: 'node' })).code!,
     })
     managers.add(manager)

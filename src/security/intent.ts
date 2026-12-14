@@ -16,6 +16,7 @@ export type Signer = { id: string; publicKey: string; expires: number }
 export type ReadRequest =
   | { type: 'state'; space: string; session: string }
   | { type: 'watch'; space: string; revision: string }
+  | { type: 'receipt'; space: string; request: string }
   | { type: 'logout' }
 export type Call = ReadRequest | { type: 'action'; input: Envelope }
 

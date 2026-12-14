@@ -472,7 +472,7 @@ function Composer(ctx: ChatContext & { w?: PublicWork; b?: Bot }) {
           {live && <Status phase={c.phase} />}
           <span className="grow">
             {!linked
-              ? 'Server 连接中断，等待恢复'
+              ? 'Server 连接中断，当前为上次核验记录。操作结果待确认。'
               : live || c.phase === 'blocked' || c.phase === 'failed'
                 ? c.info
                 : '执行设备离线，发送后将暂存任务'}
@@ -753,6 +753,19 @@ export function Chat(ctx: ChatContext) {
               </div>
             )
           })}
+          {w && !c.recovered && (
+            <div className="execution-evidence" role="status">
+              {w.confirmedResult
+                ? '执行端回执已核验'
+                : c.phase === 'unknown'
+                  ? '执行结果待核对，请勿再次发起'
+                  : w.delivery === 'received' && active(w.phase) && !w.plan
+                    ? '执行端已接收，等待最终回执'
+                    : w.delivery === 'pending' && active(w.phase)
+                      ? '协调端已接收，等待执行设备确认'
+                      : ''}
+            </div>
+          )}
           {c.desktop && <DesktopHistory {...ctx} />}
           {w && c.ask && (
             <Decision

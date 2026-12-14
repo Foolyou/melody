@@ -7,7 +7,7 @@ export function offlineShell(base: string, relay?: string) {
     '/',
     '/mark.svg',
     ...readdirSync(join(base, 'assets'))
-      .filter((p) => /^[\w.-]+\.(js|css|woff2|svg)$/.test(p))
+      .filter((p) => /^[\w.-]+\.(js|css|woff2|svg|wasm)$/.test(p))
       .map((p) => '/assets/' + p),
   ]
   const files = paths.map((path) => {

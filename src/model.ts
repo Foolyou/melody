@@ -119,6 +119,7 @@ export type Conversation = {
   info: string
 }
 export type Work = {
+  confirmedResult?: number
   authorizedBy?: string
   proof?: Proof
   id: string
@@ -174,6 +175,7 @@ export type Summary = Omit<Space, 'sessions' | 'work'> & {
   work: PublicWork[]
 }
 export type View = {
+  security?: { pin: string; relayPin?: string; relay: import('./relay/wire.js').RelayState }
   revision?: string
   me: ClientInfo
   spaces: { id: string; name: string }[]

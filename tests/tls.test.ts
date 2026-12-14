@@ -2,7 +2,7 @@ import { test } from 'node:test'
 import { once } from 'node:events'
 import { connect as openSocket } from 'node:net'
 import { setTimeout as delay } from 'node:timers/promises'
-import { randomBytes } from 'node:crypto'
+import { generateProofKey } from '../src/relay/keys.js'
 import { startRelay } from '../src/relay/http.js'
 import assert from 'node:assert/strict'
 import { mkdtempDisposableSync } from 'node:fs'
@@ -58,7 +58,7 @@ test('浏览器预连接尚未完成 TLS 握手时，协调端和中继都能及
     const service =
       role === 'server'
         ? await startServer({ ...options, web: tmp.path })
-        : await startRelay({ ...options, access: randomBytes(32) })
+        : await startRelay({ ...options, authority: generateProofKey('connector').publicKey })
     const peer = openSocket({ host, port: service.port })
     peer.on('error', () => {})
     let closing: Promise<void> | undefined

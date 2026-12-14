@@ -1,3 +1,7 @@
+import { checkpoint, verifyJournal } from './security/audit.js'
+import { identity } from './security/identity.js'
+import { fingerprint } from './security/admission.js'
+import { readAuthority, provision, loadSigning, profile } from './relay/keys.js'
 import { backup, restore, inspectBackup } from './backup.js'
 import { parseArgs } from 'node:util'
 import { createInterface } from 'node:readline/promises'
@@ -7,9 +11,9 @@ import { existsSync, readFileSync } from 'node:fs'
 import { basename, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { startRelay } from './relay/http.js'
-import { ensureDir, keyDirectory, Vault, readKey, newKey } from './storage.js'
+import { ensureDir, keyDirectory, Vault } from './storage.js'
 import { messageOf, requireThat } from './errors.js'
-import { prepareState } from './private-files.js'
+import { prepareState, writePrivate } from './private-files.js'
 import { requireSafe } from './guard.js'
 import { startServer } from './server/http.js'
 import { serverInfo, stopServer } from './server/local.js'
@@ -36,6 +40,12 @@ function options() {
         relay: { type: 'string' },
         'relay-trust': { type: 'string' },
         'relay-key-file': { type: 'string' },
+        'relay-authority': { type: 'string' },
+        'coordinator-pin': { type: 'string' },
+        'confirm-relay': { type: 'string' },
+        'check-against': { type: 'string' },
+        'save-checkpoint': { type: 'string' },
+        events: { type: 'boolean' },
         url: { type: 'string' },
         project: { type: 'string', multiple: true },
         capability: { type: 'string', multiple: true },
@@ -142,9 +152,18 @@ async function main() {
       'inspect',
       'rotate',
       'relay',
+      'relay-pin',
+      'connector',
+      'audit',
     ].includes(action)
   ) {
-    console.log('melody start | server | manager | pair | stop | relay')
+    console.log('melody start | server | manager | pair | stop | relay | connector | relay-pin | audit')
+    console.log(
+      '  --coordinator-pin <独立核对的协调端指纹> --relay-authority <公开验证文件> --confirm-relay <新绑定指纹>',
+    )
+    console.log(
+      '  audit --role server|manager [--events] [--check-against <原检查点>] [--save-checkpoint <新文件>]',
+    )
     console.log(
       '  --relay <HTTPS 中继地址> --relay-trust <中继证书> --relay-key-file <中继接入密钥文件>',
     )
@@ -162,6 +181,51 @@ async function main() {
     return
   }
   requireThat(positionals.length <= 1, '不要在命令行提供配对码')
+  if (action === 'relay-pin') {
+    requireThat(
+      values.relay && values['relay-authority'] && !values['relay-key-file'],
+      '请指定 --relay 和可信渠道取得的 --relay-authority 文件',
+    )
+    const pinned = profile({
+      url: values.relay,
+      publicKey: readAuthority(values['relay-authority'], 'relay'),
+    })
+    console.log('中继身份指纹  ' + (await fingerprint(pinned.publicKey)))
+    console.log('中继绑定指纹  ' + (await fingerprint(pinned)))
+    return
+  }
+  if (action === 'connector') {
+    requireThat(values['relay-key-file'], '请指定新的 --relay-key-file')
+    const key = provision(values['relay-key-file'], 'connector')
+    console.log('已创建协调端连接密钥，只将同名 .pub 文件交给中继。公开指纹 ' + (await fingerprint(key)))
+    return
+  }
+  if (action === 'audit') {
+    requireThat(values.role === 'server' || values.role === 'manager', '请指定 server 或 manager')
+    const dir = join(root, values.role)
+    requireThat(existsSync(join(dir, 'melody.sqlite')), '未找到审计记录')
+    const prior = values['check-against']
+    const reference = prior ? checkpoint.parse(JSON.parse(readFileSync(prior, 'utf8'))) : undefined
+    const db = new Vault(
+      dir,
+      values.role === 'server'
+        ? process.env.MELODY_SERVER_KEY_FILE
+        : process.env.MELODY_MANAGER_KEY_FILE,
+    )
+    try {
+      const result = verifyJournal(
+        db,
+        reference,
+        values.events ? (item) => console.log(JSON.stringify(item)) : undefined,
+      )
+      const target = values['save-checkpoint']
+      if (target) writePrivate(target, JSON.stringify(result) + '\n')
+      console.log('审计链已验证 · ' + result.count + ' 条' + (reference ? ' · 已核对独立检查点' : ''))
+    } finally {
+      db.close()
+    }
+    return
+  }
   if (['backup', 'inspect', 'restore'].includes(action)) {
     const archive = values.archive,
       key = values['recovery-key-file']
@@ -222,6 +286,7 @@ async function main() {
         console.log('HTTPS 端口 ' + server.port)
         console.log('证书 SHA-256  ' + server.fingerprint)
         const registry = new Registry(db)
+        console.log('协调端指纹  ' + (await fingerprint(identity(db).publicKeys)))
         showCode(registry.issue('owner').code)
       }
     } finally {
@@ -237,22 +302,24 @@ async function main() {
   const host = values.listen
   requireThat(Boolean(values.cert) === Boolean(values.key), '证书和私钥文件需同时提供')
   const file = values['relay-key-file']
+  const authority = values['relay-authority']
   if (action === 'relay') {
     requireThat(
       values.state &&
-        file &&
+        authority &&
+        !file &&
         !values.relay &&
         !values.project &&
         !values.codex &&
         !values.native &&
         !values.write,
-      '中继需独立的 --state 和 --relay-key-file，不接受项目、模型或执行配置',
+      '中继只接受用途为 connector 的公开验证文件 --relay-authority，需要独立 --state',
     )
     requireThat(!existsSync(serverDir) && !existsSync(agentDir), '不能复用协调端或执行端的数据目录')
+    const authorized = readAuthority(authority, 'connector')
     prepareState(root, 'relay')
-    const access = existsSync(file) ? readKey(file, 'relay') : newKey(file, 'relay')
-    const relay = await startRelay({
-      access,
+    const service = await startRelay({
+      authority: authorized,
       dir: join(root, 'relay'),
       port,
       host,
@@ -260,22 +327,31 @@ async function main() {
       cert: values.cert,
       requirePQ: values['require-pq'],
     })
-    access.fill(0)
-    tasks.push(() => relay.close())
-    console.log('密文中继已启动 · HTTPS 端口 ' + relay.port)
-    if (!values.cert) console.log('中继证书文件  ' + basename(relay.certFile))
-    console.log('证书 SHA-256  ' + relay.fingerprint)
+    tasks.push(() => service.close())
+    console.log('密文中继已启动 · HTTPS 端口 ' + service.port)
+    if (!values.cert) console.log('中继证书文件  ' + basename(service.certFile))
+    console.log('证书 SHA-256  ' + service.fingerprint)
+    console.log('中继身份指纹  ' + (await fingerprint(service.publicKey)))
     return
   }
   requireThat(!existsSync(join(root, 'relay')), '不能复用中继的数据目录')
   requireThat(
-    !values.relay || (action === 'manager' ? !file : !!file),
-    '仅协调端使用 --relay-key-file 连接中继',
+    !values.relay || (authority && (action === 'manager' ? !file : !!file)),
+    '请指定中继公开身份 --relay-authority。仅协调端使用 --relay-key-file',
   )
-  requireThat(values.relay || (!file && !values['relay-trust']), '请先指定 --relay')
-  const relay = values.relay
-    ? { url: values.relay, ca: values['relay-trust'] ? readFileSync(values['relay-trust']) : undefined }
-    : undefined
+  requireThat(
+    values.relay || (!file && !authority && !values['relay-trust'] && !values['confirm-relay']),
+    '请先指定 --relay',
+  )
+  const relay =
+    values.relay && authority
+      ? {
+          url: values.relay,
+          publicKey: readAuthority(authority, 'relay'),
+          ca: values['relay-trust'] ? readFileSync(values['relay-trust']) : undefined,
+          confirm: values['confirm-relay'],
+        }
+      : undefined
   requireSafe(values.name)
   requireThat(values.name.toLowerCase() !== hostname().toLowerCase(), '请使用设备别名')
   const managerOptions = action === 'server' ? undefined : managerConfig()
@@ -293,7 +369,11 @@ async function main() {
       storageKey: process.env.MELODY_SERVER_KEY_FILE,
       relay:
         relay && file
-          ? { ...relay, access: readKey(file, 'relay'), status: (message) => console.log(message) }
+          ? {
+              ...relay,
+              connector: loadSigning(file, 'connector'),
+              status: (message) => console.log(message),
+            }
           : undefined,
       requirePQ: values['require-pq'],
       onLocalStop: stop,
@@ -305,6 +385,8 @@ async function main() {
     console.log('Melody 已启动 · HTTPS 端口 ' + server.port)
     if (!values.cert) console.log('Server 证书文件  ' + basename(server.certFile))
     console.log('证书 SHA-256  ' + server.fingerprint)
+    console.log('协调端指纹  ' + server.pin)
+    if (server.relayPin) console.log('中继绑定指纹  ' + server.relayPin)
     if (process.stdout.isTTY) showCode(server.issue('owner').code)
     else showCode('')
   }
@@ -325,6 +407,7 @@ async function main() {
           ':' +
           (local?.port ?? port),
       relay: local ? undefined : relay,
+      pin: local?.pin ?? values['coordinator-pin'],
       localSpace: local?.initial(),
       ca: values.trust ? readFileSync(values.trust) : local?.cert,
       enroll: local ? async () => local.issue('node', local.initial()).code : joinCode,
