@@ -17,6 +17,7 @@ GitHub 将公开仓库的[标准托管运行器](https://docs.github.com/en/acti
 
 ## 取得 GitHub 构建产物
 
+先在 [PR 检查摘要](ci.md#读懂-pr-结果)核对范围。仅完整 iOS 检查生成应用压缩包。复用时沿摘要链接进入原始运行。快速检查提供预览或界面截图。
 1. 打开 [Actions](https://github.com/Foolyou/melody/actions)，在 Melody checks 里选择对应提交，核对分支、提交哈希和 `ios` 的结果。登录 GitHub 后，在运行摘要的 **Artifacts** 中[下载](https://docs.github.com/en/actions/how-tos/manage-workflow-runs/download-workflow-artifacts) `Melody-iOS`。外层压缩包内有两个目标平台的应用和模拟器截图。
 2. 开发期间由 PR 更新触发构建。产物过期后，有权限的维护者可以在原运行的 [30 天重跑窗口](https://docs.github.com/en/actions/how-tos/manage-workflow-runs/re-run-workflows-and-jobs)内重新运行。
 3. 当工作流合入默认分支后，还可从 **Actions → Melody checks → Run workflow** 选择可信分支[手动构建](https://docs.github.com/en/actions/how-tos/manage-workflow-runs/manually-run-a-workflow)。无需添加 Apple 密钥。
@@ -63,6 +64,7 @@ bash ios/Scripts/verify.sh
 
 - `npm run verify` 运行 TypeScript 服务测试和 Go 原生通信联调，覆盖真实客户端协议、成员确认、Space 隔离、撤权和跨 Bot 任务。测试用同地址同外层证书的替代中继验证身份拒绝，再在已记录操作后断开连接，分别检查直连和恢复中继后的回执与执行次数。
 - 打开两种外观下的空白配对页，核对扁平双音符、两颗小圆眼睛和分段控件的选中态。音符从横梁到符头使用同一种青蓝色 `#009DD4`，主按钮和选中项使用相同底色，文字采用与眼睛相同的深蓝色 `#002440`。浅色外观中的文字链接加深至 `#0076A9`。核对配对按钮在输入不完整时不可用，审批页的拒绝操作仍为红色。图标和应用内标志来自[同一份矢量图](../ios/Melody/Assets.xcassets/MelodyMark.imageset/Note.svg)。
+- `bash ios/Scripts/verify.sh --smoke` 只运行配色与配对页的深浅外观测试，不启动服务，不归档。完整路径仍需执行下列验收。
 - `verify.sh` 编译设备 Release 目标，运行单元和界面测试。通过 `simctl` 分两次设置一次性模拟器的系统外观，检查实际截图的背景明暗、选中项底色与字色。界面测试在专用模拟器中执行中继配对、审批、追加要求、重启、选择仅中继、新建并发送、撤销本机授权和再次启动。再构建独立的模拟器 Release 包并检查应用内是否混入测试材料。公开产物只包括两个应用压缩包和通过允许名单选取的合成页面截图。原始测试结果、临时身份和调试应用保留在隔离目录内并随测试清除。
 - 真机签名、钥匙串与本地网络提示、锁屏切换、蜂窝网络和真实模型任务需要分别记录。不能用模拟器结果替代真机验收。
 

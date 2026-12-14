@@ -56,7 +56,9 @@ npm ci --ignore-scripts
 npm run verify
 ```
 
-检查包含隐私扫描、格式、类型、构建、服务测试和原生通信联调。自动化使用合成数据和受控执行器，无须模型或 Apple 账号。原生 UI 测试使用 Apple 芯片 Mac 上的 Xcode，命令及标准托管构建见 [iOS](docs/ios.md) 和 [macOS](docs/macos.md)。真实 Codex、真机和云部署单独验收。
+用 `npm run ci:plan` 查看改动会触发的检查，`npm run preview:icon` 预览图标。快速原生测试、完整检查、历史结果和耗时查询见[开发验证与交付](docs/ci.md)。
+
+检查包含隐私扫描、流程测试、图标、格式、类型、构建、服务测试和原生通信联调。自动化使用合成数据和受控执行器，无须模型或 Apple 账号。原生 UI 测试使用 Apple 芯片 Mac 上的 Xcode，命令及标准托管构建见 [iOS](docs/ios.md) 和 [macOS](docs/macos.md)。真实 Codex、真机和云部署单独验收。
 
 提交前运行 `node scripts/privacy.mjs --staged`。可用 `node scripts/privacy.mjs --stdin` 检查待发布的说明，不要提供真实凭据、私人内容或设备标识。
 

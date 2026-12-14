@@ -24,7 +24,7 @@ Melody 支持 macOS 14 及以上版本。Mac 应用只承担 Client 职责。它
 
 - 在 Xcode 26 打开 `ios/Melody.xcodeproj`，选择 **MelodyMac → My Mac**，为应用选择自己的开发团队和可用的 Bundle ID。使用自动签名，安装 Go 1.27.5 后运行。开发设置留在本地。签名身份不同可能需要重新配对。
 - Xcode Cloud 从同一 App Store Connect [应用记录](https://developer.apple.com/help/app-store-connect/create-an-app-record/add-platforms/)取得产品标识和签名团队。为 Mac 选择独立的[归档操作](https://developer.apple.com/documentation/xcode/creating-a-workflow-that-builds-your-app-for-distribution)，平台为 macOS，方案为 `MelodyMac`，仅分发给获准的 TestFlight 内部组。与 [iOS](ios.md#xcode-cloud-和-testflight) 共用分支限制和[分发规约](../AGENTS.md#ios-与-macos-分发)。
-- 普通 PR 使用 [Melody checks](https://github.com/Foolyou/melody/actions) 的 `macos` 作业。核对源码提交、沙箱权限、双架构可执行文件以及应用图标。不要通过停用系统安全检查或改用明文存储来运行本地签名构建。
+- 需要完整 macOS 验证的 PR 使用 [Melody checks](https://github.com/Foolyou/melody/actions) 的 `macos` 作业。核对源码提交、沙箱权限、双架构可执行文件以及应用图标。不要通过停用系统安全检查或改用明文存储来运行本地签名构建。
 
 ## 从源码验收
 
@@ -36,6 +36,8 @@ npm run build
 bash ios/Scripts/verify_mac.sh
 ```
 
-脚本使用本地签名归档 arm64 和 x86_64，检查权限、图标与发布包内容，在 Apple 芯片运行器启动原生测试宿主。测试进程使用独立的临时凭据容器和隔离的协调端，验证错误指纹、邀请和独立身份、授权前隔离、跨设备同步、越权拒绝、审批去重、追加要求、恢复、中继切换、新会话、跨空间隔离、撤权、仅从本机移除与退出。仅截取测试进程自己创建的空白配对窗口和浅色、深色外观下的合成工作区。导出内容限于这三张图、两个平台的图标和本地签名应用包。核对两端图标的白底、青蓝色双音符、两颗圆眼睛和四周留白。对照两张工作区截图，确认选中会话、批准按钮和拒绝按钮能清楚区分。外层压缩包内的 `Melody-macOS-universal-local.zip` 供检查使用。
+只看界面时在上述最后一条命令加 `--smoke`，保留隔离测试，跳过 Release 归档。检查范围、截图和复用记录见[开发验证与交付](ci.md)。
+
+完整脚本使用本地签名归档 arm64 和 x86_64，检查权限、图标与发布包内容，在 Apple 芯片运行器启动原生测试宿主。测试进程使用独立的临时凭据容器和隔离的协调端，验证错误指纹、邀请和独立身份、授权前隔离、跨设备同步、越权拒绝、审批去重、追加要求、恢复、中继切换、新会话、跨空间隔离、撤权、仅从本机移除与退出。仅截取测试进程自己创建的空白配对窗口和浅色、深色外观下的合成工作区。导出内容限于这三张图、两个平台的图标和本地签名应用包。核对两端图标的白底、青蓝色双音符、两颗圆眼睛和四周留白。对照两张工作区截图，确认选中会话、批准按钮和拒绝按钮能清楚区分。外层压缩包内的 `Melody-macOS-universal-local.zip` 供检查使用。
 
 Apple 正式签名下的钥匙串读写、Intel 硬件运行、实际网络、系统锁屏和真实 Codex 工作需单独验证。在两台已授权设备上提交同一审批时，检查执行端只执行一次，原会话能查看最终回执。任一设备被撤销后均应失去后续访问。
