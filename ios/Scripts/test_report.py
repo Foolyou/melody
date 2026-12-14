@@ -29,7 +29,10 @@ if sys.argv[3:] == ["MelodyMac"]:
         print("Mac window width:", page, width)
     for page, color, count in sorted(set(re.findall(r"(06-mac-approval|08-mac-dark) (ink|fill) (\d{1,6})\b", evidence))):
         print("Mac approval pixels:", page, color, count)
-checkpoints = {"initial", "dark-pairing", "pair", "inbox", "pending", "session", "approval", "approve", "confirm", "composer", "steer",
+else:
+    for page, color, count in sorted(set(re.findall(r"(01-pairing|09-ios-dark) (background|ink|fill) (\d{1,7})\b", evidence))):
+        print("iOS pairing pixels:", page, color, count)
+checkpoints = {"pair", "inbox", "pending", "session", "approval", "approve", "confirm", "composer", "steer",
                "history", "steered", "restored", "settings", "relay", "switched", "bots", "create menu", "new session", "name",
                "create session", "created", "message", "send", "sent", "back", "logout", "confirm logout", "cleared", "signed out"}
 signals = {"identity", "network", "keychain", "expired", "decode", "direct", "pending", "remote", "invalid", "loading",

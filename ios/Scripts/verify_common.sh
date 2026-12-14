@@ -26,8 +26,9 @@ trap cleanup EXIT
 run_xcode() {
   local log="$sandbox/build.log"
   if ! xcodebuild -project ios/Melody.xcodeproj -scheme "$app" -hideShellScriptEnvironment "$@" >"$log" 2>&1; then
-    if [ "$1" = test ] && [ -d "$sandbox/Test.xcresult" ]; then
-      xcrun xcresulttool get test-results summary --path "$sandbox/Test.xcresult" >"$sandbox/results.json" 2>/dev/null || true
+    local bundle="${test_bundle:-$sandbox/Test.xcresult}"
+    if [ "$1" = test ] && [ -d "$bundle" ]; then
+      xcrun xcresulttool get test-results summary --path "$bundle" >"$sandbox/results.json" 2>/dev/null || true
       python3 ios/Scripts/test_report.py "$log" "$sandbox/results.json" "$app"
       grep -E '\.swift:[0-9]+:[0-9]+: (warning|error):' "$log" >"$sandbox/compiler.log" || true
       if [ -s "$sandbox/compiler.log" ]; then python3 ios/Scripts/report.py "$sandbox/compiler.log"; fi
