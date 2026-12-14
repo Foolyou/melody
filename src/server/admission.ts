@@ -17,6 +17,7 @@ type RecordKey = {
   privateKey: Awaited<ReturnType<typeof generateKeyPair>>['privateKey']
   expires: number
   purpose: Destination
+  channel?: string
 }
 const content = z.strictObject({
   nonce: z.uuid(),
@@ -35,8 +36,16 @@ export class Admission {
   expire(now = Date.now()) {
     for (const [id, entry] of this.waiting) if (now >= entry.expires) this.waiting.delete(id)
   }
-  async identify(input: z.infer<typeof knock>, channel?: string) {
+  async identify(input: z.infer<typeof knock>, channel?: string, sameConnection = false) {
     this.expire()
+    if (sameConnection) {
+      requireThat(channel?.length === 43, '缺少配对连接绑定', 403)
+      requireThat(
+        [...this.waiting.values()].filter((entry) => entry.channel).length + this.processing < 48,
+        '核验请求过多',
+        429,
+      )
+    }
     requireThat(
       this.waiting.size + this.processing < 128 && !this.waiting.has(input.nonce),
       '核验请求过多',
@@ -55,17 +64,23 @@ export class Admission {
       })
       const signatures = this.identity.sign(Buffer.from(binding(statement)))
       requireThat(!this.waiting.has(input.nonce), '重复核验', 409)
-      this.waiting.set(input.nonce, { privateKey: keys.privateKey, purpose: input.purpose, expires })
+      this.waiting.set(input.nonce, {
+        privateKey: keys.privateKey,
+        purpose: input.purpose,
+        expires,
+        channel: sameConnection ? channel : undefined,
+      })
       return { statement, signatures }
     } finally {
       this.processing--
     }
   }
-  async unlock(purpose: Destination, value: z.infer<typeof lockbox>) {
+  async unlock(purpose: Destination, value: z.infer<typeof lockbox>, channel?: string) {
     const { nonce, data } = value
     const record = this.waiting.get(nonce)
-    this.waiting.delete(nonce)
     const reason = '配对核验已失效，请重新开始'
+    requireThat(record?.channel === channel, reason, 403)
+    this.waiting.delete(nonce)
     requireThat(record && record.expires > Date.now() && record.purpose === purpose, reason, 403)
     try {
       const { plaintext, protectedHeader } = await compactDecrypt(data, record.privateKey, {

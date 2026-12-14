@@ -4,7 +4,9 @@ import { WebSocketServer, WebSocket } from 'ws'
 import { z } from 'zod'
 import { requireSafe } from '../guard.js'
 import { Failure, requireThat } from '../errors.js'
-import { fingerprint, knock, lockbox } from '../security/admission.js'
+import { certifiedAddress, type Direct } from '../connection.js'
+import { relayEnrollment } from './enrollment.js'
+import { fingerprint, knock, lockbox, type Destination } from '../security/admission.js'
 import { Admission } from './admission.js'
 import { tunnelKeys } from '../security/certificate.js'
 import { journal } from '../security/audit.js'
@@ -59,6 +61,7 @@ type Options = {
   cert?: string
   key?: string
   storageKey?: string
+  directOrigin?: string
   relay?: BridgeOptions
   requirePQ?: boolean
   onLocalStop?: () => Promise<void>
@@ -66,6 +69,11 @@ type Options = {
 
 export async function startServer(options: Options) {
   const tls = await tlsFiles(options.dir, options.cert, options.key, options.host)
+  let direct: Direct | undefined
+  if (options.directOrigin && options.directOrigin !== 'listen') {
+    direct = certifiedAddress(options.directOrigin, tls.cert, true)
+    requireThat(direct.url !== options.relay?.url, '直连和中继需要不同的入口')
+  }
   const db = new Vault(options.dir, options.storageKey, true)
   const security = await (async () => {
     try {
@@ -104,6 +112,39 @@ export async function startServer(options: Options) {
     exchange.changed(sid)
   }
   hub.changed = refresh
+
+  async function finish(purpose: Destination, box: z.infer<typeof lockbox>, channel?: string) {
+    const request = await admission.unlock(purpose, box, channel)
+    if (purpose !== 'pair') {
+      const result = (() => {
+        if (purpose === 'upgrade') {
+          const input = z
+            .strictObject({
+              token: z.string().length(43),
+              keys: publicPair,
+              seed: z.string().regex(/^[\w-]{43}$/),
+            })
+            .parse(request.body)
+          return registry.upgrade(input.token, input.keys, input.seed)
+        }
+        const input = pairing.extend({ keys: publicPair }).parse(request.body)
+        requireSafe(input.name)
+        return registry.addNode(input.name, input.code, input.keys)
+      })()
+
+      audit('pair', 'accepted', result.id)
+      refresh(result.space)
+      return request.respond({ ...result, coordinator: signing.publicKeys })
+    }
+    const input = pairing.extend({ publicKey: devicePublic }).parse(request.body)
+    requireSafe(input.name)
+    const { user, token, seed, route } = registry.addClient(input.name, input.code, input.publicKey)
+
+    audit('pair', 'accepted', user.id)
+    if (user.owner) hub.refreshSigners()
+    refresh()
+    return request.respond({ user, seed, route, token, ...(channel && direct ? { direct } : {}) })
+  }
 
   async function route(req: IncomingMessage, res: ServerResponse) {
     res.setHeader('Cache-Control', 'no-store')
@@ -151,36 +192,9 @@ export async function startServer(options: Options) {
         }
         const purpose =
           path === '/api/upgrade' ? 'upgrade' : path === '/api/register' ? 'register' : 'pair'
-        const request = await admission.unlock(purpose, await read(req, lockbox))
-        if (purpose !== 'pair') {
-          const result = (() => {
-            if (purpose === 'upgrade') {
-              const input = z
-                .strictObject({
-                  token: z.string().length(43),
-                  keys: publicPair,
-                  seed: z.string().regex(/^[\w-]{43}$/),
-                })
-                .parse(request.body)
-              return registry.upgrade(input.token, input.keys, input.seed)
-            }
-            const input = pairing.extend({ keys: publicPair }).parse(request.body)
-            requireSafe(input.name)
-            return registry.addNode(input.name, input.code, input.keys)
-          })()
-          failures.delete(source)
-          audit('pair', 'accepted', result.id)
-          refresh(result.space)
-          return json(res, await request.respond({ ...result, coordinator: signing.publicKeys }))
-        }
-        const input = pairing.extend({ publicKey: devicePublic }).parse(request.body)
-        requireSafe(input.name)
-        const { user, token, seed, route } = registry.addClient(input.name, input.code, input.publicKey)
+        const value = await finish(purpose, await read(req, lockbox))
         failures.delete(source)
-        audit('pair', 'accepted', user.id)
-        if (user.owner) hub.refreshSigners()
-        refresh()
-        return json(res, await request.respond({ user, seed, route, token }))
+        return json(res, value)
       } catch (error) {
         audit('pair', 'denied')
         if (error instanceof z.ZodError) throw new Failure('配对内容不匹配')
@@ -275,6 +289,10 @@ export async function startServer(options: Options) {
   }
   const address = server.address()
   requireThat(address && typeof address !== 'string', '无法启动服务')
+  if (options.directOrigin === 'listen') {
+    const hostname = options.host.includes(':') ? '[' + options.host + ']' : options.host
+    direct = certifiedAddress('https://' + hostname + ':' + address.port, tls.cert, true)
+  }
   const shutdownBridge =
     options.relay &&
     bridge(
@@ -287,6 +305,7 @@ export async function startServer(options: Options) {
         exchange.setRelay(state)
         refresh()
       },
+      relayEnrollment(admission, finish, () => audit('pair', 'denied')),
     )
   const releaseControl = options.onLocalStop
     ? localControl(db, options.onLocalStop, { port: address.port, fingerprint: tls.fingerprint })
@@ -294,6 +313,8 @@ export async function startServer(options: Options) {
   return {
     pin,
     relayPin,
+    direct,
+    tunnelCertificate: keys.certificate,
     port: address.port,
     cert: tls.cert,
     fingerprint: tls.fingerprint,

@@ -1,3 +1,4 @@
+import { bind } from '../relay/keys.js'
 import { Duplex } from 'node:stream'
 import { connect, createSecureContext, TLSSocket, type SecureContext } from 'node:tls'
 import { constants } from 'node:crypto'
@@ -33,7 +34,7 @@ export function tlsContext(keys: { key: string; cert: string }) {
 export function tunnel(
   pipe: Pipe,
   peer: SecureContext | string,
-  ready: (send: (text: string) => void) => void,
+  ready: (send: (text: string) => void, binding: string) => void,
   receive: (text: string) => void,
   invalid: () => void,
   receiveLimit: () => number = () => limit,
@@ -104,7 +105,7 @@ export function tunnel(
       }
       clearTimeout(timer)
       secure = true
-      ready(send)
+      ready(send, bind(socket))
     } catch {
       reject()
     }

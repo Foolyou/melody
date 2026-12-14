@@ -1,3 +1,4 @@
+import type { relayEnrollment } from './enrollment.js'
 import { z } from 'zod'
 import { WebSocket } from 'ws'
 import {
@@ -29,6 +30,7 @@ export function bridge(
   attach: (route: string, wire: Wire) => ReturnType<typeof acceptNode>,
   audit: ReturnType<typeof journal>,
   state: (state: RelayState) => void,
+  enrollment: ReturnType<typeof relayEnrollment>,
 ) {
   const context = tlsContext(keys)
   let stopped = false
@@ -76,9 +78,12 @@ export function bridge(
           if (msg.type === 'attach') {
             requireThat(!links.has(id) && links.size < 96, '通道过多或重复')
             let manager: ReturnType<typeof acceptNode> | undefined
+            let channel = ''
+            let join: ReturnType<typeof enrollment> | undefined
+            let joining = false
             let isClient = false
             let pending = 0
-            const timeout = setTimeout(() => link.close(), 20000)
+            let timeout = setTimeout(() => link.close(), 20000)
             const link = tunnel(
               {
                 write(bytes) {
@@ -92,14 +97,39 @@ export function bridge(
                 },
               },
               context,
-              () => {},
+              (_, binding) => {
+                channel = binding
+              },
               (text) => {
+                if (join) {
+                  if (joining) return link.close()
+                  joining = true
+                  void join(JSON.parse(text))
+                    .then((reply) => {
+                      if (!stopped && links.get(id) === link) link.send(JSON.stringify(reply))
+                    })
+                    .catch(() => link.close())
+                  return
+                }
                 clearTimeout(timeout)
                 if (manager) {
                   manager.read(text)
                   return
                 }
                 const data = JSON.parse(text)
+                if (!isClient && data.join) {
+                  join = enrollment(channel)
+                  joining = true
+                  timeout = setTimeout(() => link.close(), 65000)
+                  void join(data)
+                    .then((reply) => {
+                      if (stopped || links.get(id) !== link) return
+                      joining = reply.status !== 200
+                      link.send(JSON.stringify(reply))
+                    })
+                    .catch(() => link.close())
+                  return
+                }
                 if (!isClient && data.node) {
                   manager = attach(node.parse(data).node, { write: link.send, end: link.close })
                   return
@@ -126,7 +156,7 @@ export function bridge(
                 audit('connection', 'uncertain')
                 state('uncertain')
               },
-              () => (manager ? maxFrame + 4096 : 256 * 1024),
+              () => (manager ? maxFrame + 4096 : join ? 32768 : 256 * 1024),
             )
             links.set(id, link)
           } else if (msg.type === 'close') links.get(id)?.close()

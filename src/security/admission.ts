@@ -78,6 +78,7 @@ export async function introduce(
   pin: string,
   request: (path: string, input: unknown) => Promise<unknown>,
   verifyNative?: (peer: Anchor['coordinator'], data: Uint8Array, signature: string) => void,
+  channel?: string,
 ) {
   const nonce = crypto.randomUUID()
   const prefix = purpose === 'pair' ? '/v3/' : '/api/'
@@ -88,6 +89,7 @@ export async function introduce(
   const signed = binding(info)
   requireThat(
     info.nonce === nonce &&
+      (channel === undefined || (channel.length === 43 && info.binding === channel)) &&
       purpose === info.purpose &&
       Date.now() < expires &&
       expires <= Date.now() + 90000 &&
