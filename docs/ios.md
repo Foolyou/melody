@@ -24,9 +24,10 @@ GitHub 将公开仓库的[标准托管运行器](https://docs.github.com/en/acti
 ## Xcode Cloud 和 TestFlight
 
 1. 从 Git 克隆仓库，确认所选远程分支包含 `ios/Melody.xcodeproj` 和 `ios/ci_scripts/ci_post_clone.sh`。首次用 Xcode 打开工程，选择 Melody 应用目标、自动签名和开发团队。核对工程的 Bundle ID 与 App Store Connect 记录一致。按 [Apple 首次配置指南](https://developer.apple.com/documentation/xcode/configuring-your-first-xcode-cloud-workflow)创建工作流，仅授权访问此仓库。不要提交个人团队设置或 Xcode Cloud 生成的账户元数据。
-2. 在 App Store Connect 的 **Xcode Cloud → Manage Workflows** 配置[触发条件](https://developer.apple.com/documentation/xcode/configuring-start-conditions)。常规开发分支开 PR 由 GitHub 自动检查。签名工作流选择 **Branch Changes → Custom Branches**，只跟踪已包含客户端的受保护发布分支，例如合入后的 `main`。合入前可用 **Manual Start** 指定已核对的开发分支。不要将签名工作流开放给任意分支或外部 PR。选错分支时在工作流中新建构建并选对分支，核对提交后再启动。
+2. 在 App Store Connect 的 **Xcode Cloud → Manage Workflows** 配置[触发条件](https://developer.apple.com/documentation/xcode/configuring-start-conditions)。常规开发分支开 PR 由 GitHub 自动检查。签名工作流选择 **Branch Changes → Custom Branches**。首版合入前仅为 `codex/melody-mvp` 和 `main` 开启自动和手动构建。合入后从两处移除临时开发分支，保留受保护的 `main`。不要向任意分支或外部 PR 开放签名。首次手动启动时，先核对所选提交含有 iOS 工程。
 3. 添加 **Archive**，平台选 iOS，Scheme 选 Melody，Deployment Preparation 选 **TestFlight (Internal Testing Only)**。在 TestFlight 建立内部测试组后，可在工作流的 **Post-Actions** 中[配置内部测试分发](https://developer.apple.com/documentation/xcode/distributing-your-xcode-cloud-builds-through-testflight)。未配置时，在 TestFlight 中把处理成功的版本加入内部组。根据应用实际使用的 Go 密码学模块回答[加密合规问题](https://developer.apple.com/cn/help/app-store-connect/manage-app-information/overview-of-export-compliance)，不要预设豁免。
-4. 在 Xcode Cloud 核对来源提交、归档及签名结果，在 TestFlight 核对同一构建号并用 iPhone 安装。需要停止自动分发时停用对应工作流。GitHub 的模拟器和无签名归档检查可继续运行。
+4. Melody 不在法国分发。按[项目规约](../AGENTS.md#ios-分发)，在 App Store Connect 的法国分发问题中选择“否”。当前客户端通过 Go 模块使用 Apple 操作系统之外实现的标准加密算法，升级依赖后应重新核对。
+5. 在 Xcode Cloud 核对来源提交、归档及签名结果，在 TestFlight 内部组核对同一构建号。首次测试时，在 iPhone 上用受邀账号打开邀请邮件，通过 TestFlight 接受邀请并安装。需要停止自动分发时停用对应工作流。GitHub 的模拟器和无签名归档检查可继续运行。
 
 Xcode Cloud 在临时检出目录内用 [Apple 提供的产品标识](https://developer.apple.com/documentation/xcode/environment-variable-reference) `CI_BUNDLE_ID` 配置应用目标。开发团队、签名和导出由 Xcode Cloud 管理。不要将本机签名设置推到仓库。公共 GitHub 作业保留默认应用标识，验证无签名归档，不上传归档本体或原始日志。
 

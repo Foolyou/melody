@@ -24,6 +24,11 @@
 - 访问或传递数据前核对授权，只使用任务所需的最少数据。向模型或第三方发送数据需单独核对允许发送的范围，不得把凭据放入提示词。
 - 提交或发布前，用工具扫描可识别的敏感值，并检查生成文件、CI 输出、截图和附件。发现隐私数据先移除或脱敏。凭据一旦泄露，立即告知用户，优先撤销或轮换泄露的凭据，报告中不得复述原值。
 
+## iOS 分发
+
+- **Melody 不在法国分发。** 为获准的构建填写 App Store Connect 出口合规问卷时，遇到“你的 App 是否会在法国分发？”直接选择“否”并保存，无需再次询问。除非项目负责人明确变更分发范围，后续版本沿用这一决定。
+- 加密算法按当前构建及其依赖的实际实现申报。依据[原生 iOS 客户端](https://github.com/Foolyou/melody/wiki/原生-iOS-客户端#内部测试与分发范围)和 [Apple 加密文稿要求](https://developer.apple.com/cn/help/app-store-connect/reference/app-information/export-compliance-documentation-for-encryption/)核对，不能由分发地区推断应用未使用加密或自动豁免。
+
 ## 安全架构
 
 按 [安全与信任边界](https://github.com/Foolyou/melody/wiki/安全与信任边界/2b10fb1d3674f54507d7ec20e33f2bf4981dcea7)、[中继安全与恶意转发验收](https://github.com/Foolyou/melody/wiki/中继安全与恶意转发验收/2b10fb1d3674f54507d7ec20e33f2bf4981dcea7)和 [#18](https://github.com/Foolyou/melody/issues/18) 约束设计、实现和验收。
