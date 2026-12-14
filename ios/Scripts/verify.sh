@@ -50,10 +50,16 @@ runtime="$(xcrun simctl list runtimes available -j | python3 -c 'import json, sy
 echo "Using $runtime"
 udid="$(xcrun simctl create MelodyPhone com.apple.CoreSimulator.SimDeviceType.iPhone-17 "$runtime")"
 
+verify_architecture() {
+  xcrun lipo "$1/Melody" -verify_arch arm64
+  xcrun vtool -show-build "$1/Melody" | grep platform
+}
+
 run_xcode build -configuration Release -destination 'generic/platform=iOS' -derivedDataPath "$sandbox/Device" CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO
 device="$sandbox/Device/Build/Products/Release-iphoneos/Melody.app"
 test -s "$device/Melody"
 test ! -e "$device/embedded.mobileprovision"
+verify_architecture "$device"
 echo "Device target compiled without a signing identity"
 xcrun simctl boot "$udid"
 xcrun simctl bootstatus "$udid" -b >/dev/null
@@ -75,6 +81,7 @@ python3 ios/Scripts/screens.py "$sandbox/attachments" "$out"
 echo "Preparing release simulator app"
 run_xcode build -configuration Release -destination "platform=iOS Simulator,id=$udid" -derivedDataPath "$sandbox/Simulator"
 sim="$sandbox/Simulator/Build/Products/Release-iphonesimulator/Melody.app"
+verify_architecture "$sim"
 for product in "$device" "$sim"; do
   test -s "$product/Melody"
   test ! -e "$product/embedded.mobileprovision"
@@ -82,11 +89,14 @@ for product in "$device" "$sim"; do
   test -s "$product/Assets.car"
   test "$(plutil -extract CFBundleIdentifier raw "$product/Info.plist")" = app.melody.ios
   python3 ios/Scripts/release.py "$product" "$fixture"
-  lipo -verify_arch arm64 "$product/Melody"
-  xcrun vtool -show-build "$product/Melody" | grep platform
 done
 xcrun simctl install "$udid" "$sim"
-xcrun simctl launch --terminate-running-process "$udid" app.melody.ios >/dev/null
+launch="$(xcrun simctl launch --terminate-running-process "$udid" app.melody.ios)"
+pid="${launch##*: }"
+[[ "$pid" =~ ^[1-9][0-9]*$ ]]
+sleep 4
+kill -0 "$pid"
+echo "Release simulator application is running"
 ditto -c -k --keepParent "$device" "$out/Melody-device-unsigned.zip"
 ditto -c -k --keepParent "$sim" "$out/Melody-simulator-arm64.zip"
 echo "Checked device and simulator artifacts"
