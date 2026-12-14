@@ -83,7 +83,7 @@ export async function backup(root: string, archive: string, keyFile: string, sto
     const time = new Date().toISOString()
     const payload = Buffer.from(JSON.stringify({ time, spaces }))
     requireThat(payload.length <= limit, '备份超过本版的单文件上限')
-    const key = newKey(keyFile)
+    const key = newKey(keyFile, 'recovery')
     try {
       const encrypted = await new CompactEncrypt(payload)
         .setProtectedHeader({
@@ -106,7 +106,7 @@ export async function backup(root: string, archive: string, keyFile: string, sto
 async function decode(archive: string, keyFile: string) {
   const file = lstatSync(archive)
   requireThat(file.isFile() && file.size < 2 * limit, '备份文件格式或大小不匹配')
-  const key = readKey(keyFile)
+  const key = readKey(keyFile, 'recovery')
   try {
     const { plaintext, protectedHeader } = await compactDecrypt(readFileSync(archive, 'utf8'), key, {
       keyManagementAlgorithms: ['dir'],

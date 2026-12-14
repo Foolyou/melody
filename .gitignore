@@ -9,6 +9,8 @@ coverage/
 *.sqlite*
 *.pem
 *.key
+*.jwe
+*.melody-backup
 *.log
 *.tsbuildinfo
 *.tgz

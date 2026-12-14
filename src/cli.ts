@@ -248,7 +248,7 @@ async function main() {
       '中继需独立的 --state 和 --relay-key-file，不接受项目、模型或执行配置',
     )
     requireThat(!existsSync(serverDir) && !existsSync(agentDir), '不能复用协调端或执行端的数据目录')
-    const access = existsSync(file) ? readKey(file) : newKey(file)
+    const access = existsSync(file) ? readKey(file, 'relay') : newKey(file, 'relay')
     const relay = await startRelay({
       access,
       dir: join(root, 'relay'),
@@ -289,7 +289,7 @@ async function main() {
       storageKey: process.env.MELODY_SERVER_KEY_FILE,
       relay:
         relay && file
-          ? { ...relay, access: readKey(file), status: (message) => console.log(message) }
+          ? { ...relay, access: readKey(file, 'relay'), status: (message) => console.log(message) }
           : undefined,
       requirePQ: values['require-pq'],
       onLocalStop: stop,

@@ -28,25 +28,34 @@ export function ensureDir(path: string) {
   return path
 }
 
-export function readKey(path: string) {
+type Purpose = 'storage' | 'recovery' | 'relay'
+const prefix = (purpose: Purpose) =>
+  Buffer.from(purpose === 'storage' ? '' : 'melody-key/v1/' + purpose + '\0')
+
+export function readKey(path: string, purpose: Purpose = 'storage') {
+  const header = prefix(purpose)
   const stat = lstatSync(path)
   requireThat(
     stat.isFile() &&
       stat.nlink === 1 &&
-      stat.size === 32 &&
+      stat.size === header.length + 32 &&
       (process.platform === 'win32' || (stat.mode & 0o077) === 0),
-    '请使用仅当前用户可读写的独立 256 位密钥文件',
+    '请使用仅当前用户可读写、用途相符的独立 256 位密钥文件',
   )
-  const key = readFileSync(path)
-  requireThat(key.length === 32, '密钥长度不正确')
-  return key
+  const raw = readFileSync(path)
+  requireThat(
+    raw.length === header.length + 32 && raw.subarray(0, header.length).equals(header),
+    '密钥用途或格式不正确',
+  )
+  return raw.subarray(header.length)
 }
 
-export function newKey(path: string) {
+export function newKey(path: string, purpose: Purpose = 'storage') {
   requireThat(!existsSync(path), '密钥已存在，请使用新的文件')
-  const key = randomBytes(32)
-  writeFileSync(path, key, { flag: 'wx', mode: 0o600, flush: true })
-  return key
+  const header = prefix(purpose)
+  const raw = Buffer.concat([header, randomBytes(32)])
+  writeFileSync(path, raw, { flag: 'wx', mode: 0o600, flush: true })
+  return raw.subarray(header.length)
 }
 
 export function keyDirectory(dir: string) {

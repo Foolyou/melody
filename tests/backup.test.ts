@@ -5,9 +5,9 @@ import { mkdirSync, mkdtempDisposableSync, readFileSync, existsSync, writeFileSy
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
-import { execFile } from 'node:child_process'
+import { execFile, spawnSync } from 'node:child_process'
 import { promisify } from 'node:util'
-import { Vault } from '../src/storage.js'
+import { Vault, readKey, newKey } from '../src/storage.js'
 import { Registry } from '../src/server/registry.js'
 import { harness, newBot, newSession, send } from './harness.js'
 import { Controlled } from './controlled.js'
@@ -16,7 +16,11 @@ import { backup, restore, inspectBackup } from '../src/backup.js'
 const cli = (...args: string[]) => {
   const env = { ...process.env }
   delete env.MELODY_SERVER_KEY_FILE
-  return promisify(execFile)(process.execPath, ['dist/src/cli.js', ...args], { env, windowsHide: true })
+  return promisify(execFile)(process.execPath, ['dist/src/cli.js', ...args], {
+    env,
+    windowsHide: true,
+    timeout: 20000,
+  })
 }
 test('升级旧版加密记录，停机换钥后拒绝旧密钥和未知版本', async () => {
   using temp = mkdtempDisposableSync(join(tmpdir(), 'melody-rekey-'))
@@ -101,12 +105,30 @@ test('离线密文恢复两个空间和完整历史，不复活配对、队列�
   await cli('backup', '--state', root, ...args)
   const ciphertext = readFileSync(archive, 'utf8')
   assert.ok(!ciphertext.includes('初始计划样本') && !ciphertext.includes('植物分类样本'))
+  const scan = spawnSync(process.execPath, ['scripts/privacy.mjs', '--stdin'], {
+    input: ciphertext,
+    encoding: 'utf8',
+    windowsHide: true,
+  })
+  assert.equal(scan.status, 1)
+  assert.match(scan.stderr, /密文备份/)
+  assert.ok(!scan.stderr.includes(ciphertext.slice(0, 16)))
   assert.equal((await inspectBackup(archive, key)).count, 2)
   assert.match((await cli('inspect', ...args)).stdout, /校验通过/)
   await assert.rejects(backup(root, archive, key))
   await assert.rejects(restore(root, archive, key))
   const wrong = key + '.wrong'
-  writeFileSync(wrong, randomBytes(32), { mode: 0o600 })
+  newKey(wrong, 'recovery').fill(0)
+  assert.throws(() => readKey(key), /用途/)
+  assert.throws(() => readKey(key, 'relay'), /用途/)
+  const relay = key + '.relay'
+  newKey(relay, 'relay').fill(0)
+  assert.equal(readKey(relay, 'relay').length, 32)
+  await assert.rejects(restore(destination, archive, relay), /用途/)
+  await assert.rejects(
+    cli('relay', '--state', join(temp.path, 'relay'), '--port', '0', '--relay-key-file', key),
+    /用途/,
+  )
   await assert.rejects(restore(destination, archive, wrong), /校验失败/)
   const fake = archive + '.invalid'
   writeFileSync(fake, ciphertext.slice(0, -12) + '!' + ciphertext.slice(-11))

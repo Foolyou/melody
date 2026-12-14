@@ -25,6 +25,7 @@ const patterns = [
     'URL 凭据',
     /\b(?:https?|wss?):\/\/[^\s/]+:[^\s/]+@|[?&](?:access_token|token|signature|api_key)=[^\s&"']{6,}/i,
   ],
+  ['密文备份', /\beyJ[\w-]{12,}\.\.[\w-]{16}\.[\w-]+\.[\w-]{22}(?![\w-])/],
   ['JWT', /\beyJ[\w-]+\.[\w-]{10,}\.[\w-]{12,}/],
 ]
 const local = [homedir(), hostname(), userInfo().username].filter(
@@ -35,7 +36,7 @@ const paths = local.map(
 )
 for (const p of paths) patterns.push(['本机标识', p])
 const files =
-  /(?:^|\/)(?:\.env(?:\..+)?|auth\.json|[^/]+\.(?:pfx|p12|crt|pem|key|sqlite[\w-]*|log|mobileprovision))$/i
+  /(?:^|\/)(?:\.env(?:\..+)?|auth\.json|[^/]+\.(?:pfx|p12|crt|pem|key|jwe|melody-backup|sqlite[\w-]*|log|mobileprovision))$/i
 const git = (...args) =>
   execFileSync('git', args, {
     encoding: 'utf8',
