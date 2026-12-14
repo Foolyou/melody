@@ -1,5 +1,6 @@
 import SwiftUI
 
+#if os(iOS)
 struct Home: View {
     @Environment(Store.self) private var store
     let board: Snapshot
@@ -73,6 +74,8 @@ struct Home: View {
         board.me.owner ? space.machines.filter { !$0.approved && !$0.revoked } : []
     }
 }
+
+#endif
 
 struct Inbox: View {
     @Environment(Store.self) private var store
@@ -153,7 +156,11 @@ struct Inbox: View {
         }
         .listStyle(.plain)
         .refreshable { await store.refresh() }
+        #if os(iOS)
         .searchable(text: $query, placement: .navigationBarDrawer(displayMode: .automatic), prompt: "搜索项目和会话")
+        #else
+        .searchable(text: $query, placement: .sidebar, prompt: "搜索项目和会话")
+        #endif
     }
 }
 
@@ -168,7 +175,7 @@ struct SessionRow: View {
                     .overlay(alignment: .topTrailing) {
                         if session.unread == true {
                             Circle().fill(Color.melody).frame(width: 10, height: 10)
-                                .overlay(Circle().stroke(Color(uiColor: .systemBackground), lineWidth: 2))
+                                .overlay(Circle().stroke(Color.unreadBorder, lineWidth: 2))
                         }
                     }
                 VStack(alignment: .leading, spacing: 6) {
@@ -191,6 +198,9 @@ struct SessionRow: View {
             .frame(maxWidth: .infinity, alignment: .leading).padding(.vertical, 8).contentShape(Rectangle())
         }
         .buttonStyle(.plain)
+        #if os(macOS)
+        .listRowBackground(store.path.last == session.id ? Color.melody.opacity(0.13) : Color.clear)
+        #endif
         .accessibilityIdentifier("session-row")
         .accessibilityValue(session.unread == true ? "未读" : "已读")
     }
@@ -260,7 +270,7 @@ struct PendingList: View {
                     Button("核对设备 · " + node.name, systemImage: "desktopcomputer") { store.editor = .device(node) }
                 }
                 ForEach(board.clients.filter { $0.pending == true }) { account in
-                    Button("核对手机 · " + account.name, systemImage: "iphone") { store.page = .settings }
+                    Button("核对设备 · " + account.name, systemImage: "laptopcomputer.and.iphone") { store.page = .settings }
                 }
             }
             let running = space.ordered.filter { $0.phase.active && $0.ask == nil && $0.phase != .unknown }

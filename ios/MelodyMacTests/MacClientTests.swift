@@ -1,0 +1,153 @@
+import AppKit
+import Security
+import SwiftUI
+import XCTest
+@testable import Melody
+
+private final class TemporaryCredentials: CredentialStorage {
+    private var values: [String: Data] = [:]
+    var empty: Bool { values.isEmpty }
+
+    func load<Value: Decodable>(_ item: String) throws -> Value? {
+        try values[item].map { try JSONDecoder().decode(Value.self, from: $0) }
+    }
+
+    func save<Value: Encodable>(_ item: String, _ value: Value) throws {
+        values[item] = try JSONEncoder().encode(value)
+    }
+
+    func remove(_ item: String) throws {
+        values.removeValue(forKey: item)
+    }
+}
+
+final class MacClientTests: XCTestCase {
+    func testDeviceOnlyKeychain() {
+        let query = Keychain.key("account")
+        XCTAssertEqual(query[kSecUseDataProtectionKeychain as String] as? Bool, true)
+        XCTAssertEqual(query[kSecAttrSynchronizable as String] as? Bool, false)
+        XCTAssertNil(query[kSecAttrAccessGroup as String])
+    }
+
+    @MainActor
+    func testRejectsInsecureEnrollment() async {
+        let reply = await Client.exchange(["server": "http://localhost"])
+        XCTAssertEqual(reply.code, 400)
+        XCTAssertNil(reply.device)
+    }
+
+    @MainActor
+    func testMacWorkspaceWithIsolatedCoordinator() async throws {
+        guard let file = Bundle(for: Self.self).url(forResource: "Synthetic", withExtension: "json") else {
+            throw XCTSkip("请通过隔离的 Mac 验收脚本运行集成用例。")
+        }
+        let credentials = TemporaryCredentials()
+        let store = Store(credentials: credentials)
+        store.activate()
+        XCTAssertFalse(store.paired)
+        XCTAssertFalse(store.canNavigate)
+        let fields = try JSONDecoder().decode([String: String].self, from: Data(contentsOf: file))
+        var wrong = fields
+        let pin = try XCTUnwrap(fields["pin"])
+        wrong["pin"] = (pin.first == "0" ? "1" : "0") + String(pin.dropFirst())
+        await store.pair(wrong)
+        XCTAssertFalse(store.paired)
+        XCTAssertTrue(credentials.empty)
+        await store.pair(fields)
+        XCTAssertTrue(store.paired)
+        await store.refresh()
+        XCTAssertTrue(store.canNavigate)
+        XCTAssertTrue(store.canAct)
+        let space = try XCTUnwrap(store.board?.space)
+        let session = try XCTUnwrap(space.pending.first)
+        store.open(session.id)
+        await store.refresh()
+        let current = try XCTUnwrap(store.board?.focus)
+        let ask = try XCTUnwrap(current.ask)
+        let run = try XCTUnwrap(current.current)
+        XCTAssertEqual(current.phase, .approval)
+        try await captureWorkspace(store)
+
+        let answer: Fields = ["type": "answer", "run": run, "requestId": ask.id, "accept": true]
+        let approved = await store.perform(answer)
+        XCTAssertNotNil(approved)
+        XCTAssertNil(store.board?.focus?.ask)
+        let duplicate = await store.perform(answer)
+        XCTAssertNil(duplicate)
+        XCTAssertTrue(store.board?.focus?.messages?.contains { $0.approval?.command == "npm run test:search" } == true)
+        let steered = await store.perform(["type": "steer", "run": run, "text": "补充离线搜索"])
+        XCTAssertNotNil(steered)
+        XCTAssertTrue(store.board?.focus?.messages?.contains { $0.text == "补充离线搜索" } == true)
+        store.suspend()
+        XCTAssertFalse(store.paired)
+        XCTAssertFalse(store.canAct)
+        XCTAssertNil(store.board)
+        let blocked = await store.perform(answer)
+        XCTAssertNil(blocked)
+        store.activate()
+        await store.refresh()
+        XCTAssertEqual(store.board?.focus?.id, session.id)
+        XCTAssertNotNil(store.relay)
+        store.switchRoute()
+        await store.refresh()
+        XCTAssertTrue(store.remote && store.online)
+        let node = try XCTUnwrap(space.nodes.first)
+        let project = try XCTUnwrap(node.info.projects.first)
+        let created = await store.perform(["type": "session", "name": "发布检查", "node": node.id,
+                                           "project": project, "bot": "", "independent": true])
+        let id = try XCTUnwrap(created?.id)
+        store.showCreatedSession(id, in: space.id)
+        store.editorDismissed()
+        await store.refresh()
+        XCTAssertEqual(store.path, [id])
+        XCTAssertEqual(store.board?.focus?.id, id)
+        let sent = await store.perform(["type": "send", "session": id, "mode": "chat", "node": node.id,
+                                        "text": "检查发布记录", "requires": [String]()])
+        XCTAssertNotNil(sent)
+        XCTAssertTrue(store.board?.focus?.messages?.contains { $0.text == "检查发布记录" } == true)
+        store.open(session.id)
+        await store.refresh()
+        XCTAssertEqual(store.path, [session.id])
+        XCTAssertFalse(store.board?.focus?.messages?.contains { $0.text == "检查发布记录" } == true)
+        let createdSpace = await store.perform(["type": "newSpace", "name": "另一空间", "strict": false])
+        let second = try XCTUnwrap(createdSpace?.id)
+        store.choose(second)
+        XCTAssertTrue(store.path.isEmpty)
+        XCTAssertNil(store.board)
+        XCTAssertFalse(store.canAct)
+        await store.refresh()
+        XCTAssertEqual(store.board?.space.id, second)
+        store.open(session.id)
+        XCTAssertTrue(store.path.isEmpty)
+        await store.leave()
+        XCTAssertFalse(store.paired)
+        XCTAssertTrue(credentials.empty)
+        store.suspend()
+        store.activate()
+        XCTAssertFalse(store.paired)
+    }
+
+    @MainActor
+    private func captureWorkspace(_ store: Store) async throws {
+        let board = try XCTUnwrap(store.board)
+        let size = NSRect(x: 0, y: 0, width: 1120, height: 760)
+        let screen = MacWorkspace(board: board).environment(store).tint(.melody)
+        let view = NSHostingView(rootView: screen)
+        let window = NSWindow(contentRect: size, styleMask: [.titled, .resizable], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        window.contentView = view
+        window.orderFront(nil)
+        defer { window.close() }
+        try await Task.sleep(for: .milliseconds(800))
+        view.layoutSubtreeIfNeeded()
+        let bitmap = try XCTUnwrap(view.bitmapImageRepForCachingDisplay(in: view.bounds))
+        view.cacheDisplay(in: view.bounds, to: bitmap)
+        XCTAssertGreaterThanOrEqual(bitmap.pixelsWide, 880)
+        let image = try XCTUnwrap(bitmap.representation(using: .png, properties: [:]))
+        XCTAssertGreaterThan(image.count, 12000)
+        let artifact = XCTAttachment(data: image, uniformTypeIdentifier: "public.png")
+        artifact.name = "06-mac-approval"
+        artifact.lifetime = .keepAlways
+        add(artifact)
+    }
+}

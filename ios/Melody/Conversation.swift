@@ -87,7 +87,9 @@ struct Conversation: View {
                     }.padding(18)
                 }
                 .defaultScrollAnchor(.bottom)
+                #if os(iOS)
                 .scrollDismissesKeyboard(.interactively)
+                #endif
                 .onChange(of: messages.last?.id) { _, _ in
                     if tailVisible || messages.last?.role == "user" { reader.scrollTo("latest", anchor: .bottom) }
                 }
@@ -120,9 +122,12 @@ struct Conversation: View {
             }
         }
         .background(Color.canvas)
-        .navigationTitle(session.name).navigationBarTitleDisplayMode(.inline)
+        .navigationTitle(session.name)
+        #if os(iOS)
+        .navigationBarTitleDisplayMode(.inline)
+        #endif
         .toolbar {
-            ToolbarItem(placement: .topBarTrailing) {
+            ToolbarItem(placement: .primaryAction) {
                 Button("会话设置", systemImage: "ellipsis.circle") { store.editor = .session(session) }
                     .accessibilityIdentifier("session-settings")
             }
@@ -252,6 +257,9 @@ struct Composer: View {
                 TextField(prompt, text: $draft, axis: .vertical)
                     .lineLimit(1...6).focused($focused).padding(.horizontal, 14).padding(.vertical, 10)
                     .background(Color.canvas, in: RoundedRectangle(cornerRadius: 19))
+                    #if os(macOS)
+                    .textFieldStyle(.plain)
+                    #endif
                     .accessibilityIdentifier("composer")
                     .disabled(!allowed || store.busy)
                 Button {
@@ -269,11 +277,19 @@ struct Composer: View {
                 } label: {
                     Image(systemName: "arrow.up.circle.fill").font(.system(size: 35)).frame(width: 42, height: 42)
                 }
+                #if os(macOS)
+                .keyboardShortcut(.return, modifiers: .command)
+                .help(steer ? "追加要求 (⌘↩)" : "发送 (⌘↩)")
+                #endif
                 .accessibilityLabel(steer ? "追加要求" : "发送")
                 .accessibilityIdentifier("send")
                 .disabled(!store.canAct || !allowed || draft.trimmed.isEmpty || draft.utf16.count > 16000)
             }
-        }.padding(.horizontal, 12).padding(.vertical, 10).background(Color.paper)
+        }
+        #if os(macOS)
+        .buttonStyle(.plain)
+        #endif
+        .padding(.horizontal, 12).padding(.vertical, 10).background(Color.paper)
     }
 }
 

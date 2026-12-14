@@ -146,7 +146,10 @@ struct VersionCheck: View {
         Form {
             Section("待验证的 Git 版本") {
                 TextField("完整提交哈希", text: $version, axis: .vertical)
-                    .textInputAutocapitalization(.never).autocorrectionDisabled().font(.body.monospaced())
+                    #if os(iOS)
+                    .textInputAutocapitalization(.never)
+                    #endif
+                    .autocorrectionDisabled().font(.body.monospaced())
             }
             Section("目标设备") {
                 ForEach(space.nodes.filter { space.bot(session.bot)?.nodes.contains($0.id) ?? true }) { node in

@@ -4,24 +4,26 @@ import Security
 
 final class ClientTests: XCTestCase {
     func testKeychainStoresReceiptsWithoutCloudSyncAndRemovesThem() throws {
+        let keychain = Keychain()
         let item = UUID().uuidString
-        defer { try? Keychain.remove(item) }
+        defer { try? keychain.remove(item) }
         let pending = Pending(id: UUID().uuidString, space: "test", fingerprint: "synthetic", date: Date())
-        try Keychain.save(item, [pending])
-        let one: [Pending]? = try Keychain.load(item)
+        try keychain.save(item, [pending])
+        let one: [Pending]? = try keychain.load(item)
         XCTAssertEqual(one?.first?.id, pending.id)
         var query = Keychain.key(item)
+        XCTAssertEqual(query[kSecUseDataProtectionKeychain as String] as? Bool, true)
         query[kSecReturnAttributes as String] = true
         var ref: CFTypeRef?
         XCTAssertEqual(SecItemCopyMatching(query as CFDictionary, &ref), errSecSuccess)
         let attrs = try XCTUnwrap(ref as? Fields)
         XCTAssertEqual(attrs[kSecAttrAccessible as String] as? String, kSecAttrAccessibleWhenUnlockedThisDeviceOnly as String)
         XCTAssertNotEqual(attrs[kSecAttrSynchronizable as String] as? Bool, true)
-        try Keychain.save(item, [Pending]())
-        let none: [Pending]? = try Keychain.load(item)
+        try keychain.save(item, [Pending]())
+        let none: [Pending]? = try keychain.load(item)
         XCTAssertEqual(none?.count, 0)
-        try Keychain.remove(item)
-        let cleared: [Pending]? = try Keychain.load(item)
+        try keychain.remove(item)
+        let cleared: [Pending]? = try keychain.load(item)
         XCTAssertNil(cleared)
     }
 

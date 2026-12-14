@@ -27,7 +27,8 @@ with tempfile.TemporaryDirectory() as directory:
         assert bundle not in result.stdout + result.stderr
         updated = copy.read_text()
         if valid:
-            assert updated.count(f"PRODUCT_BUNDLE_IDENTIFIER = {product};") == 2
+            assert updated.count(f"PRODUCT_BUNDLE_IDENTIFIER = {product};") == 4
+            assert updated.count("PRODUCT_BUNDLE_IDENTIFIER = app.melody.mac.tests;") == 2
             assert "DEVELOPMENT_TEAM =" not in updated
             assert updated.count("PRODUCT_BUNDLE_IDENTIFIER = app.melody.ios.tests;") == 2
             assert updated.count("PRODUCT_BUNDLE_IDENTIFIER = app.melody.ios.uitests;") == 2

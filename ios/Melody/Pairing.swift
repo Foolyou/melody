@@ -5,7 +5,11 @@ struct Pairing: View {
     @State private var address = ""
     @State private var pin = ""
     @State private var code = ""
+    #if os(macOS)
+    @State private var name = "我的 Mac"
+    #else
     @State private var name = "我的 iPhone"
+    #endif
     @FocusState private var focus: Field?
     enum Field { case address, pin, code, name }
 
@@ -25,8 +29,10 @@ struct Pairing: View {
                     VStack(spacing: 14) {
                         entry("服务地址") {
                             TextField("https://…:7443", text: $address)
-                                .keyboardType(.URL).textContentType(.URL)
-                                .focused($focus, equals: .address).submitLabel(.next)
+                                #if os(iOS)
+                                .keyboardType(.URL).textContentType(.URL).submitLabel(.next)
+                                #endif
+                                .focused($focus, equals: .address)
                                 .onSubmit { focus = .pin }
                                 .accessibilityIdentifier("server")
                         }
@@ -34,13 +40,17 @@ struct Pairing: View {
                         entry("协调端指纹") {
                             TextField("从可信终端获取的 8 组字符", text: $pin, axis: .vertical)
                                 .font(.subheadline.monospaced()).lineLimit(1...3)
+                                #if os(iOS)
                                 .textInputAutocapitalization(.characters)
+                                #endif
                                 .focused($focus, equals: .pin).accessibilityIdentifier("pin")
                         }
                         Divider()
                         entry("一次性配对码") {
                             SecureField("10 位数字", text: $code)
+                                #if os(iOS)
                                 .keyboardType(.numberPad).textContentType(.oneTimeCode)
+                                #endif
                                 .focused($focus, equals: .code).accessibilityIdentifier("code")
                                 .onChange(of: code) { _, value in
                                     code = String(value.filter { $0.isASCII && $0.isNumber }.prefix(10))
@@ -52,7 +62,13 @@ struct Pairing: View {
                                 .focused($focus, equals: .name)
                         }
                     }
-                    .textInputAutocapitalization(.never).autocorrectionDisabled()
+                    #if os(iOS)
+                    .textInputAutocapitalization(.never)
+                    #else
+                    .textFieldStyle(.roundedBorder)
+                    .controlSize(.large)
+                    #endif
+                    .autocorrectionDisabled()
                     .padding(18).background(Color.paper, in: RoundedRectangle(cornerRadius: 20))
                     VStack(spacing: 14) {
                         Button {
@@ -67,6 +83,9 @@ struct Pairing: View {
                                 Text(store.busy ? "正在核验身份…" : "核验并配对").fontWeight(.semibold)
                             }.frame(maxWidth: .infinity).padding(.vertical, 7)
                         }
+                        #if os(macOS)
+                        .keyboardShortcut(.defaultAction)
+                        #endif
                         .accessibilityIdentifier("pair")
                         .buttonStyle(.borderedProminent).controlSize(.large).tint(.pine).foregroundStyle(.white)
                         .disabled(store.busy || address.trimmed.isEmpty || code.count != 10 || !validPin || name.trimmed.isEmpty)
@@ -76,14 +95,16 @@ struct Pairing: View {
                 }
                 .frame(maxWidth: 540, alignment: .leading).padding(22)
             }
-            .scrollDismissesKeyboard(.interactively)
             .background(Color.canvas)
+            #if os(iOS)
+            .scrollDismissesKeyboard(.interactively)
             .toolbar {
                 ToolbarItemGroup(placement: .keyboard) {
                     Spacer()
                     Button("完成") { focus = nil }
                 }
             }
+            #endif
         }
         .privacySensitive()
         #if MELODY_TEST && targetEnvironment(simulator)
@@ -119,7 +140,7 @@ struct Waiting: View {
         VStack(spacing: 20) {
             Mark(size: 64)
             Text("等待管理端确认").font(.title.bold())
-            Text("请在已配对的管理端核对这台手机的设备指纹。")
+            Text("请在已配对的管理端核对这台设备的指纹。")
                 .multilineTextAlignment(.center).foregroundStyle(.secondary)
             Text(store.waiting).font(.title2.monospaced().bold()).privacySensitive()
             ProgressView()

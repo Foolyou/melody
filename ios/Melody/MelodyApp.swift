@@ -6,31 +6,59 @@ struct MelodyApp: App {
     @Environment(\.scenePhase) private var phase
 
     var body: some Scene {
-        WindowGroup {
-            Root()
-                .environment(store)
-                .tint(.melody)
-                .onChange(of: phase, initial: true) { _, next in
-                    if next == .active { store.activate() }
-                    if next == .background { store.suspend() }
-                }
-                .overlay { if phase != .active { Curtain() } }
+        #if os(macOS)
+        Window("Melody", id: "workspace") {
+            content
+                .frame(minWidth: 880, minHeight: 620)
+                .modifier(MacSession(store: store))
         }
+        .defaultSize(width: 1120, height: 760)
+        .commands {
+            SidebarCommands()
+            MacCommands(store: store)
+        }
+        #else
+        WindowGroup { content }
+        #endif
+    }
+
+    private var content: some View {
+        Root()
+            .environment(store)
+            .tint(.melody)
+            .onChange(of: phase, initial: true) { _, next in
+                if next == .active { store.activate() }
+                if next == .background { store.suspend() }
+            }
+            .overlay { if phase != .active { Curtain() } }
     }
 }
 
 extension Color {
+    static let pine = Color(red: 0.078, green: 0.388, blue: 0.325)
+    #if os(macOS)
+    static let melody = Color(nsColor: NSColor(name: nil) { appearance in
+        appearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua ?
+            NSColor(srgbRed: 0.41, green: 0.86, blue: 0.72, alpha: 1) :
+            NSColor(srgbRed: 0.065, green: 0.38, blue: 0.31, alpha: 1)
+    })
+    static let canvas = Color(nsColor: .windowBackgroundColor)
+    static let paper = Color(nsColor: .controlBackgroundColor)
+    static let unreadBorder = Color(nsColor: .textBackgroundColor)
+    static let amber = Color(nsColor: .systemOrange)
+    #else
+    static let unreadBorder = Color(uiColor: .systemBackground)
     static let melody = Color(uiColor: UIColor { traits in
         traits.userInterfaceStyle == .dark ?
         UIColor(red: 0.41, green: 0.86, blue: 0.72, alpha: 1) :
         UIColor(red: 0.065, green: 0.38, blue: 0.31, alpha: 1)
     })
-    static let pine = Color(red: 0.078, green: 0.388, blue: 0.325)
     static let canvas = Color(uiColor: .systemGroupedBackground)
     static let paper = Color(uiColor: .secondarySystemGroupedBackground)
     static let amber = Color(uiColor: UIColor { traits in
         traits.userInterfaceStyle == .dark ? .systemOrange : UIColor(red: 0.64, green: 0.35, blue: 0.045, alpha: 1)
     })
+    #endif
 }
 
 struct Mark: View {
@@ -65,11 +93,17 @@ struct Root: View {
             } else if !store.waiting.isEmpty {
                 Waiting()
             } else if let board = store.board {
-                NavigationStack(path: $state.path) {
-                    Home(board: board)
-                        .navigationDestination(for: String.self) { id in
-                            SessionScreen(id: id)
-                        }
+                Group {
+                    #if os(macOS)
+                    MacWorkspace(board: board)
+                    #else
+                    NavigationStack(path: $state.path) {
+                        Home(board: board)
+                            .navigationDestination(for: String.self) { id in
+                                SessionScreen(id: id)
+                            }
+                    }
+                    #endif
                 }
                 .sheet(item: $state.editor, onDismiss: { store.editorDismissed() }) { editor in
                     EditorScreen(editor: editor)
@@ -129,7 +163,7 @@ struct ForgetButton: View {
     @State private var confirm = false
     var body: some View {
         Button("移除此机配对", role: .destructive) { confirm = true }
-            .confirmationDialog("仅移除这台手机的凭据？", isPresented: $confirm, titleVisibility: .visible) {
+            .confirmationDialog("仅移除这台设备的凭据？", isPresented: $confirm, titleVisibility: .visible) {
                 Button("仅从本机移除", role: .destructive) { Task { await store.leave(local: true) } }
             } message: {
                 Text("还需在其他管理端撤销该授权。移除后，未核对的请求编号也会清除。")

@@ -25,16 +25,23 @@ struct Pending: Codable, Identifiable {
 
 enum ReceiptStatus { case recorded, absent, uncertain }
 
-enum Keychain {
+protocol CredentialStorage {
+    func load<Value: Decodable>(_ item: String) throws -> Value?
+    func save<Value: Encodable>(_ item: String, _ value: Value) throws
+    func remove(_ item: String) throws
+}
+
+struct Keychain: CredentialStorage {
     static func key(_ item: String) -> Fields {
         [kSecClass as String: kSecClassGenericPassword,
          kSecAttrService as String: (Bundle.main.bundleIdentifier ?? "melody") + ".v3",
          kSecAttrAccount as String: item,
+         kSecUseDataProtectionKeychain as String: true,
          kSecAttrSynchronizable as String: false]
     }
 
-    static func load<Value: Decodable>(_ item: String) throws -> Value? {
-        var query = key(item)
+    func load<Value: Decodable>(_ item: String) throws -> Value? {
+        var query = Self.key(item)
         query[kSecReturnData as String] = true
         query[kSecMatchLimit as String] = kSecMatchLimitOne
         var ref: CFTypeRef?
@@ -44,8 +51,8 @@ enum Keychain {
         return try JSONDecoder().decode(Value.self, from: data)
     }
 
-    static func save(_ item: String, _ value: some Encodable) throws {
-        let query = key(item)
+    func save<Value: Encodable>(_ item: String, _ value: Value) throws {
+        let query = Self.key(item)
         let attributes: Fields = [
             kSecAttrAccessible as String: kSecAttrAccessibleWhenUnlockedThisDeviceOnly,
             kSecValueData as String: try JSONEncoder().encode(value)
@@ -59,8 +66,8 @@ enum Keychain {
         }
     }
 
-    static func remove(_ item: String) throws {
-        let result = SecItemDelete(key(item) as CFDictionary)
+    func remove(_ item: String) throws {
+        let result = SecItemDelete(Self.key(item) as CFDictionary)
         if result != errSecSuccess && result != errSecItemNotFound { throw StorageFailure.keychain }
     }
 }

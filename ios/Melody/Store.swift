@@ -22,6 +22,12 @@ enum Page: Int { case inbox, pending, bots, settings }
 
 @MainActor @Observable
 final class Store {
+    private let credentials: any CredentialStorage
+
+    init(credentials: any CredentialStorage = Keychain()) {
+        self.credentials = credentials
+    }
+
     private var profile: Profile?
     private var scope: Fields = [:]
     private var ticket = 0
@@ -51,6 +57,7 @@ final class Store {
     var watchID: String { "\(generation):\(path.last ?? ""):\(active)" }
     var here: [Pending] { pending.filter { $0.space == board?.space.id && $0.id != sending } }
     var canAct: Bool { !busy && online && active }
+    var canNavigate: Bool { active && ready && board != nil && editor == nil && !busy }
 
     func activate() {
         guard !active else { return }
@@ -58,10 +65,10 @@ final class Store {
         ready = false
         do {
             try finishRemoval()
-            let saved: Profile? = try Keychain.load("account")
+            let saved: Profile? = try credentials.load("account")
             if let saved {
                 guard !saved.id.isEmpty else { throw StorageFailure.corrupted }
-                pending = try Keychain.load("receipts-" + saved.id) ?? []
+                pending = try credentials.load("receipts-" + saved.id) ?? []
                 target = saved.space
             }
             profile = saved
@@ -105,7 +112,7 @@ final class Store {
         }
         do {
             let next = Profile(credential: try JSONSerialization.data(withJSONObject: device))
-            do { try Keychain.save("account", next) }
+            do { try credentials.save("account", next) }
             catch {
                 _ = await Client.call(next, ["type": "logout"])
                 throw error
@@ -121,11 +128,15 @@ final class Store {
 
     func open(_ session: String) {
         guard board?.space.session(session) != nil else { return }
+        #if os(macOS)
+        path = [session]
+        #else
         if let index = path.firstIndex(of: session) {
             path = Array(path.prefix(through: index))
         } else {
             path.append(session)
         }
+        #endif
     }
 
     func showCreatedSession(_ id: String, in space: String) {
@@ -160,7 +171,7 @@ final class Store {
         guard !busy, var next = profile, next.remote || next.relay != nil && !relayChanged else { return }
         next.remote.toggle()
         do {
-            try Keychain.save("account", next)
+            try credentials.save("account", next)
             profile = next
             connection = ""
             online = false
@@ -183,8 +194,8 @@ final class Store {
 
     private func finishRemoval() throws {
         guard let removing else { return }
-        try Keychain.remove("account")
-        try Keychain.remove("receipts-" + removing)
+        try credentials.remove("account")
+        try credentials.remove("receipts-" + removing)
         self.removing = nil
     }
 
@@ -251,7 +262,7 @@ final class Store {
             connection = ""
             if profile?.space != target, var next = profile {
                 next.space = target
-                try Keychain.save("account", next)
+                try credentials.save("account", next)
                 profile = next
             }
         } catch {
@@ -282,7 +293,7 @@ final class Store {
     }
 
     private func persist(_ items: [Pending], for account: Profile) throws {
-        try Keychain.save("receipts-" + account.id, items)
+        try credentials.save("receipts-" + account.id, items)
         if profile?.id == account.id { pending = items }
     }
 

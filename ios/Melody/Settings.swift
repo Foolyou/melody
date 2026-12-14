@@ -42,7 +42,7 @@ struct Settings: View {
                     ClientRow(client: client, current: board.me)
                 }
                 if board.me.owner {
-                    Button("邀请手机加入此空间", systemImage: "iphone.badge.plus") { store.editor = .invite(false) }
+                    Button("邀请客户端加入此空间", systemImage: "person.badge.plus") { store.editor = .invite(false) }
                 }
             }
             Section("连接与身份") {
@@ -99,7 +99,7 @@ struct ClientRow: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
             HStack {
-                Label(client.name, systemImage: "iphone")
+                Label(client.name, systemImage: "laptopcomputer.and.iphone")
                 Spacer()
                 Text(client.id == current.id ? "本机" : client.pending == true ? "待确认" : client.owner ? "管理员" : "成员")
                     .foregroundStyle(.secondary).font(.subheadline)
@@ -116,7 +116,7 @@ struct ClientRow: View {
                 }.disabled(!store.canAct)
             }
         }
-        .alert("与申请手机的指纹一致？", isPresented: $verify) {
+        .alert("与申请设备的指纹一致？", isPresented: $verify) {
             Button("一致，允许加入") {
                 if let fingerprint = client.fingerprint {
                     Task { await store.perform(["type":"confirmClient","client":client.id,"fingerprint":fingerprint]) }
@@ -139,7 +139,9 @@ struct EditorScreen: View {
         NavigationStack {
             if let board = store.board {
                 editorView(board)
+                    #if os(iOS)
                     .navigationBarTitleDisplayMode(.inline)
+                    #endif
                     .toolbar {
                         ToolbarItem(placement: .cancellationAction) {
                             Button("关闭") { store.editor = nil }.disabled(store.busy)
@@ -150,6 +152,10 @@ struct EditorScreen: View {
                     }
             }
         }
+        #if os(macOS)
+        .formStyle(.grouped)
+        .frame(minWidth: 500, idealWidth: 560, minHeight: 425, idealHeight: 570)
+        #endif
         .interactiveDismissDisabled(store.busy)
         .alert("操作未完成", isPresented: Binding(
             get: { !store.error.isEmpty },
@@ -184,7 +190,7 @@ struct Invitation: View {
         Form {
             Section {
                 Text(node ? "在另一台电脑上启动 Manager，按提示输入配对码。接入后仍需在管理页确认设备权限。" :
-                     "新手机只能访问「\(space.name)」。请当面核对新手机展示的设备指纹，再允许加入。")
+                     "新客户端只能访问「\(space.name)」。请当面核对新设备展示的指纹，再允许加入。")
                 LabeledContent("服务地址", value: store.server)
                 if let pin = store.board?.security.pin {
                     Text("协调端指纹").font(.footnote).foregroundStyle(.secondary)
@@ -214,7 +220,7 @@ struct Invitation: View {
             } footer: {
                 Text("十分钟内有效，仅限一次。重新生成会使上一个同类配对码失效。")
             }
-        }.navigationTitle(node ? "接入 Node" : "邀请手机").privacySensitive()
+        }.navigationTitle(node ? "接入 Node" : "邀请客户端").privacySensitive()
     }
 }
 
