@@ -28,6 +28,8 @@ final class Store {
     private var generation = 0
     private var target = ""
     private var active = false
+    private var sending = ""
+    private var checked = ""
     private(set) var board: Snapshot?
     private(set) var pending: [Pending] = []
     private(set) var waiting = ""
@@ -45,7 +47,7 @@ final class Store {
     var relay: String? { profile?.relay }
     var paired: Bool { profile != nil }
     var watchID: String { "\(generation):\(path.last ?? ""):\(active)" }
-    var here: [Pending] { pending.filter { $0.space == board?.space.id } }
+    var here: [Pending] { pending.filter { $0.space == board?.space.id && $0.id != sending } }
     var canAct: Bool { !busy && online && active }
 
     func activate() {
@@ -69,6 +71,7 @@ final class Store {
 
     func suspend() {
         active = false
+        checked = ""
         generation += 1
         ticket += 1
         editor = nil
@@ -182,7 +185,7 @@ final class Store {
         } else if response.code >= 500 {
             online = false
             connection = response.message
-            if response.code != 502 { return }
+            if response.code != 502 && !remote { return }
         } else {
             error = response.message
             return
@@ -256,20 +259,37 @@ final class Store {
         if profile?.id == account.id { pending = items }
     }
 
-    func verify(_ item: Pending) async -> Bool {
-        guard !busy, let profile, item.space == board?.space.id else { return false }
+    func verify(_ item: Pending) async -> ReceiptStatus {
+        guard canAct, let profile, here.contains(where: { $0.id == item.id }) else { return .uncertain }
         busy = true
+        checked = ""
         defer { busy = false }
         let response = await Client.call(profile, ["type": "receipt", "space": item.space, "request": item.id])
-        guard self.profile?.id == profile.id else { return false }
-        guard response.code == 200 else { handle(response); return false }
-        if response.value["recorded"] as? Bool == true {
+        guard self.profile?.id == profile.id, item.space == board?.space.id else { return .uncertain }
+        guard response.code == 200 else { handle(response); return .uncertain }
+        if response.receipt == .recorded {
             do { try persist(pending.filter { $0.id != item.id }, for: profile) }
-            catch { self.error = "已找到回执，但未能更新钥匙串。" }
+            catch {
+                self.error = "已找到回执，但未能更新钥匙串。"
+                return .uncertain
+            }
             await refresh()
-            return true
+        } else if item.canDismiss(after: response.receipt, at: Date()) {
+            checked = item.id
         }
-        return false
+        return response.receipt
+    }
+
+    func canDismiss(_ item: Pending) -> Bool {
+        canAct && item.id == checked && here.contains { $0.id == item.id }
+    }
+
+    func dismissReceipt(_ item: Pending) {
+        guard canDismiss(item), let profile else { return }
+        do {
+            try persist(pending.filter { $0.id != item.id }, for: profile)
+            checked = ""
+        } catch { self.error = "无法更新钥匙串，请稍后重试。" }
     }
 
     func seen(_ session: Session) async {
@@ -285,14 +305,18 @@ final class Store {
         guard canAct, let account = profile, let board, let kind = action["type"] as? String else { return nil }
         busy = true
         error = ""
-        defer { busy = false }
+        checked = ""
+        defer { sending = ""; busy = false }
         let space = board.space.id
         let tracked = kind != "pair"
         do {
             let digest = try Client.fingerprint(action)
             let prior = here.first { $0.fingerprint == digest }
-            let item = prior ?? Pending(id: UUID().uuidString.lowercased(), space: space, fingerprint: digest, date: Date())
-            if tracked && prior == nil { try persist(pending + [item], for: account) }
+            let item = Pending(id: prior?.id ?? UUID().uuidString.lowercased(), space: space, fingerprint: digest, date: Date())
+            if tracked {
+                sending = item.id
+                try persist(pending.filter { $0.id != item.id } + [item], for: account)
+            }
             let input: Fields = ["space": space, "request": item.id, "action": action]
             let reply = await Client.call(account, ["type": "action", "input": input], scope: scope)
             guard profile?.id == account.id, active else { return nil }

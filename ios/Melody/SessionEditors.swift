@@ -117,7 +117,12 @@ struct SessionEditor: View {
                         }.font(.caption)
                         if !task.goal.isEmpty { Text(task.goal) }
                         if let reason = task.reason { Text(reason).font(.footnote) }
-                        Text(task.updated.date.formatted()).font(.caption).foregroundStyle(.secondary)
+                        if let result = task.confirmedResult {
+                            Label("执行设备已回报结果 · " + result.date.formatted(), systemImage: "checkmark.seal")
+                                .font(.caption).foregroundStyle(Color.melody)
+                        } else {
+                            Text("最近更新 · " + task.updated.date.formatted()).font(.caption).foregroundStyle(.secondary)
+                        }
                     }
                 }
             }

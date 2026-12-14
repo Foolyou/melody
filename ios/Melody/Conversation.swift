@@ -19,7 +19,7 @@ struct Conversation: View {
     @Environment(Store.self) private var store
     let board: Snapshot
     let session: Session
-    @State private var confirmStop = false
+    @State private var stopTarget: String?
     @State private var tailVisible = true
     @State private var limit = 80
     var space: Workspace { board.space }
@@ -39,7 +39,7 @@ struct Conversation: View {
                     .lineLimit(1).foregroundStyle(.secondary)
                 Spacer()
                 if canStop {
-                    Button("中止", systemImage: "stop.circle") { confirmStop = true }
+                    Button("中止", systemImage: "stop.circle") { stopTarget = work?.id }
                         .foregroundStyle(.red).disabled(!store.canAct)
                 }
             }.font(.subheadline).padding(.horizontal, 18).padding(.vertical, 12)
@@ -125,8 +125,15 @@ struct Conversation: View {
                     .accessibilityIdentifier("session-settings")
             }
         }
-        .confirmationDialog("中止当前任务？", isPresented: $confirmStop, titleVisibility: .visible, presenting: work?.id) { id in
+        .confirmationDialog("中止当前任务？", isPresented: Binding(
+            get: { stopTarget != nil },
+            set: { if !$0 { stopTarget = nil } }
+        ), titleVisibility: .visible, presenting: stopTarget) { id in
             Button("中止任务", role: .destructive) {
+                guard store.board?.focus?.current == id, canStop else {
+                    store.error = "当前任务已变化，请重新核对。"
+                    return
+                }
                 Task { await store.perform(["type":"stop", "run":id]) }
             }
         } message: { _ in Text("已执行的部分会保留。请以执行设备的最终回执为准。") }

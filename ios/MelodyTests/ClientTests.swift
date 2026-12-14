@@ -26,6 +26,23 @@ final class ClientTests: XCTestCase {
     }
 
     @MainActor
+    func testOnlyConfirmedAbsenceAllowsDismissingAnOldReceipt() {
+        let item = Pending(id: "item", space: "test", fingerprint: "synthetic", date: Date())
+        let recent = item.date.addingTimeInterval(120)
+        let later = recent.addingTimeInterval(1)
+        let missing = Reply(["code": 200, "value": ["recorded": false]]).receipt
+        XCTAssertFalse(item.canDismiss(after: missing, at: recent))
+        XCTAssertTrue(item.canDismiss(after: missing, at: later))
+        XCTAssertFalse(item.canDismiss(after: Reply(["code": 200, "value": ["recorded": true]]).receipt, at: later))
+        for fields: Fields in [["code": 200], ["code": 503, "value": ["recorded": false]],
+                               ["code": 200, "value": ["recorded": 0]]] {
+            let state = Reply(fields).receipt
+            XCTAssertEqual(state, .uncertain)
+            XCTAssertFalse(item.canDismiss(after: state, at: later))
+        }
+    }
+
+    @MainActor
     func testApprovalDigestAndTagNormalization() throws {
         XCTAssertEqual(try Client.fingerprint(["type":"answer","accept":true]),
                        try Client.fingerprint(["accept":true,"type":"answer"]))

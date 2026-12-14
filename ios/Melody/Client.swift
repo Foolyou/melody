@@ -17,7 +17,13 @@ struct Profile: Codable {
 struct Pending: Codable, Identifiable {
     let id, space, fingerprint: String
     let date: Date
+
+    func canDismiss(after status: ReceiptStatus, at now: Date) -> Bool {
+        status == .absent && now.timeIntervalSince(date) > 120
+    }
 }
+
+enum ReceiptStatus { case recorded, absent, uncertain }
 
 enum Keychain {
     static func key(_ item: String) -> Fields {
@@ -67,6 +73,11 @@ struct Reply {
     let device: Fields?
     let relayChanged: Bool
     var id: String? { value["id"] as? String }
+    var receipt: ReceiptStatus {
+        guard code == 200, let flag = value["recorded"] as? NSNumber,
+              CFGetTypeID(flag) == CFBooleanGetTypeID() else { return .uncertain }
+        return flag.boolValue ? .recorded : .absent
+    }
 
     init(_ body: Fields) {
         code = body["code"] as? Int ?? 503

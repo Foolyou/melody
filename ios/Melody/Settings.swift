@@ -220,27 +220,51 @@ struct Invitation: View {
 struct Receipts: View {
     @Environment(Store.self) private var store
     @State private var note = ""
+    @State private var removal: Pending?
     var body: some View {
         List {
             Section {
                 if !note.isEmpty { Text(note) }
                 if store.here.isEmpty { Text("当前空间没有待核对的操作。").foregroundStyle(.secondary) }
                 ForEach(store.here) { item in
-                    HStack {
-                        VStack(alignment: .leading) {
-                            Text(item.date.formatted(date: .abbreviated, time: .standard))
-                            Text(item.id.prefix(8)).font(.caption.monospaced())
-                        }
-                        Spacer()
-                        Button("核对回执") {
-                            Task {
-                                note = await store.verify(item) ? "协调端已记录，请查看原会话的执行状态。" :
-                                    "暂未确认。请检查连接，并在原会话核对，不要重复执行。"
+                    VStack(alignment: .leading, spacing: 10) {
+                        HStack {
+                            VStack(alignment: .leading) {
+                                Text(item.date.formatted(date: .abbreviated, time: .standard))
+                                Text(item.id.prefix(8)).font(.caption.monospaced())
                             }
-                        }.disabled(!store.canAct)
+                            Spacer()
+                            Button("核对回执") {
+                                Task {
+                                    switch await store.verify(item) {
+                                    case .recorded: note = "协调端已记录，请查看原会话的执行状态。"
+                                    case .absent:
+                                        note = store.canDismiss(item) ? "未查到记录。请先核对原会话和执行设备。" :
+                                            "暂未查到记录。请在提交两分钟后再次核对。"
+                                    case .uncertain: note = "无法确认。请检查连接和原会话，避免重复执行。"
+                                    }
+                                }
+                            }.buttonStyle(.borderless).disabled(!store.canAct)
+                        }
+                        if store.canDismiss(item) {
+                            Button("已核实，移除本机记录", role: .destructive) { removal = item }
+                                .buttonStyle(.borderless)
+                        }
                     }
                 }
             } footer: { Text("回执只能确认协调端是否记录了请求。设备送达和执行结果以原会话为准。") }
         }.navigationTitle("操作回执")
+        .confirmationDialog("已在原会话和执行设备上核对？", isPresented: Binding(
+            get: { removal != nil },
+            set: { if !$0 { removal = nil } }
+        ), titleVisibility: .visible, presenting: removal) { item in
+            Button("移除本机记录", role: .destructive) {
+                store.dismissReceipt(item)
+                note = ""
+            }
+            Button("取消", role: .cancel) {}
+        } message: { _ in
+            Text("移除不会中止任务。之后提交相同操作会生成新请求，可能导致重复执行。")
+        }
     }
 }
