@@ -153,7 +153,14 @@ func TestMobileWorkflow(t *testing.T) {
 	action(object{"type": "confirmClient", "client": phone.Device.ID, "fingerprint": pending.Value["fingerprint"]})
 	other := action(object{"type": "newSpace", "name": "个人", "strict": true})
 	exchange(t, input{Device: phone.Device, Call: object{"type": "state", "space": other["id"], "session": ""}}, 403)
-	bot := action(object{"type": "saveBot", "bot": "", "name": "茶园", "project": "garden", "host": node, "nodes": list{node}, "preferred": "", "requires": list{}, "partners": list{}, "persona": "", "memory": "红茶 🍃"})
+	createBot := func(name string, partners list) object {
+		return action(object{
+			"type": "saveBot", "bot": "", "name": name, "project": "garden", "host": node,
+			"nodes": list{node}, "preferred": "", "requires": list{}, "partners": partners, "persona": "", "memory": "红茶 🍃",
+		})
+	}
+	partner := createBot("质检", list{})
+	bot := createBot("茶园", list{partner["id"]})
 	action(object{"type": "primary", "bot": bot["id"]})
 	created := action(object{"type": "session", "node": node, "project": "garden", "bot": bot["id"], "name": "春季计划", "independent": false})
 	session := field(created, "id")
@@ -165,6 +172,9 @@ func TestMobileWorkflow(t *testing.T) {
 	remote = false
 	if field(mutate(send, key, 200), "id") != run {
 		t.Fatal("idempotency")
+	}
+	if call(object{"type": "receipt", "request": nonce(), "space": space}, nil, 200)["recorded"] != false {
+		t.Fatal("missing request returned a receipt")
 	}
 	if call(object{"type": "receipt", "request": key, "space": space}, nil, 200)["recorded"] != true {
 		t.Fatal("receipt")
@@ -187,12 +197,54 @@ func TestMobileWorkflow(t *testing.T) {
 		t.Fatalf("expected one execution, three controls; got %d and %d", calls, controls)
 	}
 	wait(session, "completed")
+	f.request("plan", field(partner, "id"))
+	remote = true
+	plan := field(action(object{"type": "send", "session": session, "mode": "plan", "text": "确认计划后执行", "node": "", "requires": list{}}), "id")
+	ask := record(wait(session, "approval")["ask"])
+	accept := object{"type": "answer", "run": plan, "requestId": ask["id"], "accept": true}
+	first := record(array(find(scope, "work", plan)["plan"])[0])
+	goal := first["goal"]
+	first["goal"] = "被替换的步骤"
+	mutate(accept, nonce(), 409)
+	if count, _ := f.request("count", ""); count != 2 {
+		t.Fatal("invalid plan executed")
+	}
+	first["goal"] = goal
+	action(accept)
+	mutate(accept, nonce(), 409)
+	for index := 0; index < 2; index++ {
+		end := time.Now().Add(7 * time.Second)
+		for {
+			scope = record(state(session)["space"])
+			children := array(find(scope, "work", plan)["children"])
+			if len(children) == 2 && find(scope, "work", children[index])["phase"] == "running" {
+				child := find(scope, "work", children[index])
+				if child["bot"] != []any{partner["id"], bot["id"]}[index] {
+					t.Fatal("unexpected step recipient")
+				}
+				count, _ := f.request("finish", field(child, "id"))
+				if count != 3+index {
+					t.Fatal("dependency order violated")
+				}
+				break
+			}
+			if time.Now().After(end) {
+				t.Fatal("missing planned step")
+			}
+			time.Sleep(80 * time.Millisecond)
+		}
+	}
+	wait(session, "completed")
+	task := field(action(send), "id")
+	wait(session, "running")
+	action(object{"type": "stop", "run": task})
+	wait(session, "stopped")
 	action(object{"type": "revokeClient", "client": phone.Device.ID})
 	exchange(t, input{Device: phone.Device, Call: read}, 401)
 	exchange(t, input{Device: phone.Device, Call: read, Remote: true}, 502)
 	remote = false
 	f.request("restart", "")
-	wait(session, "completed")
+	wait(session, "stopped")
 	call(object{"type": "logout"}, nil, 200)
 	exchange(t, input{Device: d, Call: read}, 401)
 }

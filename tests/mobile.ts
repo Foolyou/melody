@@ -81,6 +81,14 @@ async function run() {
       if (cmd === 'end') break
       if (cmd === 'approve') engine.ask(run, false, 'npm run check')
       if (cmd === 'input') engine.ask(run, true)
+      if (cmd === 'plan')
+        engine.plan = {
+          reply: '先执行检查，再汇总结果',
+          steps: [
+            { key: 'verify', goal: '核对项目', node: '', bot: run, requires: [], after: [] },
+            { key: 'summary', goal: '汇总结果', node: '', bot: '', requires: [], after: ['verify'] },
+          ],
+        }
       if (cmd === 'finish') engine.complete(run)
       if (cmd === 'restart') await h.restart()
       const result = { calls: engine.jobs.length, controls: engine.controls.length }
