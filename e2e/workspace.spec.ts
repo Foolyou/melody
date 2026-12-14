@@ -1,5 +1,9 @@
-import { test, expect, type Page, type Locator } from '@playwright/test'
-import { randomUUID } from 'node:crypto'
+import { chromium, test, expect, type Page, type Locator } from '@playwright/test'
+import { tmpdir } from 'node:os'
+import { mkdtempDisposableSync } from 'node:fs'
+import { join } from 'node:path'
+import { startRelay } from '../src/relay/http.js'
+import { createHash, X509Certificate, randomBytes, randomUUID } from 'node:crypto'
 import { harness, newBot, newSession, repository, send } from '../tests/harness.js'
 import { Controlled } from '../tests/controlled.js'
 
@@ -20,7 +24,7 @@ function detect(p: Page) {
   return () => expect(errors).toEqual([])
 }
 
-async function pair(p: Page, h: TestHub, member = false) {
+async function pair(p: Page, h: TestHub, member = false, manager?: Page) {
   const invite = member
     ? await h.owner.action({ type: 'pair', target: 'client' })
     : h.server.issue('owner')
@@ -32,7 +36,17 @@ async function pair(p: Page, h: TestHub, member = false) {
     const fingerprint = await p.locator('.device-fingerprint').innerText({ timeout: 6000 })
     const device = (await h.owner.view()).clients.find((c) => c.pending && c.fingerprint === fingerprint)
     if (!device) throw new Error('未匹配到本次测试设备')
-    await h.owner.action({ type: 'confirmClient', client: device.id, fingerprint })
+    if (manager) {
+      await fit(p)
+      await navigate(manager, '设备').click()
+      const row = manager.locator('.list-row').filter({ hasText: fingerprint })
+      await expect(row).toContainText('待确认')
+      await fit(manager)
+      await button(row, '核对指纹').click()
+      await expect(dialog(manager)).toContainText(fingerprint)
+      await button(dialog(manager), '指纹一致，允许接入').click()
+      await expect(dialog(manager)).toHaveCount(0)
+    } else await h.owner.action({ type: 'confirmClient', client: device.id, fingerprint })
   }
   await expect(p.getByText('已连接', { exact: true })).toBeVisible()
 }
@@ -93,7 +107,7 @@ test('配对、授权、设置主 Bot、结束会话、切换空间及撤销访�
     await button(dialog(page), '结束会话并保留历史').click()
     await expect(chat(page).getByText(/会话已结束/)).toBeVisible()
     if (isMobile) await button(page, '返回会话列表').click()
-    await pair(peer, h, true)
+    await pair(peer, h, true, page)
     await navigate(page, '设置').click()
     await button(page, '新建空间').click()
     await dialog(page).getByLabel('空间名称').fill('夜间测试')
@@ -416,5 +430,129 @@ test('承载设备离线时其他设备验证版本，恢复后从原记录只�
     clean()
   } finally {
     await h.close()
+  }
+})
+
+test('中继只接收密文，关闭直连 API 后仍能发起任务和审批', async ({
+  page: fixture,
+  browserName,
+  isMobile,
+}) => {
+  using tmp = mkdtempDisposableSync(join(tmpdir(), 'melody-web-relay-'))
+  const access = randomBytes(32)
+  const relay = await startRelay({ dir: tmp.path, access, port: 0, host: '127.0.0.1' })
+  const config = { access, url: 'https://localhost:' + relay.port, ca: relay.cert }
+  const engine = new Controlled()
+  const h = await harness(() => engine, { relay: config })
+  const pins = [h.server.cert, relay.cert].map((cert) =>
+    createHash('sha256')
+      .update(new X509Certificate(cert).publicKey.export({ format: 'der', type: 'spki' }))
+      .digest('base64'),
+  )
+  const pinned =
+    browserName === 'chromium'
+      ? await chromium.launch({ args: ['--ignore-certificate-errors-spki-list=' + pins.join(',')] })
+      : undefined
+  try {
+    const page = pinned
+      ? await pinned.newPage({
+          viewport: fixture.viewportSize(),
+          isMobile,
+          hasTouch: isMobile,
+          locale: 'zh-CN',
+        })
+      : fixture
+    const m = await h.register('园艺设备', { relay: config })
+    await h.approve(m.id)
+    const session = (await h.owner.action(newSession(m.id, '', '兰花记录'))).id!
+    const visible: string[] = []
+    page.on('request', (request) => {
+      if (request.url().startsWith(config.url + '/')) {
+        visible.push(request.postData() || '')
+        if (
+          request.headers().cookie ||
+          request.headers().authorization ||
+          !request.url().endsWith('/exchange')
+        )
+          visible.push('unexpected')
+      }
+    })
+    await pair(page, h, true)
+    await navigate(page, '设置').click()
+    await button(page, '使用中继').click()
+    await expect(button(page, '切回直连')).toBeVisible()
+    await expect(page.getByText('密文中继 · 已连接')).toBeVisible()
+    await fit(page)
+    await page.route(h.url + '/api/**', (route) => route.abort())
+    if (browserName === 'chromium') {
+      await expect(page.getByText(/已缓存应用界面/)).toBeVisible({ timeout: 10000 })
+      await page.route(h.url + '/', (route) => route.abort())
+      await page.reload()
+      await expect(page.getByText('已连接', { exact: true })).toBeVisible()
+      const cached = await page.evaluate(async () => {
+        const keys = await caches.keys()
+        const store = await caches.open(keys.find((n) => n.startsWith('melody-shell-'))!)
+        return (await store.keys()).map((r) => new URL(r.url).pathname)
+      })
+      expect(cached).toContain('/')
+      expect(cached.some((p) => p.startsWith('/api/'))).toBe(false)
+    } else await navigate(page, '会话').click()
+    await item(page, '兰花记录').click()
+    await chat(page).getByLabel('消息', { exact: true }).fill('LANTERN-390')
+    await button(chat(page), '发送').click()
+    await expect(chat(page).getByText('测试任务执行中')).toBeVisible()
+    const run = engine.jobs[0]!.id
+    engine.ask(run, false, 'LILAC-120')
+    await expect(chat(page).locator('.decision pre')).toHaveText('LILAC-120')
+    await button(chat(page), '批准本次').click()
+    await expect(chat(page).getByText('已批准本次操作')).toBeVisible()
+    engine.complete(run, 'ROSE-809')
+    await expect(chat(page).getByText('ROSE-809')).toBeVisible()
+    expect((await h.owner.view(session)).focus!.messages.at(-1)!.text).toBe('ROSE-809')
+    expect(visible.length).toBeGreaterThan(4)
+    expect(
+      visible.some((v) =>
+        ['unexpected', session, run, 'LANTERN-390', 'LILAC-120', 'ROSE-809'].some((t) => v.includes(t)),
+      ),
+    ).toBe(false)
+    expect(engine.controls).toHaveLength(1)
+    const phone = (await h.owner.view()).clients.find((c) => c.name === '随身端')!
+    await h.owner.action({ type: 'revokeClient', client: phone.id })
+    await expect(page.getByText(/已隐藏工作内容/)).toBeVisible()
+    await expect(chat(page)).toHaveCount(0)
+    await page.unroute(h.url + '/api/**')
+    await button(page, '切回本机直连').click()
+    await expect(page.getByLabel('配对码')).toBeVisible()
+  } finally {
+    await pinned?.close()
+    await h.close()
+    await relay.close()
+  }
+})
+
+test('与协调端同主机的其他端口不能作为浏览器中继', async ({ page }) => {
+  using tmp = mkdtempDisposableSync(join(tmpdir(), 'melody-same-host-'))
+  const access = randomBytes(32)
+  const relay = await startRelay({ dir: tmp.path, access, port: 0, host: '127.0.0.1' })
+  const config = { access, url: 'https://127.0.0.1:' + relay.port, ca: relay.cert }
+  const h = await harness(() => new Controlled(), { relay: config })
+  try {
+    let requests = 0
+    page.on('request', (request) => {
+      if (request.url().startsWith(config.url + '/')) requests++
+    })
+    await pair(page, h)
+    await navigate(page, '设置').click()
+    await expect(page.getByText(/仅更换端口无法隔离/)).toBeVisible()
+    await expect(button(page, '使用中继')).toHaveCount(0)
+    await page.evaluate(() => localStorage.setItem('melody-transport', 'relay'))
+    await page.reload()
+    await expect(page.getByText(/中继须使用与可信协调端不同的主机名/)).toBeVisible()
+    await button(page, '切回本机直连').click()
+    await expect(page.getByText('已连接', { exact: true })).toBeVisible()
+    expect(requests).toBe(0)
+  } finally {
+    await h.close()
+    await relay.close()
   }
 })

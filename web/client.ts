@@ -3,13 +3,14 @@ import type { View } from '../src/model.js'
 import type { Action, Result } from '../src/protocol.js'
 
 import { action as normalize } from '../src/protocol.js'
-import { enroll, loadIdentity, forgetIdentity, exchange, Problem } from './device.js'
+import { enroll, loadIdentity, forgetIdentity, exchange, Problem, conflictingRelay } from './device.js'
 import type { Device } from '../src/security/channel.js'
 
 export type Operation = (a: Action) => Promise<Result | undefined>
 export function useMelody() {
   const active = useRef<Device | undefined>(undefined)
   const shown = useRef<View['space'] | undefined>(undefined)
+  const [offlineShell, setOfflineShell] = useState('')
   const [confirmation, setConfirmation] = useState('')
   const [remote, setRemote] = useState(() => localStorage.getItem('melody-transport') === 'relay')
   const [view, setView] = useState<View | null>()
@@ -23,6 +24,7 @@ export function useMelody() {
   const stream = useRef('')
   const tick = useRef(0)
   const account = useRef('')
+  const viewAvailable = useRef(false)
   const pending = useRef(new Map<string, string>())
   const forget = useCallback(() => {
     tick.current++
@@ -38,6 +40,7 @@ export function useMelody() {
     target.current = displayed.current
     stream.current = ''
     setProblem('')
+    viewAvailable.current = false
     setView(null)
     setLoading(false)
     setFocus('')
@@ -53,6 +56,12 @@ export function useMelody() {
           setProblem('')
           return
         }
+        if (err.status >= 500) setLinked(false)
+        if (err.status === 502 && remote) {
+          viewAvailable.current = false
+          setView(undefined)
+          shown.current = undefined
+        }
         if (err.status === 401) forget()
         else setProblem(err.message)
       } else {
@@ -60,7 +69,7 @@ export function useMelody() {
         setProblem('无法连接 Server，请检查网络。操作结果尚未确认。')
       }
     },
-    [forget],
+    [forget, remote],
   )
   const refresh = useCallback(async () => {
     const here = target.current
@@ -86,6 +95,8 @@ export function useMelody() {
       displayed.current = { space: data.space.id, focus: here.focus }
       target.current = displayed.current
       setLinked(remote || stream.current === data.space.id)
+      if (!viewAvailable.current) setProblem('')
+      viewAvailable.current = true
       setConfirmation('')
       shown.current = data.space
       setView(data)
@@ -133,8 +144,13 @@ export function useMelody() {
   useEffect(() => {
     if (!space) return
     if (remote) {
+      let running = false
       const poll = () => {
-        if (!document.hidden) void refresh()
+        if (document.hidden || running) return
+        running = true
+        void refresh().finally(() => {
+          running = false
+        })
       }
       const interval = window.setInterval(poll, 2500)
       window.addEventListener('online', poll)
@@ -221,7 +237,7 @@ export function useMelody() {
         if (current() && a.type !== 'seen') await refresh()
         if (current()) return data
       } catch (err) {
-        if (err instanceof Problem) pending.current.delete(content)
+        if (err instanceof Problem && err.status < 500) pending.current.delete(content)
         if (current()) onError(err)
       }
     },
@@ -245,9 +261,34 @@ export function useMelody() {
       onError(err)
     }
   }
+  useEffect(() => {
+    if (!remote || !active.current?.relay || conflictingRelay(active.current) || !identity) return
+    let closed = false
+    const prepare = async () => {
+      try {
+        const existing = await navigator.serviceWorker.getRegistration('/')
+        if (!existing?.active)
+          await navigator.serviceWorker.register('/offline.js', { updateViaCache: 'none' })
+        await Promise.race([
+          navigator.serviceWorker.ready,
+          new Promise((_, reject) => window.setTimeout(reject, 8000)),
+        ])
+        const cached = await caches.match('/')
+        if (!cached) throw new Error('未缓存界面')
+        if (!closed) setOfflineShell('已缓存应用界面。可从原地址重新打开，不缓存聊天内容。')
+      } catch {
+        if (!closed) setOfflineShell('此浏览器未缓存界面。离开直连网络前，请保留当前标签页。')
+      }
+    }
+    void prepare()
+    return () => {
+      closed = true
+    }
+  }, [remote, identity])
   const switchTransport = () => {
     if (remote) localStorage.removeItem('melody-transport')
     else localStorage.setItem('melody-transport', 'relay')
+    setOfflineShell('')
     setRemote(!remote)
     setLinked(false)
     setProblem('')
@@ -266,7 +307,9 @@ export function useMelody() {
     logout,
     confirmation,
     remote,
-    canRelay: !!active.current?.relay,
+    canRelay: remote || (!!active.current?.relay && !conflictingRelay(active.current)),
+    relayConflict: conflictingRelay(active.current),
+    offlineShell,
     switchTransport,
   }
 }

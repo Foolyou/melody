@@ -1,3 +1,5 @@
+import type { BridgeOptions } from '../src/server/bridge.js'
+import type { Relay } from '../src/relay/wire.js'
 import { request } from 'node:https'
 import { execFileSync } from 'node:child_process'
 import { randomUUID } from 'node:crypto'
@@ -131,6 +133,8 @@ export async function harness(
     listen?: string
     write?: boolean
     native?: boolean
+    relay?: BridgeOptions
+    requirePQ?: boolean
   } = {},
 ) {
   const temporary = options.state ? undefined : mkdtempDisposableSync(join(tmpdir(), 'melody-fixture-'))
@@ -142,6 +146,8 @@ export async function harness(
     port: options.port || 0,
     web: join(process.cwd(), 'dist/web'),
     dir: join(root, 'server'),
+    relay: options.relay,
+    requirePQ: options.requirePQ,
   }
   let server = await startServer(config)
   const url = 'https://' + config.host + ':' + server.port
@@ -165,6 +171,7 @@ export async function harness(
       tags?: string[]
       probes?: Record<string, string>
       client?: Client
+      relay?: Relay
       customEngine?: (db: Vault) => Engine
     } = {},
   ) => {
@@ -181,6 +188,7 @@ export async function harness(
       probes: extra.probes,
       native: !!options.native,
       write: !!options.write,
+      relay: extra.relay,
       enroll: async () => (await client.action({ type: 'pair', target: 'node' })).code!,
     })
     managers.add(manager)

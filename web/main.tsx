@@ -24,6 +24,8 @@ function App() {
     confirmation,
     remote,
     canRelay,
+    relayConflict,
+    offlineShell,
     switchTransport,
   } = useMelody()
   const [page, setPage] = useState<Page>('sessions')
@@ -84,9 +86,9 @@ function App() {
             <p className="problem" role="alert">
               {problem}
             </p>
-            {remote && (
+            {(remote || canRelay) && (
               <button className="link" onClick={switchTransport}>
-                切回本机直连
+                {remote ? '切回本机直连' : '使用中继'}
               </button>
             )}
             <button className="outline" onClick={() => void refresh()}>
@@ -130,6 +132,8 @@ function App() {
     linked,
     remote,
     canRelay,
+    relayConflict,
+    offlineShell,
     switchTransport,
     page,
     focus,

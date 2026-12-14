@@ -10,6 +10,7 @@ import { identity, publicPair, verifyPair, type Pair } from '../security/identit
 import { verificationCode } from '../security/verify.js'
 import { canonical } from '../security/intent.js'
 import { hash, keyDirectory, Vault } from '../storage.js'
+import { origin, type Relay } from '../relay/wire.js'
 import { tlsPolicy } from '../tls-policy.js'
 import { Codex } from './codex.js'
 import { checkPrivatePaths } from './permissions.js'
@@ -31,6 +32,7 @@ type Options = Environment & {
   name: string
   url: string
   ca?: Buffer
+  relay?: Relay
   localSpace?: string
   protect?: string[]
   enroll?: () => Promise<string>
@@ -79,6 +81,8 @@ function register(options: Options, keys: Pair, code?: string, token?: string) {
 
 export async function startManager(options: Options) {
   const url = new URL(options.url)
+  const relay = options.relay && origin(options.relay.url)
+  requireThat(relay !== url.origin, '中继和可信协调端需使用独立地址')
   requireThat(
     url.protocol === 'https:' &&
       !url.username &&
@@ -145,7 +149,6 @@ export async function startManager(options: Options) {
   let checking = false
   let authorized = false
   let delay = 250
-  let lastSeen = 0
 
   function revoke() {
     if (stopped) return
@@ -181,11 +184,11 @@ export async function startManager(options: Options) {
 
   function connect() {
     if (stopped) return
-    const dest = new URL('/node', url)
+    const dest = new URL('/node', relay || url)
     dest.protocol = 'wss:'
     const ws = new WebSocket(dest, {
-      ca: options.ca,
-      headers: { authorization: 'Bearer ' + hash(bound.token) },
+      ca: options.relay ? options.relay.ca : options.ca,
+      headers: { 'x-melody-route': hash(bound.token) },
       ...tlsPolicy(),
       handshakeTimeout: 10000,
       perMessageDeflate: false,
@@ -196,7 +199,6 @@ export async function startManager(options: Options) {
     identified = false
     authorized = false
     ws.on('open', () => {
-      lastSeen = Date.now()
       channel = stream(
         'node',
         signing,
@@ -204,7 +206,10 @@ export async function startManager(options: Options) {
         bound.seed,
         {
           write: (raw) => {
-            if (ws.readyState === WebSocket.OPEN) ws.send(raw)
+            if (ws.readyState === WebSocket.OPEN) {
+              if (ws.bufferedAmount > 3 * maxFrame) ws.terminate()
+              else ws.send(raw)
+            }
           },
           end: () => ws.terminate(),
         },
@@ -225,17 +230,13 @@ export async function startManager(options: Options) {
         () => void announce(),
       )
     })
-    ws.on('ping', () => {
-      lastSeen = Date.now()
-    })
     ws.on('message', (raw) => {
       if (stopped || ws !== socket) return
-      lastSeen = Date.now()
       channel?.read(raw.toString())
     })
     ws.on('unexpected-response', (_, res) => {
       res.resume()
-      if (res.statusCode === 401) revoke()
+      if (!relay && res.statusCode === 401) revoke()
       else ws.terminate()
     })
     ws.on('error', () => {})
@@ -247,10 +248,7 @@ export async function startManager(options: Options) {
       delay = Math.min(8000, delay * 2)
     })
   }
-  const interval = setInterval(() => {
-    if (socket?.readyState === WebSocket.OPEN && Date.now() - lastSeen > 40000) socket.terminate()
-    else void announce()
-  }, options.interval ?? 20000)
+  const interval = setInterval(() => void announce(), options.interval ?? 20000)
   function stop() {
     if (stopped) return
     stopped = true

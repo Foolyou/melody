@@ -60,6 +60,8 @@ type Nav = Context & {
   collapse: () => void
   remote: boolean
   canRelay: boolean
+  relayConflict: boolean
+  offlineShell: string
   switchTransport: () => void
   logout: () => void
 }
@@ -689,8 +691,16 @@ export function Management(ctx: Nav) {
                 <div className="list-row">
                   <Globe />
                   <span className="grow">
-                    <b>{ctx.remote ? '密文中继' : '本机直连'} · 端到端加密</b>
-                    <small>此浏览器与可信协调端可以读取内容。每次操作由本设备签名。</small>
+                    <b>
+                      {ctx.remote ? '密文中继' : '本机直连'} · {linked ? '已连接' : '正在重连'}
+                    </b>
+                    <small>此浏览器与可信协调端之间端到端加密。每次操作由本设备签名。</small>
+                    {ctx.relayConflict && (
+                      <small>请为中继使用独立的主机名，仅更换端口无法隔离 Cookie。</small>
+                    )}
+                    {ctx.remote && (
+                      <small>{ctx.offlineShell || '正在准备离线打开所需的应用界面…'}</small>
+                    )}
                     {view.me.fingerprint && (
                       <span className="key-code">本机指纹　{view.me.fingerprint}</span>
                     )}

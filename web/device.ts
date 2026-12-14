@@ -63,6 +63,8 @@ async function post<T>(path: string, body: unknown, remote = false): Promise<T> 
     referrerPolicy: 'no-referrer',
     signal: AbortSignal.timeout(15000),
   })
+  if (remote && res.status === 403)
+    throw new Problem('无法验证设备权限，已隐藏工作内容。请切回直连核对配对。', 502)
   if (remote && !res.ok) throw new Problem('中继未能送达，请核对连接或在可信网络中切回直连。', 503)
   const data = await res.json()
   if (!res.ok) throw new Problem(data.error || '操作未完成', res.status)
@@ -82,6 +84,11 @@ export async function enroll(name: string, code: string) {
   return device
 }
 
+export function conflictingRelay(device?: Device) {
+  const host = (value: string) => new URL(value).hostname.replace(/\.$/, '')
+  return !!device?.relay && host(device.relay) === host(location.origin)
+}
+
 export async function exchange<T>(
   device: Device,
   call: Call,
@@ -89,7 +96,9 @@ export async function exchange<T>(
   relay = false,
 ): Promise<T> {
   const { nonce, parcel } = await pack(device, call, space)
-  const remote = relay && !!device.relay
+  if (relay && (!device.relay || conflictingRelay(device)))
+    throw new Problem('中继须使用与可信协调端不同的主机名，请切回直连。', 503)
+  const remote = relay
   const result = await post<{ data: string }>(
     remote ? device.relay + '/exchange' : '/api/packet',
     parcel,

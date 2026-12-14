@@ -12,6 +12,7 @@
     "check": "tsc -p tsconfig.json --noEmit",
     "start": "node dist/src/cli.js start",
     "stop": "node dist/src/cli.js stop",
+    "relay": "node dist/src/cli.js relay",
     "server": "node dist/src/cli.js server",
     "manager": "node dist/src/cli.js manager",
     "pair": "node dist/src/cli.js pair",

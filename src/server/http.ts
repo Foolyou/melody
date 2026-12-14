@@ -8,7 +8,9 @@ import { requireSafe } from '../guard.js'
 import { Failure, requireThat } from '../errors.js'
 import { identity, publicPair } from '../security/identity.js'
 import { maxFrame } from '../security/stream.js'
-import { Exchange, packet } from './exchange.js'
+import { origin, packet, address as addressSchema } from '../relay/wire.js'
+import { bridge, type BridgeOptions } from './bridge.js'
+import { Exchange } from './exchange.js'
 import { acceptNode } from './nodes.js'
 import { webPublic, pairing } from '../protocol.js'
 import { Vault } from '../storage.js'
@@ -16,6 +18,7 @@ import { Registry } from './registry.js'
 import { Hub } from './hub.js'
 import { localControl } from './local.js'
 import { tlsPolicy } from '../tls-policy.js'
+import { offlineShell } from './shell.js'
 import { tlsFiles } from './tls.js'
 
 const cookieName = '__Host-melody'
@@ -96,11 +99,13 @@ type Options = {
   cert?: string
   key?: string
   storageKey?: string
+  relay?: BridgeOptions
   requirePQ?: boolean
   onLocalStop?: () => Promise<void>
 }
 
 export async function startServer(options: Options) {
+  const relay = options.relay && origin(options.relay.url)
   const tls = await tlsFiles(options.dir, options.cert, options.key, options.host)
   const db = new Vault(options.dir, options.storageKey, true)
   const registry = new Registry(db)
@@ -131,7 +136,9 @@ export async function startServer(options: Options) {
     res.setHeader('Cache-Control', 'no-store')
     res.setHeader(
       'Content-Security-Policy',
-      "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; connect-src 'self'; img-src 'self' data:; form-action 'self'; base-uri 'none'; frame-ancestors 'none'; object-src 'none'",
+      "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; connect-src 'self'" +
+        (relay ? ' ' + relay : '') +
+        "; img-src 'self' data:; form-action 'self'; base-uri 'none'; frame-ancestors 'none'; object-src 'none'",
     )
     res.setHeader('X-Content-Type-Options', 'nosniff')
     res.setHeader('X-Frame-Options', 'DENY')
@@ -154,6 +161,12 @@ export async function startServer(options: Options) {
     )
     const url = new URL(req.url ?? '/', 'https://localhost')
     const path = url.pathname
+    if (req.method === 'GET' && path === '/offline.js') {
+      const worker = offlineShell(options.web, relay)
+      res.writeHead(200, { 'Content-Type': 'text/javascript; charset=utf-8' })
+      res.end(worker)
+      return
+    }
     if (req.method === 'GET' && !path.startsWith('/api/')) return staticFile(options.web, path, res)
     if (req.method === 'POST' && path === '/api/packet') {
       const parcel = await read(req, packet)
@@ -191,7 +204,7 @@ export async function startServer(options: Options) {
       )
       if (user.owner) hub.refreshSigners()
       refresh()
-      return json(res, { user, seed, route })
+      return json(res, { user, seed, route, relay })
     }
     const me = registry.resolve(session(req))
     const sid = url.searchParams.get('space') || undefined
@@ -224,10 +237,14 @@ export async function startServer(options: Options) {
   )
 
   server.on('upgrade', (req, socket, head) => {
-    const auth = req.headers.authorization
-    if (req.url !== '/node' || req.headers.origin || !auth?.startsWith('Bearer '))
+    const token = req.headers['x-melody-route']
+    if (
+      req.url !== '/node' ||
+      req.headers.origin ||
+      typeof token !== 'string' ||
+      !addressSchema.safeParse(token).success
+    )
       return socket.destroy()
-    const token = auth.slice(7)
     try {
       registry.nodeByRoute(token)
     } catch {
@@ -240,7 +257,10 @@ export async function startServer(options: Options) {
         token,
         {
           write: (raw) => {
-            if (ws.readyState === WebSocket.OPEN) ws.send(raw)
+            if (ws.readyState === WebSocket.OPEN) {
+              if (ws.bufferedAmount > 3 * maxFrame) ws.terminate()
+              else ws.send(raw)
+            }
           },
           end: (code) => ws.close(code),
         },
@@ -286,6 +306,9 @@ export async function startServer(options: Options) {
   }
   const address = server.address()
   requireThat(address && typeof address !== 'string', '无法启动服务')
+  const shutdownBridge =
+    options.relay &&
+    bridge(options.relay, exchange, (address, wire) => acceptNode(address, wire, registry, hub, signing))
   const releaseControl = options.onLocalStop
     ? localControl(db, options.onLocalStop, { port: address.port, fingerprint: tls.fingerprint })
     : undefined
@@ -297,6 +320,7 @@ export async function startServer(options: Options) {
     issue: (type: 'owner' | 'node', space?: string) => registry.issue(type, space),
     initial: () => registry.data().spaces[0]!,
     async close() {
+      shutdownBridge?.()
       clearInterval(timer)
       for (const res of watchers.keys()) res.end()
       const stopped = new Promise<void>((resolve) => streams.close(() => resolve()))

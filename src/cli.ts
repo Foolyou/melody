@@ -6,7 +6,8 @@ import { homedir, hostname } from 'node:os'
 import { existsSync, readFileSync } from 'node:fs'
 import { basename, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
-import { ensureDir, keyDirectory, Vault } from './storage.js'
+import { startRelay } from './relay/http.js'
+import { ensureDir, keyDirectory, Vault, readKey, newKey } from './storage.js'
 import { messageOf, requireThat } from './errors.js'
 import { requireSafe } from './guard.js'
 import { startServer } from './server/http.js'
@@ -31,6 +32,9 @@ function options() {
         cert: { type: 'string' },
         key: { type: 'string' },
         trust: { type: 'string' },
+        relay: { type: 'string' },
+        'relay-trust': { type: 'string' },
+        'relay-key-file': { type: 'string' },
         url: { type: 'string' },
         project: { type: 'string', multiple: true },
         capability: { type: 'string', multiple: true },
@@ -109,7 +113,7 @@ function managerConfig() {
     }
   }
 
-  const protect = [values.key, process.env.MELODY_SERVER_KEY_FILE]
+  const protect = [values.key, values['relay-key-file'], process.env.MELODY_SERVER_KEY_FILE]
     .filter((item): item is string => !!item)
     .map((p) => resolve(p))
   const storageKey = process.env.MELODY_MANAGER_KEY_FILE
@@ -126,11 +130,23 @@ function managerConfig() {
 async function main() {
   if (
     values.help ||
-    !['start', 'server', 'manager', 'pair', 'stop', 'backup', 'restore', 'inspect', 'rotate'].includes(
-      action,
-    )
+    ![
+      'start',
+      'server',
+      'manager',
+      'pair',
+      'stop',
+      'backup',
+      'restore',
+      'inspect',
+      'rotate',
+      'relay',
+    ].includes(action)
   ) {
-    console.log('melody start | server | manager | pair | stop')
+    console.log('melody start | server | manager | pair | stop | relay')
+    console.log(
+      '  --relay <HTTPS 中继地址> --relay-trust <中继证书> --relay-key-file <中继接入密钥文件>',
+    )
     console.log(
       'melody backup | inspect | restore --archive <密文文件> --recovery-key-file <独立密钥文件>',
     )
@@ -219,6 +235,45 @@ async function main() {
   requireThat(Number.isInteger(port) && port >= 0 && port < 65536, '端口无效')
   const host = values.listen
   requireThat(Boolean(values.cert) === Boolean(values.key), '证书和私钥文件需同时提供')
+  const file = values['relay-key-file']
+  if (action === 'relay') {
+    requireThat(
+      values.state &&
+        file &&
+        !values.relay &&
+        !values.project &&
+        !values.codex &&
+        !values.native &&
+        !values.write,
+      '中继需独立的 --state 和 --relay-key-file，不接受项目、模型或执行配置',
+    )
+    requireThat(!existsSync(serverDir) && !existsSync(agentDir), '不能复用协调端或执行端的数据目录')
+    const access = existsSync(file) ? readKey(file) : newKey(file)
+    const relay = await startRelay({
+      access,
+      dir: join(root, 'relay'),
+      port,
+      host,
+      key: values.key,
+      cert: values.cert,
+      requirePQ: values['require-pq'],
+    })
+    access.fill(0)
+    tasks.push(() => relay.close())
+    console.log('密文中继已启动 · HTTPS 端口 ' + relay.port)
+    if (!values.cert) console.log('中继证书文件  ' + basename(relay.certFile))
+    console.log('证书 SHA-256  ' + relay.fingerprint)
+    return
+  }
+  requireThat(!existsSync(join(root, 'relay')), '不能复用中继的数据目录')
+  requireThat(
+    !values.relay || (action === 'manager' ? !file : !!file),
+    '仅协调端使用 --relay-key-file 连接中继',
+  )
+  requireThat(values.relay || (!file && !values['relay-trust']), '请先指定 --relay')
+  const relay = values.relay
+    ? { url: values.relay, ca: values['relay-trust'] ? readFileSync(values['relay-trust']) : undefined }
+    : undefined
   requireSafe(values.name)
   requireThat(values.name.toLowerCase() !== hostname().toLowerCase(), '请使用设备别名')
   const managerOptions = action === 'server' ? undefined : managerConfig()
@@ -232,6 +287,10 @@ async function main() {
       cert: values.cert,
       key: values.key,
       storageKey: process.env.MELODY_SERVER_KEY_FILE,
+      relay:
+        relay && file
+          ? { ...relay, access: readKey(file), status: (message) => console.log(message) }
+          : undefined,
       requirePQ: values['require-pq'],
       onLocalStop: stop,
     })
@@ -261,6 +320,7 @@ async function main() {
           (localHost.includes(':') ? '[' + localHost + ']' : localHost) +
           ':' +
           (local?.port ?? port),
+      relay: local ? undefined : relay,
       localSpace: local?.initial(),
       ca: values.trust ? readFileSync(values.trust) : local?.cert,
       enroll: local ? async () => local.issue('node', local.initial()).code : joinCode,

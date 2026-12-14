@@ -7,10 +7,6 @@ import { digest, verifyIdentity } from '../security/verify.js'
 import type { Hub } from './hub.js'
 import type { Registry } from './registry.js'
 
-export const packet = z.strictObject({
-  route: z.string().regex(/^[\w-]{43}$/),
-  data: z.string().max(200000),
-})
 const call = z.discriminatedUnion('type', [
   z.strictObject({ type: z.literal('action'), input: envelope }),
   z.strictObject({ type: z.literal('state'), space: z.string().max(100), session: z.string().max(100) }),

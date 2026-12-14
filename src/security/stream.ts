@@ -28,9 +28,13 @@ export function stream(
   let reading = Promise.resolve()
   let pending = 0
   let queued = 0
-  const timeout = setTimeout(fail, 12_000)
+  let lastSent = 0
+  let lastReceived = 0
+  let heartbeat: NodeJS.Timeout | undefined
+  const timeout = setTimeout(fail, 20_000)
   function close() {
     clearTimeout(timeout)
+    clearInterval(heartbeat)
     closed = true
   }
   function fail() {
@@ -49,6 +53,20 @@ export function stream(
         pending--
       })
   }
+  function send(value: unknown) {
+    if (closed || !signed) return
+    const frame = signed.issue(value)
+    lastSent = Date.now()
+    sending = push(sending, async () => {
+      const packet = await seal(await root, outgoing, frame)
+      requireThat(packet.length <= maxFrame, '密文过长')
+      if (!closed) wire.write(packet)
+    })
+  }
+  function check() {
+    if (Date.now() - lastReceived > 45_000) return fail()
+    if (Date.now() - lastSent >= 15_000) send(null)
+  }
   wire.write(JSON.stringify({ nonce }))
   return {
     close,
@@ -60,15 +78,7 @@ export function stream(
         }
       })
     },
-    send(value: unknown) {
-      if (closed || !signed) return
-      const frame = signed.issue(value)
-      sending = push(sending, async () => {
-        const packet = await seal(await root, outgoing, frame)
-        requireThat(packet.length <= maxFrame, '密文过长')
-        if (!closed) wire.write(packet)
-      })
-    },
+    send,
     read(raw: string) {
       queued += Buffer.byteLength(raw)
       if (queued > 3 * maxFrame) return fail()
@@ -83,8 +93,15 @@ export function stream(
         }
         const value = signed.accept(await open(await root, incoming, raw))
         if (closed) return
-        clearTimeout(timeout)
-        accept(value)
+        if (value !== null) accept(value)
+        else requireThat(!!lastReceived, '尚未完成身份确认')
+        if (closed) return
+        lastReceived = Date.now()
+        if (!heartbeat) {
+          clearTimeout(timeout)
+          heartbeat = setInterval(check, 15_000)
+          heartbeat.unref()
+        }
       })
     },
   }
