@@ -6,6 +6,7 @@ import sys
 source, out = map(Path, sys.argv[1:3])
 allowed = {
     "light": {"01-pairing", "02-inbox", "03-pending", "04-approval", "05-bots"},
+    "pairing": {"01-pairing"},
     "dark": {"09-ios-dark"},
     "MelodyMac": {"06-mac-approval", "07-mac-pairing", "08-mac-dark"},
 }[sys.argv[3]]

@@ -1,8 +1,15 @@
 umask 077
+case "${1:-}" in
+  "") mode=full ;;
+  --smoke) mode=smoke ;;
+  *) echo "Usage: $0 [--smoke]" >&2; exit 2 ;;
+esac
+[ "$#" -le 1 ] || exit 2
 cd "$(dirname "$0")/../.."
 root="$(pwd)"
 sandbox="$(mktemp -d "${RUNNER_TEMP:-${TMPDIR:-/tmp}}/melody-XXXXXX")"
 out="$root/ios/build"
+if [ "$mode" = smoke ]; then out="$out/smoke"; fi
 mkdir -p "$out"
 fixture="$sandbox/Synthetic.json"
 service=""
@@ -24,7 +31,7 @@ cleanup() {
 trap cleanup EXIT
 
 run_xcode() {
-  local log="$sandbox/build.log"
+  local log="$sandbox/build.log" started="$SECONDS"
   if ! xcodebuild -project ios/Melody.xcodeproj -scheme "$app" -hideShellScriptEnvironment "$@" >"$log" 2>&1; then
     local bundle="${test_bundle:-$sandbox/Test.xcresult}"
     if [ "$1" = test ] && [ -d "$bundle" ]; then
@@ -38,6 +45,7 @@ run_xcode() {
     return 1
   fi
   python3 ios/Scripts/report.py "$log" --warnings
+  echo "$app $1 completed in $((SECONDS - started))s"
 }
 
 start_service() {

@@ -40,32 +40,42 @@ final class MobileTests: XCTestCase {
     }
 
     @MainActor
-    private func launchPairing(dark: Bool) throws -> XCUIApplication {
+    private func application() -> XCUIApplication {
         continueAfterFailure = false
         let app = XCUIApplication()
         app.launchArguments = ["-AppleLanguages", "(zh-Hans)", "-AppleLocale", "zh_CN"]
-        app.launch()
-        let pair = app.buttons["pair"]
-        XCTAssertTrue(pair.waitForExistence(timeout: 25))
-        XCTAssertFalse(pair.isEnabled)
-        try capture(app, dark ? "09-ios-dark" : "01-pairing", dark: dark)
-        app.terminate()
         return app
     }
 
     @MainActor
-    func testDarkPairing() throws {
+    private func checkPairing(dark: Bool) throws {
         #if MELODY_TEST && targetEnvironment(simulator)
-        _ = try launchPairing(dark: true)
+        let app = application()
+        app.launch()
+        defer { app.terminate() }
+        let pair = app.buttons["pair"]
+        XCTAssertTrue(pair.waitForExistence(timeout: 25))
+        XCTAssertFalse(pair.isEnabled)
+        try capture(app, dark ? "09-ios-dark" : "01-pairing", dark: dark)
         #else
         throw XCTSkip("请通过隔离的模拟器验收脚本运行此用例。")
         #endif
     }
 
     @MainActor
+    func testLightPairing() throws {
+        try checkPairing(dark: false)
+    }
+
+    @MainActor
+    func testDarkPairing() throws {
+        try checkPairing(dark: true)
+    }
+
+    @MainActor
     func testMobileWorkspace() throws {
         #if MELODY_TEST && targetEnvironment(simulator)
-        let app = try launchPairing(dark: false)
+        let app = application()
         func state() -> String {
             var signals: [String] = []
             for (key, value) in [
