@@ -13,7 +13,8 @@ if raw.strip():
                 print(key, stats[key])
     except ValueError:
         print("No readable test summary")
-sources = [p for folder in ("MelodyTests", "MelodyUITests") for p in (pathlib.Path("ios") / folder).glob("*.swift")]
+folders = ("MelodyMacTests",) if sys.argv[3:] == ["MelodyMac"] else ("MelodyTests", "MelodyUITests")
+sources = [p for folder in folders for p in (pathlib.Path("ios") / folder).glob("*.swift")]
 for source in sources:
     for name in re.findall(r"func (test\w+)\(", source.read_text()):
         matches = [line for line in log.splitlines() if name in line and ("Test Case" in line or "error:" in line)]
