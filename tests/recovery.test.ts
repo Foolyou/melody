@@ -1,7 +1,7 @@
 import { clientKeys, authorize } from '../src/security/channel.js'
 import { identity } from '../src/security/identity.js'
 import { hash } from '../src/storage.js'
-import { test } from 'node:test'
+import { test, type TestContext } from 'node:test'
 import assert from 'node:assert/strict'
 import { mkdirSync, mkdtempDisposableSync } from 'node:fs'
 import { join } from 'node:path'
@@ -16,7 +16,13 @@ import type { ToManager, ToServer, Update } from '../src/model.js'
 import { Controlled } from './controlled.js'
 import { harness, newSession, send } from './harness.js'
 
-test('丢失接收确认、重复启动包、回复后丢线和事件重投都只执行一次', async (t) => {
+test('丢失接收确认、重复启动包、回复后丢线和事件重投都只执行一次', (t) => replay(t, 'event'))
+
+test('协调端保存审批后丢失确认，重连核实运行状态且不重复执行', (t) => replay(t, 'ack'))
+
+test('核对原任务期间发起方撤权，不得补发状态或积累待发回报', (t) => replay(t, 'withdraw'))
+
+async function replay(t: TestContext, lost: 'ack' | 'event' | 'withdraw') {
   const dir = mkdtempDisposableSync(join(tmpdir(), 'melody-replay-'))
   const state = dir.path
   const local = new Vault(join(state, 'local'))
@@ -128,9 +134,22 @@ test('丢失接收确认、重复启动包、回复后丢线和事件重投都�
   worker.receive(execute)
   await flush()
   assert.equal(engine.jobs.length, 1)
-  engine.ask(run)
-  await flush()
   const view = () => registry.view(user, space, c).focus!
+  const dropAcknowledgments = () => {
+    for (const msg of toRemote.splice(0)) link.receive(msg)
+    assert.ok(toLocal.length > 0 && toLocal.every((m) => m.type === 'ack'))
+    toLocal.length = 0
+  }
+  engine.ask(run)
+  if (lost === 'ack') {
+    dropAcknowledgments()
+    const original = view().ask!.id
+    link.close()
+    link = connect()
+    await flush()
+    assert.equal(view().ask!.id, original)
+    assert.equal(engine.controls.length, 0)
+  } else await flush()
   assert.equal(view().phase, 'approval')
   const answer: Action = { type: 'answer', run, requestId: view().ask!.id, accept: true }
   const input = { action: answer, request: id(), space }
@@ -156,13 +175,37 @@ test('丢失接收确认、重复启动包、回复后丢线和事件重投都�
   worker.receive(command)
   await tick()
   assert.equal(engine.controls.length, 1)
-  toRemote.length = 0
+  if (lost === 'event') toRemote.length = 0
+  else {
+    dropAcknowledgments()
+    assert.equal(view().phase, 'running')
+  }
   link.close()
   assert.equal(view().phase, 'unknown')
   hub = new Hub(registry)
   link = connect()
+  if (lost === 'withdraw') {
+    const hello = toLocal.find((msg) => msg.type === 'hello')!
+    for (const msg of toLocal.splice(0)) worker.receive(msg)
+    for (const msg of toRemote.splice(0)) link.receive(msg)
+    assert.equal(view().phase, 'unknown')
+    assert.ok(toLocal.length > 0 && toLocal.every((msg) => msg.type === 'ack'))
+    worker.receive({ ...hello, withdrawn: [run] })
+    for (const ack of toLocal.splice(0)) {
+      worker.receive(ack)
+      worker.receive(ack)
+    }
+    assert.equal(toRemote.length, 0)
+    assert.deepEqual(local.get<{ updates: unknown[] }>('job:' + run)!.updates, [])
+    assert.equal(engine.controls.length, 1)
+    assert.equal(engine.jobs.length, 1)
+    link.close()
+    return
+  }
   await flush()
   assert.equal(view().phase, 'running')
+  assert.equal(engine.controls.length, 1)
+  assert.equal(engine.jobs.length, 1)
   assert.equal(view().messages.filter((x) => x.text === '已批准本次操作').length, 1)
   await assert.rejects(action(answer))
   engine.complete(run, '原任务完成')
@@ -183,8 +226,9 @@ test('丢失接收确认、重复启动包、回复后丢线和事件重投都�
   const localJob = local.get<{ updates: unknown[]; history: Update[] }>('job:' + run)!
   assert.equal(localJob.updates.length, 0)
   assert.ok(localJob.history.some((v) => v.kind === 'done'))
+  assert.equal(localJob.history.filter((v) => v.kind === 'ask').length, 1)
   link.close()
-})
+}
 
 test('Manager 重启无法确认时保留原状态，随后仅从同一次执行记录恢复', async (t) => {
   class Recoverable extends Controlled {

@@ -67,6 +67,7 @@ export class Worker {
   private live = new Map<string, AbortController>()
   private preparing = new Set<string>()
   private recovering = new Set<string>()
+  private refreshAfterAck = new Set<string>()
   private info?: NodeInfo
   private db: Vault
   private profile: string
@@ -362,6 +363,7 @@ export class Worker {
       if (r.updates.length && message.n <= r.seq) {
         r.updates = r.updates.filter((v) => v.n > message.n)
         this.persist(r)
+        if (!r.updates.length && this.refreshAfterAck.delete(message.id)) this.reportLive(r)
       }
       return
     }
@@ -434,15 +436,22 @@ export class Worker {
     }
   }
 
+  private reportLive(r: RecordOfRun) {
+    if (!this.live.has(r.job.id) || r.status !== 'running' || !this.mayReturn(r.job)) return
+    this.report(
+      r.job.id,
+      r.pending
+        ? { kind: 'ask', request: r.pending }
+        : { kind: 'progress', text: '已恢复连接，任务继续执行' },
+    )
+  }
+
   private async recover(r: RecordOfRun) {
     const { job, last } = r
     if (this.recovering.has(job.id)) return
     if (this.live.has(job.id) && r.status === 'running') {
-      if (!r.updates.length)
-        this.report(
-          job.id,
-          last?.kind === 'ask' ? last : { kind: 'progress', text: '已恢复连接，任务继续执行' },
-        )
+      if (r.updates.length) this.refreshAfterAck.add(job.id)
+      else this.reportLive(r)
       return
     }
     this.recovering.add(job.id)
@@ -472,6 +481,7 @@ export class Worker {
     const r = this.get(jobId)
     if (!r || (!recovery && r.status !== 'running' && event.kind !== 'confirmed')) return
     event = sanitized(event)
+    const pending = r.pending?.id
     if (event.kind === 'ask') r.pending = event.request
     if (event.kind === 'resumed' || ['done', 'failed', 'blocked', 'stopped'].includes(event.kind))
       delete r.pending
@@ -485,7 +495,8 @@ export class Worker {
     const outgoing: Event = { type: 'event', id: jobId, n: ++r.seq, event }
     r.updates.push(outgoing)
     if (event.kind !== 'confirmed' && event.kind !== 'operation') r.last = event
-    if (event.kind !== 'progress') r.history.push(event)
+    if (event.kind !== 'progress' && (event.kind !== 'ask' || event.request.id !== pending))
+      r.history.push(event)
     this.db.atomic(() => {
       this.persist(r)
       const audit = journal(this.db)
@@ -554,6 +565,7 @@ export class Worker {
     } finally {
       this.preparing.delete(job.id)
       this.live.delete(job.id)
+      this.refreshAfterAck.delete(job.id)
     }
   }
 
