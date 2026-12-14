@@ -150,8 +150,13 @@ struct ConnectionProblem: View {
                 if !store.ready { store.suspend(); store.activate() }
                 else { Task { await store.refresh() } }
             }.buttonStyle(.borderedProminent)
-            if store.remote || store.relay != nil && !store.relayChanged {
-                Button(store.remote ? "切回直连" : "通过中继连接") { store.switchRoute() }
+            if store.hasBothRoutes {
+                if store.mode != .auto { Button("自动选择连接") { store.chooseRoute(.auto) } }
+                if store.remote {
+                    Button("切回直连") { store.chooseRoute(.direct) }
+                } else if !store.relayChanged {
+                    Button("通过中继连接") { store.chooseRoute(.relay) }
+                }
             }
             if store.paired { ForgetButton() }
         }

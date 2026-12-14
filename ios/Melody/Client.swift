@@ -4,9 +4,23 @@ import Security
 
 enum StorageFailure: Error { case keychain, corrupted }
 
+enum RouteMode: String, Codable, CaseIterable {
+    case auto, direct, relay
+
+    var label: String {
+        switch self {
+        case .auto: "自动"
+        case .direct: "仅直连"
+        case .relay: "仅中继"
+        }
+    }
+}
+
 struct Profile: Codable {
     let credential: Data
     var remote = false
+    var route: RouteMode?
+    var mode: RouteMode { route ?? (remote ? .relay : .auto) }
     var space = ""
     var id: String { identity["id"] as? String ?? "" }
     var server: String { identity["server"] as? String ?? "" }
@@ -79,6 +93,7 @@ struct Reply {
     let value: Fields
     let device: Fields?
     let relayChanged: Bool
+    let viaRelay: Bool
     var id: String? { value["id"] as? String }
     var receipt: ReceiptStatus {
         guard code == 200, let flag = value["recorded"] as? NSNumber,
@@ -92,6 +107,7 @@ struct Reply {
         value = body["value"] as? Fields ?? [:]
         device = body["device"] as? Fields
         relayChanged = body["relayChanged"] as? Bool ?? false
+        viaRelay = body["remote"] as? Bool ?? false
     }
 }
 
@@ -120,7 +136,7 @@ enum Client {
     }
 
     static func call(_ profile: Profile, _ call: Fields, scope: Fields? = nil) async -> Reply {
-        var fields: Fields = ["device": profile.identity, "remote": profile.remote, "call": call]
+        var fields: Fields = ["device": profile.identity, "mode": profile.mode.rawValue, "call": call]
         fields["scope"] = scope
         return await exchange(fields)
     }

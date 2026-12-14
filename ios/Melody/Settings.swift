@@ -46,8 +46,23 @@ struct Settings: View {
                 }
             }
             Section("连接与身份") {
-                LabeledContent(store.remote ? "中继连接" : "本机直连", value: store.online ? "已连接" : "未连接")
-                Text(verbatim: store.server).font(.subheadline.monospaced()).privacySensitive()
+                LabeledContent("当前连接", value: store.online ? (store.remote ? "中继连接" : "直连") : "未连接")
+                if store.hasBothRoutes {
+                    Picker("连接方式", selection: Binding(get: { store.mode }, set: { store.chooseRoute($0) })) {
+                        ForEach(RouteMode.allCases, id: \.self) { route in
+                            Text(route.label).tag(route)
+                        }
+                    }
+                    .pickerStyle(.segmented)
+                    .disabled(store.busy)
+                    .accessibilityIdentifier("route")
+                    if store.mode == .auto {
+                        Text("优先直连，不可达时自动使用中继。").font(.footnote).foregroundStyle(.secondary)
+                    }
+                }
+                if !store.server.isEmpty {
+                    LabeledContent("直连地址", value: store.server).font(.subheadline).privacySensitive()
+                }
                 VStack(alignment: .leading, spacing: 8) {
                     Text("协调端指纹").font(.caption).foregroundStyle(.secondary)
                     Text(verbatim: board.security.pin).font(.subheadline.monospaced())
@@ -58,9 +73,6 @@ struct Settings: View {
                         Text(verbatim: relay).font(.subheadline.monospaced())
                         if let pin = board.security.relayPin { Text(verbatim: pin).font(.caption.monospaced()) }
                     }.privacySensitive()
-                    Button(store.remote ? "切回直连" : "切换到中继", systemImage: "arrow.left.arrow.right") { store.switchRoute() }
-                        .accessibilityIdentifier("route")
-                        .disabled(store.busy || store.relayChanged && !store.remote)
                 }
                 if store.relayChanged { Text("中继已变更，请从可信网络核对并重新配对。").foregroundStyle(Color.amber) }
                 Button("操作回执", systemImage: "checkmark.seal") { store.editor = .receipts }
@@ -191,7 +203,10 @@ struct Invitation: View {
             Section {
                 Text(node ? "在另一台电脑上启动 Manager，按提示输入配对码。接入后仍需在管理页确认设备权限。" :
                      "新客户端只能访问「\(space.name)」。请当面核对新设备展示的指纹，再允许加入。")
-                LabeledContent("服务地址", value: store.server)
+                if let relay = store.relay, !store.relayChanged {
+                    LabeledContent("中继地址", value: relay)
+                }
+                if !store.server.isEmpty { LabeledContent("直连地址", value: store.server) }
                 if let pin = store.board?.security.pin {
                     Text("协调端指纹").font(.footnote).foregroundStyle(.secondary)
                     Text(verbatim: pin).font(.body.monospaced())

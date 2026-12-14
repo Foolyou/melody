@@ -48,9 +48,10 @@ final class MacClientTests: XCTestCase {
         XCTAssertFalse(store.paired)
         XCTAssertFalse(store.canNavigate)
         try await capture(store, name: "07-mac-pairing", content: Pairing())
-        let fields = try JSONDecoder().decode([String: String].self, from: Data(contentsOf: file))
+        var fields: Fields = try JSONDecoder().decode([String: String].self, from: Data(contentsOf: file))
+        fields["remote"] = true
         var wrong = fields
-        let pin = try XCTUnwrap(fields["pin"])
+        let pin = try XCTUnwrap(fields["pin"] as? String)
         wrong["pin"] = (pin.first == "0" ? "1" : "0") + String(pin.dropFirst())
         await store.pair(wrong)
         XCTAssertFalse(store.paired)
@@ -127,7 +128,13 @@ final class MacClientTests: XCTestCase {
         await store.refresh()
         XCTAssertEqual(store.board?.focus?.id, session.id)
         XCTAssertNotNil(store.relay)
-        store.switchRoute()
+        XCTAssertEqual(store.mode, .auto)
+        XCTAssertFalse(store.remote)
+        store.chooseRoute(.direct)
+        await store.refresh()
+        XCTAssertFalse(store.remote)
+        XCTAssertTrue(store.online)
+        store.chooseRoute(.relay)
         await store.refresh()
         XCTAssertTrue(store.remote && store.online)
         let node = try XCTUnwrap(space.nodes.first)
@@ -167,7 +174,7 @@ final class MacClientTests: XCTestCase {
     }
 
     @MainActor
-    private func enroll(_ member: Store, via owner: Store, using fields: [String: String]) async throws -> String {
+    private func enroll(_ member: Store, via owner: Store, using fields: Fields) async throws -> String {
         let invitation = await owner.perform(["type": "pair", "target": "client"])
         var payload = fields
         payload["code"] = try XCTUnwrap(invitation?.value["code"] as? String)

@@ -9,7 +9,7 @@ final class MobileTests: XCTestCase {
         app.launchArguments = ["-AppleLanguages", "(zh-Hans)", "-AppleLocale", "zh_CN"]
         app.launch()
         func artifact(_ label: String) {
-            XCTAssertFalse(app.buttons["route"].exists)
+            XCTAssertFalse(app.segmentedControls["route"].exists)
             XCTAssertFalse(app.buttons["logout"].exists)
             let image = XCTAttachment(data: XCUIScreen.main.screenshot().pngRepresentation, uniformTypeIdentifier: "public.png")
             image.name = label
@@ -22,7 +22,7 @@ final class MobileTests: XCTestCase {
                 ("identity", "协调端身份、"), ("network", "无法取得协调端"), ("keychain", "钥匙串"),
                 ("expired", "配对码无效"), ("decode", "无法读取空间"), ("direct", "无法验证直连"),
                 ("pending", "等待确认"), ("remote", "中继连接或身份"), ("invalid", "无法识别设备"),
-                ("loading", "正在同步会话"), ("switch", "切回直连"), ("busy", "正在核验身份")
+                ("loading", "正在同步会话"), ("switch", "中继连接"), ("busy", "正在核验身份")
             ] where app.staticTexts.matching(NSPredicate(format: "label CONTAINS %@", value)).firstMatch.exists {
                 signals.append(key)
             }
@@ -95,8 +95,11 @@ final class MobileTests: XCTestCase {
         app.launch()
         expect(inbox, "restored")
         tap(app.tabBars.buttons["管理"], "settings")
-        tap(app.buttons["route"], "relay")
-        expect(app.buttons.matching(NSPredicate(format: "label CONTAINS %@", "切回直连")).firstMatch, "switched")
+        let strategy = app.segmentedControls["route"]
+        expect(strategy, "connection modes")
+        XCTAssertTrue(strategy.buttons["自动"].isSelected)
+        tap(strategy.buttons["仅中继"], "relay")
+        expect(app.staticTexts["中继连接"].firstMatch, "switched")
         tap(app.tabBars.buttons["Bot"], "bots")
         artifact("05-bots")
         tap(app.tabBars.buttons["会话"], "inbox")

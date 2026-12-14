@@ -50,7 +50,10 @@ final class Store {
     var editor: Editor?
     var error = ""
     var connection = ""
-    var remote: Bool { profile?.remote == true }
+    private var activeRelay: Bool?
+    var mode: RouteMode { profile?.mode ?? .auto }
+    var remote: Bool { activeRelay ?? (mode == .relay || server.isEmpty && relay != nil) }
+    var hasBothRoutes: Bool { !server.isEmpty && relay != nil }
     var server: String { profile?.server ?? "" }
     var relay: String? { profile?.relay }
     var paired: Bool { profile != nil }
@@ -90,6 +93,7 @@ final class Store {
         ticket += 1
         editor = nil
         profile = nil
+        activeRelay = nil
         board = nil
         pending = []
         scope = [:]
@@ -111,7 +115,7 @@ final class Store {
             return
         }
         do {
-            let next = Profile(credential: try JSONSerialization.data(withJSONObject: device))
+            let next = Profile(credential: try JSONSerialization.data(withJSONObject: device), route: .auto)
             do { try credentials.save("account", next) }
             catch {
                 _ = await Client.call(next, ["type": "logout"])
@@ -119,6 +123,7 @@ final class Store {
             }
             if active {
                 profile = next
+                activeRelay = response.viaRelay
                 pending = []
                 target = ""
                 generation += 1
@@ -167,12 +172,16 @@ final class Store {
         generation += 1
     }
 
-    func switchRoute() {
-        guard !busy, var next = profile, next.remote || next.relay != nil && !relayChanged else { return }
-        next.remote.toggle()
+    func chooseRoute(_ route: RouteMode) {
+        guard !busy, var next = profile, mode != route else { return }
+        guard route != .direct || !next.server.isEmpty else { return }
+        guard route != .relay || next.relay != nil && !relayChanged else { return }
+        next.route = route
+        next.remote = route == .relay
         do {
             try credentials.save("account", next)
             profile = next
+            activeRelay = nil
             connection = ""
             online = false
             error = ""
@@ -218,6 +227,7 @@ final class Store {
             return
         }
         if response.code == 202 {
+            activeRelay = response.viaRelay
             waiting = response.value["fingerprint"] as? String ?? ""
             connection = ""
         } else if response.code >= 500 {
@@ -255,6 +265,7 @@ final class Store {
             guard let raw = reply.value["space"] as? Fields else { throw StorageFailure.corrupted }
             scope = raw
             board = state
+            activeRelay = reply.viaRelay
             relayChanged = reply.relayChanged
             target = state.space.id
             online = true
@@ -282,7 +293,7 @@ final class Store {
                 guard context == watchID, !Task.isCancelled else { return }
                 if self.board?.revision != revision { continue }
                 if change.code != 200 { handle(change) }
-                else if change.value["changed"] as? Bool == true { await refresh() }
+                else if change.viaRelay != remote || change.value["changed"] as? Bool == true { await refresh() }
                 try? await Task.sleep(for: .milliseconds(200))
             } else {
                 try? await Task.sleep(for: .seconds(waiting.isEmpty ? 4 : 2))

@@ -3,6 +3,7 @@ import SwiftUI
 struct Pairing: View {
     @Environment(Store.self) private var store
     @State private var address = ""
+    @State private var viaRelay = true
     @State private var pin = ""
     @State private var code = ""
     #if os(macOS)
@@ -23,12 +24,18 @@ struct Pairing: View {
                     }
                     VStack(alignment: .leading, spacing: 8) {
                         Text("连接工作空间").font(.largeTitle.bold())
-                        Text("在电脑的 Melody 终端运行 npm run pair，或向已配对的管理端获取邀请。")
+                        Text(viaRelay ? "用中继地址和可信设备提供的配对信息接入。配对后优先直连。" : "使用可达的协调端地址。请从可信终端或管理端获取配对信息。")
                             .foregroundStyle(.secondary).font(.subheadline).fixedSize(horizontal: false, vertical: true)
                     }
                     VStack(spacing: 14) {
-                        entry("服务地址") {
-                            TextField("https://…:7443", text: $address)
+                        Picker("配对入口", selection: $viaRelay) {
+                            Text("中继").tag(true)
+                            Text("直连").tag(false)
+                        }
+                        .pickerStyle(.segmented)
+                        .disabled(store.busy)
+                        entry(viaRelay ? "中继地址" : "协调端地址") {
+                            TextField(viaRelay ? "https://…" : "https://…:7443", text: $address)
                                 #if os(iOS)
                                 .keyboardType(.URL).textContentType(.URL).submitLabel(.next)
                                 #endif
@@ -75,7 +82,7 @@ struct Pairing: View {
                             focus = nil
                             var server = address.trimmed
                             if !server.contains("://") { server = "https://" + server }
-                            let payload = ["server": server, "pin": pin, "code": code, "name": name.trimmed]
+                            let payload: Fields = ["server": server, "pin": pin, "code": code, "name": name.trimmed, "remote": viaRelay]
                             Task { await store.pair(payload) }
                         } label: {
                             HStack {
