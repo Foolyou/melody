@@ -19,13 +19,9 @@ func render(_ size: Int, mac: Bool, name: String) throws {
     if mac {
         let radius = tile.width * 0.222
         let shape = CGPath(roundedRect: tile, cornerWidth: radius, cornerHeight: radius, transform: nil)
-        context.saveGState()
-        context.setShadow(offset: CGSize(width: 0, height: -0.012 * side), blur: side * 0.03,
-                          color: CGColor(gray: 0, alpha: 0.23))
         context.setFillColor(CGColor(gray: 1, alpha: 1))
         context.addPath(shape)
         context.fillPath()
-        context.restoreGState()
         context.addPath(shape)
         context.clip()
     }
@@ -39,32 +35,43 @@ func render(_ size: Int, mac: Bool, name: String) throws {
         let pos = (size * Int(inset + tile.height * y) + Int(inset + tile.width * x)) * 4
         return (Int(pixels[pos]), Int(pixels[pos + 1]), Int(pixels[pos + 2]))
     }
-    for point in [CGPoint(x: 0.38, y: 0.78), CGPoint(x: 0.69, y: 0.69)] {
-        let (r, g, b) = rgb(point.x, point.y)
-        guard r < 90 && g > 65 && b > 175 else { fatalError("Missing blue note in \(name)") }
+    func check(_ x: CGFloat, _ y: CGFloat, _ color: (Int, Int, Int), tolerance: Int = 12) {
+        let (r, g, b) = rgb(x, y)
+        guard abs(r - color.0) <= tolerance, abs(g - color.1) <= tolerance, abs(b - color.2) <= tolerance else {
+            fatalError("Incorrect color in \(name) at \(x),\(y): \(r),\(g),\(b)")
+        }
+    }
+    let blue = (0, 114, 186)
+    let cyan = (4, 191, 220)
+    let eye = (0, 58, 97)
+    check(0.31, 0.75, blue, tolerance: size < 32 ? 68 : 18)
+    check(0.66, 0.64, blue, tolerance: size < 32 ? 68 : 18)
+    if size >= 32 {
+        check(0.469, 0.261, eye, tolerance: size < 64 ? 65 : 18)
+        check(0.608, 0.287, eye, tolerance: size < 64 ? 65 : 18)
+        check(0.54, 0.275, cyan, tolerance: size < 64 ? 36 : 18)
     }
     if size >= 128 {
-        let (red, green, blue) = rgb(0.6, 0.29)
-        guard red < 65 && green > 145 && blue > 160, rgb(0.14, 0.15) == (255, 255, 255) else {
-            fatalError("Incorrect cyan or white in \(name)")
+        check(0.38, 0.21, cyan)
+        check(0.74, 0.331, cyan)
+        check(0.37, 0.53, blue)
+        check(0.75, 0.47, blue)
+        for (x, y) in [(14, 15), (25, 44), (25, 57), (54, 12), (70, 17), (86, 21), (50, 51)] {
+            check(CGFloat(x) / 100, CGFloat(y) / 100, (255, 255, 255), tolerance: 1)
         }
-        func silver(_ x: CGFloat, _ y: CGFloat) -> Bool {
-            let (r, g, b) = rgb(x, y)
-            return (120...216).contains(r) && r <= g && g <= b && b - r < 52
-        }
-        for (x, y) in [(25, 44), (25, 57), (25, 73), (54, 17), (70, 19), (85, 21)] {
-            var hits = 0
-            for i in (x - 2)...(x + 2) {
-                for j in (y - 2)...(y + 2) where silver(CGFloat(i) / 100, CGFloat(j) / 100) {
-                    hits += 1
+        var area = 0, sumX = 0, sumY = 0
+        for x in 5...95 {
+            for y in 5...95 {
+                let (r, g, b) = rgb(CGFloat(x) / 100, CGFloat(y) / 100)
+                if r < 105 && g > 74 && b > 140 {
+                    area += 1
+                    sumX += x
+                    sumY += y
                 }
             }
-            guard hits >= 8 else { fatalError("Missing silver string in \(name) at \(x),\(y) (\(hits)/25)") }
         }
-        for (x, y) in [(25, 50), (25, 65), (61, 18), (78, 18)] {
-            guard rgb(CGFloat(x) / 100, CGFloat(y) / 100) == (255, 255, 255) else {
-                fatalError("Missing space between strings in \(name) at \(x),\(y)")
-            }
+        guard (2100...2600).contains(area), abs(sumX - 50 * area) < 4 * area, abs(sumY - 50 * area) < 4 * area else {
+            fatalError("Incorrect note size or alignment in \(name)")
         }
     }
     guard let image = context.makeImage() else { exit(1) }

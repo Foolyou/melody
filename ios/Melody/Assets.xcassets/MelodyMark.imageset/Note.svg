@@ -1,27 +1,17 @@
 <svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="0 0 1024 1024">
-  <defs>
-    <linearGradient id="melody" gradientUnits="userSpaceOnUse" x1="485" y1="900" x2="629" y2="202">
-      <stop stop-color="#0B73E6"/>
-      <stop offset="0.48" stop-color="#009EDF"/>
-      <stop offset="1" stop-color="#03CFC9"/>
-    </linearGradient>
-    <linearGradient id="silver" gradientUnits="userSpaceOnUse" x1="145" y1="800" x2="830" y2="134">
-      <stop stop-color="#91A0B0"/>
-      <stop offset="0.51" stop-color="#BFCBD6"/>
-      <stop offset="1" stop-color="#99A6B4"/>
-    </linearGradient>
-  </defs>
   <rect width="1024" height="1024" fill="white"/>
-  <path fill="none" stroke="url(#silver)" stroke-width="32" stroke-linecap="round" d="
-    M 114 576 C 185 455 281 475 356 350 S 518 248 595 127
-    M 145 694 C 231 562 346 579 440 449 S 646 308 739 165
-    M 210 808 C 292 676 412 655 533 524 S 779 354 884 201"/>
-  <path fill="url(#melody)" d="
-    M 377 243 Q 367 166 442 191 C 549 227 661 253 791 266
-    Q 853 272 847 334 L 811 663 C 801 754 739 805 651 805
-    C 584 805 545 767 555 714 C 566 648 636 603 716 608
-    Q 734 609 736 588 L 752 421 Q 754 400 733 397
-    Q 622 380 493 345 Q 471 339 474 362 L 523 732
-    C 538 835 469 897 375 897 C 314 897 271 861 277 812
-    C 285 743 345 701 424 691 Q 440 689 437 670 Z"/>
+  <path fill="#0072BA" d="
+    M 304 326 L 350 650
+    C 257 650 184 707 184 782
+    C 184 842 230 880 304 880
+    C 400 880 472 816 459 724 L 405 342 Z
+    M 718 401 L 704 546
+    C 600 546 526 604 526 678
+    C 526 738 571 780 645 780
+    C 738 780 804 719 809 632 L 830 421 Z"/>
+  <path fill="#04BFDC" d="
+    M 289 224 Q 275 132 366 149 L 777 226
+    Q 849 239 841 312 L 829 431 L 305 333 Z"/>
+  <circle cx="480" cy="267" r="35" fill="#003A61"/>
+  <circle cx="622" cy="294" r="35" fill="#003A61"/>
 </svg>
