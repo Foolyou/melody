@@ -213,7 +213,9 @@ final class MacClientTests: XCTestCase {
         let window = NSWindow(contentRect: size, styleMask: style, backing: .buffered, defer: false)
         window.title = "Melody"
         window.isReleasedWhenClosed = false
-        window.contentView = NSHostingView(rootView: content.environment(store).tint(.melody))
+        let screen = content.environment(store).tint(.melody).frame(minWidth: 880, minHeight: 620)
+        window.contentView = NSHostingView(rootView: screen)
+        window.setContentSize(size.size)
         window.center()
         window.makeKeyAndOrderFront(nil)
         defer { window.close() }
@@ -228,7 +230,7 @@ final class MacClientTests: XCTestCase {
         configuration.ignoreShadowsSingleWindow = true
         let frame = try await SCScreenshotManager.captureImage(contentFilter: filter, configuration: configuration)
         let bitmap = NSBitmapImageRep(cgImage: frame)
-        XCTAssertGreaterThanOrEqual(bitmap.pixelsWide, 880)
+        XCTAssertGreaterThanOrEqual(bitmap.pixelsWide, 880, "\(name) width \(bitmap.pixelsWide)")
         if name == "06-mac-approval" {
             let area = CGRect(x: 22, y: 90, width: 245, height: 420)
                 .applying(CGAffineTransform(scaleX: window.backingScaleFactor, y: window.backingScaleFactor))

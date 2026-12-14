@@ -24,6 +24,9 @@ evidence = log + "\n" + raw
 for source in sources:
     for line in sorted(set(re.findall(re.escape(source.name) + r":(\d{1,5})", evidence))):
         print("Source location:", source.name, line)
+if sys.argv[3:] == ["MelodyMac"]:
+    for page, width in sorted(set(re.findall(r"(06-mac-approval|07-mac-pairing) width (\d{1,5})\b", evidence))):
+        print("Mac window width:", page, width)
 checkpoints = {"initial", "pair", "inbox", "pending", "session", "approval", "approve", "confirm", "composer", "steer",
                "history", "steered", "restored", "settings", "relay", "switched", "bots", "create menu", "new session", "name",
                "create session", "created", "message", "send", "sent", "back", "logout", "confirm logout", "cleared", "signed out"}
