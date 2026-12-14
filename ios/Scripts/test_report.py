@@ -25,7 +25,7 @@ for source in sources:
         print("Source location:", source.name, line)
 checkpoints = {"initial", "pair", "inbox", "pending", "session", "approval", "approve", "confirm", "composer", "steer",
                "steered", "restored", "settings", "relay", "switched", "bots", "create menu", "new session", "name",
-               "create session", "created", "message", "send", "sent"}
+               "create session", "created", "message", "send", "sent", "back", "logout", "confirm logout", "cleared", "signed out"}
 signals = {"identity", "network", "keychain", "expired", "decode", "direct", "pending", "remote", "invalid", "loading",
            "switch", "busy", "alert", "unpaired", "tabs"}
 for label in sorted(checkpoints):

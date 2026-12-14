@@ -67,6 +67,7 @@ struct Settings: View {
             }
             Section {
                 Button("退出并撤销本机授权", role: .destructive) { logout = true }.disabled(store.busy)
+                    .accessibilityIdentifier("logout")
                 ForgetButton()
             }
         }

@@ -30,6 +30,7 @@ final class Store {
     private var active = false
     private var sending = ""
     private var checked = ""
+    private var removing: String?
     private(set) var board: Snapshot?
     private(set) var pending: [Pending] = []
     private(set) var waiting = ""
@@ -55,14 +56,18 @@ final class Store {
         active = true
         ready = false
         do {
-            profile = try Keychain.load("account")
-            if let profile {
-                guard !profile.id.isEmpty else { throw StorageFailure.corrupted }
-                pending = try Keychain.load("receipts-" + profile.id) ?? []
-                target = profile.space
+            try finishRemoval()
+            let saved: Profile? = try Keychain.load("account")
+            if let saved {
+                guard !saved.id.isEmpty else { throw StorageFailure.corrupted }
+                pending = try Keychain.load("receipts-" + saved.id) ?? []
+                target = saved.space
             }
+            profile = saved
         } catch {
-            connection = "无法打开钥匙串，请解锁设备后重试。"
+            profile = nil
+            connection = removing == nil ? "无法打开钥匙串，请解锁设备后重试。" :
+                "未能清理本机配对。请解锁设备后重试，并在管理端核对授权。"
             return
         }
         ready = true
@@ -161,16 +166,23 @@ final class Store {
         clear(current)
     }
 
+    private func finishRemoval() throws {
+        guard let removing else { return }
+        try Keychain.remove("account")
+        try Keychain.remove("receipts-" + removing)
+        self.removing = nil
+    }
+
     private func clear(_ current: Profile) {
-        do {
-            try Keychain.remove("account")
-            try Keychain.remove("receipts-" + current.id)
-        } catch { self.error = "无法清理钥匙串，请核对设备授权。" }
+        let foreground = active
+        removing = current.id
         suspend()
         path = []
         page = .inbox
         target = ""
-        activate()
+        relayChanged = false
+        if foreground { activate() }
+        else { try? finishRemoval() }
     }
 
     private func handle(_ response: Reply) {

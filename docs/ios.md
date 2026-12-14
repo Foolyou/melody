@@ -13,7 +13,7 @@
 
 GitHub 将公开仓库的[标准托管运行器](https://docs.github.com/en/actions/reference/runners/github-hosted-runners)列为[免费计算资源](https://docs.github.com/en/billing/concepts/product-billing/github-actions)。更大型运行器、私有仓库和产物存储的计费边界不同。构建产物仅保留两天。设备目标的 `Melody-device-unsigned.zip` 供核对编译结果，缺少设备签名和描述文件，不能直接安装在手机上。
 
-[Apple 账号个人开发团队](https://developer.apple.com/support/compare-memberships/)支持在自己的设备上开发测试，免费描述文件有效期为七天，过期后需重新签名安装。不要把 Apple 账号密码、签名私钥、描述文件或 App Store Connect 密钥放进本仓库、PR、构建参数或日志。
+[Apple 账号个人开发团队](https://developer.apple.com/support/compare-memberships/)支持在自己的设备上开发测试，免费描述文件有效期为七天，过期后需重新签名安装。使用 TestFlight 或通过 App Store 分发需要加入 [Apple Developer Program](https://developer.apple.com/programs/)，标准费用为[每年 99 美元或当地价格](https://developer.apple.com/programs/enroll/)。不要把 Apple 账号密码、签名私钥、描述文件或 App Store Connect 密钥放进本仓库、PR、构建参数或日志。
 
 ## 模拟器
 
@@ -43,8 +43,8 @@ npm run verify
 bash ios/Scripts/verify.sh
 ```
 
-- `npm run verify` 运行 TypeScript 服务测试和 Go 原生通信联调，覆盖真实客户端协议、拒绝错误身份、确认成员、Space 隔离、撤权、操作去重和回执。
-- `verify.sh` 编译设备 Release 目标，运行单元和界面测试，再构建独立的模拟器 Release 包并检查应用内是否混入测试材料。公开产物只包括两个应用压缩包和通过允许名单选取的合成页面截图。原始测试结果、临时身份和调试应用保留在隔离目录内并随测试清除。
+- `npm run verify` 运行 TypeScript 服务测试和 Go 原生通信联调，覆盖真实客户端协议、成员确认、Space 隔离、撤权和跨 Bot 任务。测试用同地址同外层证书的替代中继验证身份拒绝，再在已记录操作后断开连接，分别检查直连和恢复中继后的回执与执行次数。
+- `verify.sh` 编译设备 Release 目标，运行单元和界面测试。界面测试在专用模拟器中执行配对、审批、追加要求、重启、经中继新建并发送、撤销本机授权和再次启动。再构建独立的模拟器 Release 包并检查应用内是否混入测试材料。公开产物只包括两个应用压缩包和通过允许名单选取的合成页面截图。原始测试结果、临时身份和调试应用保留在隔离目录内并随测试清除。
 - 真机签名、钥匙串与本地网络提示、锁屏切换、蜂窝网络和真实模型任务需要分别记录。不能用模拟器结果替代真机验收。
 
 ## 故障处理

@@ -3,6 +3,7 @@ import XCTest
 final class MobileTests: XCTestCase {
     @MainActor
     func testMobileWorkspace() throws {
+        #if MELODY_TEST && targetEnvironment(simulator)
         continueAfterFailure = false
         let app = XCUIApplication()
         app.launchArguments = ["-AppleLanguages", "(zh-Hans)", "-AppleLocale", "zh_CN"]
@@ -34,7 +35,7 @@ final class MobileTests: XCTestCase {
             }
         }
         func tap(_ element: XCUIElement, _ label: String, line: UInt = #line) {
-            if label == "relay" {
+            if label == "relay" || label == "logout" {
                 for _ in 0..<3 where !element.exists { app.swipeUp() }
             }
             expect(element, label, line: line)
@@ -93,5 +94,18 @@ final class MobileTests: XCTestCase {
         chat.typeText("Check release")
         tap(app.buttons["send"], "send")
         expect(app.staticTexts["Check release"], "sent")
+        tap(app.navigationBars["Offline Notes"].buttons.firstMatch, "back")
+        tap(app.tabBars.buttons["管理"], "settings")
+        tap(app.buttons["logout"], "logout")
+        tap(app.buttons["确认退出"], "confirm logout")
+        expect(pair, "cleared")
+        XCTAssertFalse(pair.isEnabled)
+        app.terminate()
+        app.launch()
+        expect(pair, "signed out")
+        XCTAssertFalse(pair.isEnabled)
+        #else
+        throw XCTSkip("请通过隔离的模拟器验收脚本运行此用例。")
+        #endif
     }
 }
