@@ -8,7 +8,7 @@
 | --- | --- |
 | `npm start` | 同时运行 Server 与本机 Manager。本机 Manager 首次登记到初始工作空间，等候管理端确认。 |
 | `npm run server` | 单独启动 HTTPS 和 WSS 服务。独立启动的其他 Manager 不随该进程停止。 |
-| `npm run manager` | 将这台设备登记到所选 Space。需要 `--url`。首次登记或升级时还需 `--coordinator-pin`。核验后从终端读取新设备配对码。 |
+| `npm run manager` | 将这台设备登记到所选 Space。使用 `--profile` 或直连 `--url`。首次登记或升级时还需 `--coordinator-pin`。核验后从终端读取新设备配对码。 |
 | `npm run relay:keys` | 在可信端生成独立的连接签名密钥。只把配套的公开文件交给中继。 |
 | `npm run relay` | 在独立目录启动中继，需要 `--state` 和 `--relay-authority` 指定的连接端公钥。 |
 | `npm run relay:pin` | 离线核对中继身份和地址绑定。更换中继的步骤见[密文中继](security.md#试用密文中继)。 |
@@ -21,6 +21,26 @@
 
 日常体验可以同机运行。要让已获准的独立任务在 Server 停机期间继续，分开运行 Server 和相应 Manager。停止同机组合进程会同时停止本机 Manager。
 
+## 公网只开放中继的 443
+
+协调端和 Manager 主动出站。只向公网转发 TLS 流量到中继，不发布协调端、管理接口或项目目录。中继、协调端和 Manager 分开存放身份与状态。三者同机时，仍须信任该主机和操作系统账户。
+
+1. 在私有目录按[中继示例](security.md#试用密文中继)交换公开验证文件。把中继对外来源设为 `https://<中继域名>`。服务端的证书需覆盖该域名。要求混合协商时，中继和协调端均加 `--require-pq`。
+2. 公网边缘保留端到端 TLS，使用 TCP 透传。若用 [Tailscale Funnel](https://tailscale.com/docs/reference/tailscale-cli/funnel) 且中继仅在本机回环 7444 监听，可执行 `tailscale funnel --bg --tcp=443 tcp://127.0.0.1:7444`。不要在代理上终止 TLS。用 `tailscale serve status --json` 检查只有中继 443 允许 Funnel。
+3. 在协调端的中继启动参数后加 `--export-profile <私有目录中的新文件>`。如有私网，再加 `--direct-origin https://<私网IP>:7443`，并配置相应证书与私网路由。此选项只声明地址，不更改监听器。协调端保持回环监听时可选用仅限 Tailnet 的 `tailscale serve --bg --tcp=7443 tcp://127.0.0.1:7443`。不配置直连入口也可使用中继。
+4. iPhone 和 Mac 在「中继」填写公网来源，独立核对协调端指纹并输入一次性配对码。私网入口和证书随加密配对结果返回。已有设备不会自动接受新的中继身份或直连证书。
+5. 将导出的 Manager 配置通过受信渠道传到目标机器。该文件只含接入地址、公钥和公开证书，但会透露网络信息，不要公开。文件已有且不同会拒绝覆盖。中继或证书变更时先复核，再另存配置。
+
+在管理端给目标 Space 签发 Node 邀请。首次在独立 Manager 执行下列命令，从终端按提示输入一次性码。续连时保留状态目录和配置，省略 `--coordinator-pin` 和配对码。不要将配对码写入命令、环境变量、日志或服务定义。
+
+```sh
+printf '请从可信管理端核对协调端指纹 '
+read -r coordinator_pin
+npm run manager -- --name linux-lab --profile ./connection.json --coordinator-pin "$coordinator_pin" --route auto
+```
+
+回到管理端核对设备指纹并确认。默认 `auto` 优先直连，网络不可达时走中继。Manager 在线时约每 15 秒核验私网是否恢复，App 在下一次请求尝试直连。仅使用单一路径时选 `direct` 或 `relay`。同机 `npm start` 的内置 Manager 始终走回环或本机地址。独立 Manager 和 App 需要在两种路径都配置好时才能切换。身份核验失败不会触发自动改绑，提交结果不明时先核对回执。
+
 ### 登记工作目录
 
 每个 `--project` 只关联一个代号和一个已存在的工作目录。启动前核对目录内的资料适合向配置的模型提供。请选择专用工作副本。项目根不能相同、互相包含、指向磁盘根、个人主目录或其上级。启动前会拒绝与服务数据、指定的密钥、常见凭据目录、Codex 历史或能力状态文件重叠的项目。仍需自行检查目录里是否有其他敏感资料。
@@ -32,6 +52,8 @@ npm start -- --project garden=./garden --project books=./books
 本地路径只由 Manager 保存。Server 和原生客户端按代号识别项目。同一 Manager 不能把已经登记过的代号改指另一个目录。增加或移除工作目录、更换 Codex 启动配置、改变写入或原生历史权限后，需要重新确认设备。未设置任何项目时才会使用空白的 `inbox`。
 
 ### 接入 Linux Node
+
+下列步骤适用于仅直连。通过中继登记或需要自动选路时，改用[中继接入配置](#公网只开放中继的-443)。
 
 1. 在 Windows 用 `npm run server -- --listen <局域网地址>` 或相同参数的 `npm start` 启动。Server 默认只监听回环地址，默认端口为 7443。选择实际可达的地址，必要时用 `--port` 更改端口。
 2. 在 Linux 获取同一版本，执行 `npm ci --ignore-scripts` 和 `npm run build:node`。若使用自签名证书，经可信通道把终端提示的 **公开证书** 文件传到 Linux，核对指纹。不要传输 Server 私钥、数据库、存储密钥或 Codex 登录文件。
