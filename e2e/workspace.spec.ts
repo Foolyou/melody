@@ -624,3 +624,45 @@ test('恢复后保留只读历史，重新授权 Bot 才能在新设备继续', 
     await h.close()
   }
 })
+
+test('设备签名只读导入与更新同一桌面历史，撤权后不再发起读取', async ({ page }) => {
+  const external = randomUUID()
+  const history = [{ role: 'assistant' as const, text: '早期样本已归档' }]
+  const runtime = new Controlled()
+  runtime.initial = (job) =>
+    job.external
+      ? { kind: 'done', text: '已更新', history }
+      : {
+          kind: 'done',
+          text: '请选择',
+          desktop: [{ id: external, title: '本机样本', updated: 1, active: false }],
+        }
+  const h = await harness(() => runtime, { native: true })
+  try {
+    const m = await h.register('样本终端')
+    await h.approve(m.id, false, true)
+    await pair(page, h)
+    await button(page.locator('.side'), '新建会话').click()
+    await button(dialog(page), '原生历史').click()
+    await button(dialog(page), '查看可用历史').click()
+    await button(chat(page), /本机样本/).click()
+    await expect(chat(page).getByText('早期样本已归档')).toBeVisible()
+    await expect(chat(page).getByText(/原生历史只读/)).toBeVisible()
+    await expect(chat(page).getByLabel('消息', { exact: true })).toHaveCount(0)
+    const entry = (await h.owner.view()).space.sessions.find((c) => c.imported)!
+    history.push({ role: 'assistant', text: '新增的样本决定' })
+    await button(chat(page), '更新历史').click()
+    await expect(chat(page).getByText('新增的样本决定')).toBeVisible()
+    await expect(chat(page).getByText('早期样本已归档')).toHaveCount(1)
+    await fit(page)
+    await h.approve(m.id, false, false)
+    await expect(button(chat(page), '更新历史')).toHaveCount(0)
+    expect(runtime.jobs.map((job) => job.mode)).toEqual(['history', 'history', 'history'])
+    expect(runtime.jobs.every((job) => job.session === entry.id)).toBe(true)
+    const done = await h.owner.view(entry.id)
+    expect(done.focus?.imported).toBe('readonly')
+    expect(JSON.stringify(done).includes(external)).toBe(false)
+  } finally {
+    await h.close()
+  }
+})

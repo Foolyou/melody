@@ -10,7 +10,7 @@ import type {
   Update,
   Work,
 } from '../model.js'
-import { active, canRetryIn, isReady, phaseNames, terminal } from '../model.js'
+import { active, canRetryIn, isReady, matchingBot, phaseNames, terminal } from '../model.js'
 import { Failure, requireThat } from '../errors.js'
 import { id } from '../storage.js'
 import { redact } from '../guard.js'
@@ -46,18 +46,17 @@ export function openSession(
   project: string,
   bot = '',
   manual = false,
+  sessionId: string = id(),
 ) {
   const m = machine(s, node)
   requireThat(isReady(m) && m.info.projects.includes(project), '项目不可用或未授权')
   if (bot) {
     const b = botById(s, bot)
     requireThat(b.project === project && within(b, node), '该 Bot 未获准使用此目录')
-  } else if (!manual) {
-    const matches = s.bots.filter((b) => b.project === project && within(b, node))
-    if (matches.length === 1) bot = matches[0]!.id
-  }
+  } else if (!manual) bot = matchingBot(s.bots, node, project)
+  requireThat(!s.sessions.some((c) => c.id === sessionId), '会话标识已存在', 409)
   const c: Conversation = {
-    id: id(),
+    id: sessionId,
     name,
     node,
     project,

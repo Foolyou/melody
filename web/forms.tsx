@@ -324,6 +324,7 @@ function NewSession({
 }: Section & { initial?: string; choice?: 'history' | 'direct' | 'project' }) {
   const all = space.machines.filter(isReady)
   const availableBots = space.bots.filter((b) => !b.recovered)
+  const [draft] = useState(() => crypto.randomUUID())
   const [kind, setKind] = useState(choice ?? (initial || availableBots.length ? 'project' : 'direct'))
   const [bot, setBot] = useState(
     initial || availableBots.find((b) => b.id === space.mainBot)?.id || availableBots[0]?.id || '',
@@ -359,22 +360,26 @@ function NewSession({
           history &&
           space.sessions.find((c) => c.desktop && c.node === n.id && c.project === project && !c.closed)
         if (candidate) {
-          if (!active(candidate.phase))
-            await act({ type: 'history', session: candidate.id, external: '' })
+          if (
+            !active(candidate.phase) &&
+            !(await act({ type: 'history', session: candidate.id, external: '' }))
+          )
+            return
           close()
           go(candidate.id)
           return
         }
-        const result = await act({
-          type: 'session',
-          name: name.trim() || (history ? '桌面历史' : b ? b.name + ' · 新会话' : '独立会话'),
-          bot: b?.id ?? '',
-          node: n.id,
-          project,
-          independent: kind === 'direct' && !auto,
-        })
+        const result = history
+          ? await act({ type: 'discover', draft, node: n.id, project })
+          : await act({
+              type: 'session',
+              name: name.trim() || (b ? b.name + ' · 新会话' : '独立会话'),
+              bot: b?.id ?? '',
+              node: n.id,
+              project,
+              independent: kind === 'direct' && !auto,
+            })
         if (!result?.id) return
-        if (history) await act({ type: 'history', session: result.id, external: '' })
         close()
         go(result.id)
       }}

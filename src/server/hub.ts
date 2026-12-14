@@ -527,6 +527,12 @@ export class Hub {
         )
         return { id: retry(s, task, me.id).id }
       }
+      case 'discover': {
+        requireThat(me.owner, '原生历史需要管理权限', 403)
+        const c = openSession(s, '桌面历史', a.node, a.project, '', false, a.draft)
+        submit(s, c, me.id, 'history', '', '', [], '')
+        return { id: c.id }
+      }
       case 'history': {
         requireThat(me.owner, '原生历史需要管理权限', 403)
         return { id: submit(s, sessionById(s, a.session), me.id, 'history', '', '', [], a.external).id }

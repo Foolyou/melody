@@ -460,3 +460,37 @@ test('跨空间撤销管理端或退出配对时，已送达但尚未调用模�
   await u.until((v) => v.focus?.phase === 'completed', fresh)
   assert.deepEqual(sent, ['已授权的新请求'])
 })
+
+test('首次查找签名绑定项目与会话，撤权或匹配变化不产生空会话，重复提交只读取一次', async (t) => {
+  const runtime = new Controlled()
+  runtime.initial = () => ({ kind: 'done', text: '已读取', desktop: [] })
+  const h = await harness(() => runtime, { native: true })
+  t.after(() => h.close())
+  const u = h.owner
+  const m = await h.register('样本终端')
+  const phone = await h.browser().pair((await u.action({ type: 'pair', target: 'client' })).code!)
+  const scan = { type: 'discover' as const, draft: id(), node: m.id, project: 'garden' }
+  await h.approve(m.id, false, false)
+  await assert.rejects(u.action(scan), /403/)
+  await h.approve(m.id, false, true)
+  await assert.rejects(phone.action(scan), /403/)
+  const stale = (await u.view()).space
+  const bot = (await u.action({ ...newBot('样本项目', m.id), memory: '不参与历史读取' })).id!
+  const request = id()
+  const response = await u.submit(
+    { type: 'action', input: { space: stale.id, request, action: scan } },
+    stale,
+  )
+  assert.equal(response.code, 409)
+  assert.equal((await u.view()).space.sessions.length, 0)
+  assert.equal(runtime.jobs.length, 0)
+  assert.equal((await u.action(scan, request)).id, scan.draft)
+  const result = await u.until((v) => v.focus?.phase === 'completed', scan.draft)
+  assert.equal(result.focus!.bot, bot)
+  assert.equal((await u.action(scan, request)).id, scan.draft)
+  await assert.rejects(u.action(scan), /409/)
+  assert.equal((await u.view()).space.sessions.length, 1)
+  assert.equal(runtime.jobs.length, 1)
+  assert.equal(runtime.jobs[0]!.memory, '')
+  assert.equal(runtime.jobs[0]!.session, scan.draft)
+})

@@ -295,4 +295,8 @@ export function capabilities({ info }: Pick<Machine, 'info'>) {
     ...new Set([info.os, ...info.tools, ...declared, ...(info.runtime === 'ready' ? ['codex'] : [])]),
   ]
 }
+export function matchingBot(bots: Bot[], node: string, project: string) {
+  const matches = bots.filter((b) => !b.recovered && b.project === project && b.nodes.includes(node))
+  return matches.length === 1 ? matches[0]!.id : ''
+}
 export const isReady = (m: Machine) => m.approved && !m.revoked

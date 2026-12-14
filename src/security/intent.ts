@@ -1,4 +1,5 @@
 import canonicalize from 'canonicalize'
+import { matchingBot } from '../model.js'
 import type { Action, Envelope } from '../protocol.js'
 import type { Assignment, Control, Request, Space, Summary, Step } from '../model.js'
 
@@ -70,6 +71,10 @@ export function toControl(a: Extract<Action, { type: 'stop' | 'answer' | 'steer'
 
 export function grantsFor(a: Action, s?: Space | Summary): unknown[] {
   if (!s) return []
+  if (a.type === 'discover') {
+    const bot = matchingBot(s.bots, a.node, a.project)
+    return [submitGrant({ node: a.node, project: a.project, bot }, a.draft, 'history', '')]
+  }
   if (a.type === 'send' || a.type === 'history' || a.type === 'check') {
     const c = s.sessions.find((c) => c.id === a.session)
     if (!c) return []

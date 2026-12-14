@@ -113,6 +113,7 @@ export const action = z.discriminatedUnion('type', [
   z.strictObject({ type: z.literal('check'), session: key, version, nodes: ids.min(1) }),
   z.strictObject({ type: z.literal('retry'), run: key }),
   z.strictObject({ type: z.literal('recover'), run: key }),
+  z.strictObject({ type: z.literal('discover'), draft: z.uuidv4(), node: key, project: label }),
   z.strictObject({ type: z.literal('history'), session: key, external: opt }),
   z.strictObject({
     type: z.literal('answer'),
