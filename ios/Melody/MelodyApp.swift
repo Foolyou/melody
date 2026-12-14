@@ -83,7 +83,7 @@ struct Root: View {
                             SessionScreen(id: id)
                         }
                 }
-                .sheet(item: $state.editor) { editor in
+                .sheet(item: $state.editor, onDismiss: { store.editorDismissed() }) { editor in
                     EditorScreen(editor: editor)
                 }
                 .safeAreaInset(edge: .top, spacing: 0) {

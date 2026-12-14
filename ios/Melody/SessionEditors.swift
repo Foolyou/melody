@@ -25,7 +25,7 @@ struct CreateSession: View {
                 Text("请先在管理中确认执行设备。")
             } else {
                 Section {
-                    TextField("会话名称", text: $name).accessibilityIdentifier("session-name")
+                    TextField("会话名称", text: $name).autocorrectionDisabled().accessibilityIdentifier("session-name")
                     Picker("归属", selection: $bot) {
                         Text("直接使用 Codex").tag("")
                         ForEach(space.activeBots) { Text($0.name).tag($0.id) }
@@ -51,8 +51,7 @@ struct CreateSession: View {
                     let action: Fields = ["type":"session", "name":name.trimmed, "bot":bot, "node":node,
                                           "project":project, "independent":bot.isEmpty && independent]
                     if let result = await store.perform(action), let id = result.id {
-                        store.editor = nil
-                        store.open(id)
+                        store.showCreatedSession(id, in: space.id)
                     }
                 }
             }
@@ -184,8 +183,7 @@ struct ImportHistory: View {
                                 Task {
                                     let action: Fields = ["type":"discover","draft":draft,"node":node.id,"project":project]
                                     if let id = await store.perform(action)?.id {
-                                        store.editor = nil
-                                        store.open(id)
+                                        store.showCreatedSession(id, in: space.id)
                                     }
                                 }
                             }.disabled(!store.canAct || !node.online)

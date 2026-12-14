@@ -9,6 +9,8 @@ final class MobileTests: XCTestCase {
         app.launchArguments = ["-AppleLanguages", "(zh-Hans)", "-AppleLocale", "zh_CN"]
         app.launch()
         func artifact(_ label: String) {
+            XCTAssertFalse(app.buttons["route"].exists)
+            XCTAssertFalse(app.buttons["logout"].exists)
             let image = XCTAttachment(data: XCUIScreen.main.screenshot().pngRepresentation, uniformTypeIdentifier: "public.png")
             image.name = label
             image.lifetime = .keepAlways
@@ -27,6 +29,12 @@ final class MobileTests: XCTestCase {
             if app.alerts.firstMatch.exists { signals.append("alert") }
             if app.buttons["pair"].exists { signals.append("unpaired") }
             if app.tabBars.firstMatch.exists { signals.append("tabs") }
+            if app.navigationBars["会话"].exists { signals.append("list") }
+            if app.navigationBars["新建会话"].exists { signals.append("editor") }
+            if app.buttons["session-settings"].exists { signals.append("conversation") }
+            if app.buttons.matching(NSPredicate(format: "label CONTAINS %@", "Offline Notes")).firstMatch.exists {
+                signals.append("created")
+            }
             return "signals-" + signals.joined(separator: "-")
         }
         func expect(_ element: XCUIElement, _ label: String, line: UInt = #line) {
@@ -87,6 +95,7 @@ final class MobileTests: XCTestCase {
         let name = app.textFields["session-name"]
         tap(name, "name")
         name.typeText("Offline Notes")
+        XCTAssertEqual(name.value as? String, "Offline Notes")
         tap(app.buttons["commit"], "create session")
         expect(app.navigationBars["Offline Notes"], "created")
         let chat = app.descendants(matching: .any).matching(identifier: "composer").firstMatch

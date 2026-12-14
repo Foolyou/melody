@@ -27,7 +27,7 @@ checkpoints = {"initial", "pair", "inbox", "pending", "session", "approval", "ap
                "steered", "restored", "settings", "relay", "switched", "bots", "create menu", "new session", "name",
                "create session", "created", "message", "send", "sent", "back", "logout", "confirm logout", "cleared", "signed out"}
 signals = {"identity", "network", "keychain", "expired", "decode", "direct", "pending", "remote", "invalid", "loading",
-           "switch", "busy", "alert", "unpaired", "tabs"}
+           "switch", "busy", "alert", "unpaired", "tabs", "list", "editor", "conversation", "created"}
 for label in sorted(checkpoints):
     for issue in ("Missing", "Disabled"):
         match = re.search(issue + " " + label + r" signals-([a-z-]*)", evidence)
@@ -35,7 +35,7 @@ for label in sorted(checkpoints):
             print(issue, label, "signals", sorted(signals.intersection(match.group(1).split("-"))))
 for reason in ("XCTAssert", "XCTFail", "not hittable", "Timed out", "Failed to tap", "No matches found", "multiple matches",
                "Failed to get matching snapshot", "Failed to type", "keyboard focus", "Failed to launch", "Early unexpected exit",
-               "crash", "Failed to install", "Signal", "Failed to initialize", "lost connection", "unable to boot",
-               "Failed to build", "TEST BUILD FAILED", "simulator failed", "EXC_BAD_ACCESS", "XCTRunner", "Application is not running"):
+               "app crashed", "Failed to install", "terminated due to signal", "Failed to initialize", "lost connection", "unable to boot",
+               "Failed to build", "TEST BUILD FAILED", "simulator failed", "EXC_BAD_ACCESS", "Application is not running"):
     if reason.lower() in evidence.lower():
         print("Matched diagnostic:", reason)

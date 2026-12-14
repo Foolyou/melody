@@ -31,6 +31,7 @@ final class Store {
     private var sending = ""
     private var checked = ""
     private var removing: String?
+    private var created: (session: String, space: String, generation: Int)?
     private(set) var board: Snapshot?
     private(set) var pending: [Pending] = []
     private(set) var waiting = ""
@@ -76,6 +77,7 @@ final class Store {
 
     func suspend() {
         active = false
+        created = nil
         checked = ""
         generation += 1
         ticket += 1
@@ -124,6 +126,19 @@ final class Store {
         } else {
             path.append(session)
         }
+    }
+
+    func showCreatedSession(_ id: String, in space: String) {
+        guard active, board?.space.id == space, UUID(uuidString: id) != nil else { return }
+        created = (id, space, generation)
+        editor = nil
+    }
+
+    func editorDismissed() {
+        guard let created else { return }
+        self.created = nil
+        guard active, editor == nil, generation == created.generation, board?.space.id == created.space else { return }
+        path = [created.session]
     }
 
     func choose(_ space: String) {
