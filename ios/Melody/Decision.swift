@@ -1,5 +1,18 @@
 import SwiftUI
 
+struct WorkingDirectory: View {
+    let path: String
+
+    var body: some View {
+        Label {
+            Text(verbatim: path == "." ? "项目根目录" : path).textSelection(.enabled)
+        } icon: {
+            Image(systemName: "folder")
+        }
+        .font(.footnote).foregroundStyle(.secondary)
+    }
+}
+
 struct DecisionCard: View {
     @Environment(Store.self) private var store
     let item: Decision
@@ -28,7 +41,7 @@ struct DecisionCard: View {
                     .textSelection(.enabled).lineSpacing(3).frame(maxWidth: .infinity, alignment: .leading)
                     .padding(12).background(Color.canvas, in: RoundedRectangle(cornerRadius: 12))
             }
-            if let folder = item.folder { Text(verbatim: folder).font(.footnote.monospaced()).foregroundStyle(.secondary) }
+            if let folder = item.folder { WorkingDirectory(path: folder) }
             if let steps = job.plan {
                 ForEach(steps) { step in
                     VStack(alignment: .leading, spacing: 5) {
@@ -54,7 +67,7 @@ struct DecisionCard: View {
             HStack(spacing: 10) {
                 if !input {
                     Button("拒绝", role: .destructive) { submit(false) }
-                        .buttonStyle(.bordered).accessibilityIdentifier("reject")
+                        .buttonStyle(.bordered).tint(.red).accessibilityIdentifier("reject")
                 }
                 Spacer()
                 Button(approval) {
@@ -62,7 +75,7 @@ struct DecisionCard: View {
                 }
                 .buttonStyle(.borderedProminent).disabled(!complete)
                 .accessibilityIdentifier("approve")
-            }
+            }.controlSize(.large)
         }
         .disabled(!store.canAct)
         .padding(16).background(Color.paper, in: RoundedRectangle(cornerRadius: 18))

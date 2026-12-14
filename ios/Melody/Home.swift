@@ -108,15 +108,17 @@ struct Inbox: View {
                     .listRowInsets(.init(top: 4, leading: 18, bottom: 12, trailing: 18))
             }
             if let main = space.bot(space.mainBot), main.recovered != true, query.isEmpty, filter == .open {
+                let conversation = space.sessions.first { $0.id == main.mainSession && !$0.closed }
                 Button {
-                    if let id = main.mainSession, let session = space.session(id), !session.closed { store.open(id) }
+                    if let conversation { store.open(conversation.id) }
                     else { store.editor = .create(main.id) }
                 } label: {
                     HStack(spacing: 13) {
                         Mark(size: 42)
                         VStack(alignment: .leading, spacing: 4) {
                             Text(main.name).font(.headline).foregroundStyle(.primary)
-                            Text("主 Bot · \(space.activeBots.count) 个 Bot").font(.subheadline).foregroundStyle(.secondary)
+                            Text("主 Bot · " + (conversation?.name ?? "开始对话")).font(.subheadline)
+                                .foregroundStyle(.secondary).lineLimit(1)
                         }
                         Spacer(minLength: 8)
                         Image(systemName: "arrow.up.right").foregroundStyle(Color.melody)

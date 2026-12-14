@@ -71,10 +71,15 @@ final class MobileTests: XCTestCase {
         let pending = app.buttons.matching(NSPredicate(format: "label CONTAINS %@", "地图搜索体验")).firstMatch
         tap(pending, "session")
         expect(app.buttons["approve"], "approval")
+        XCTAssertFalse(app.staticTexts["work-info"].exists)
+        XCTAssertFalse(app.descendants(matching: .any).matching(identifier: "composer").firstMatch.exists)
         artifact("04-approval")
         tap(app.buttons["approve"], "approve")
         let confirm = app.buttons.matching(NSPredicate(format: "identifier == %@ OR label == %@", "confirm-operation", "确认执行")).firstMatch
         tap(confirm, "confirm")
+        let record = app.staticTexts["decision-content"]
+        expect(record, "history")
+        XCTAssertEqual(record.label, "npm run test:search")
         let field = app.descendants(matching: .any).matching(identifier: "composer").firstMatch
         tap(field, "composer")
         field.typeText("Verify offline search")

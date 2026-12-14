@@ -62,8 +62,10 @@ struct Conversation: View {
                         if let desktop = session.desktop, board.me.owner {
                             DesktopList(session: session, entries: desktop)
                         }
-                        if !session.info.isEmpty && (session.phase.active || session.phase == .failed || session.phase == .blocked) {
+                        if !session.info.isEmpty, session.info != session.ask?.title, session.info != messages.last?.text,
+                           session.phase.active || session.phase == .failed || session.phase == .blocked {
                             Text(session.info).font(.footnote).foregroundStyle(.secondary)
+                                .accessibilityIdentifier("work-info")
                         }
                         if let job = work, let ask = session.ask {
                             DecisionCard(item: ask, job: job, space: space)
@@ -145,14 +147,25 @@ struct Bubble: View {
     let sender: String
     private var mine: Bool { message.role == "user" }
 
+    @ViewBuilder
+    private var decision: some View {
+        if let operation = message.approval, let text = operation.command ?? operation.changes {
+            VStack(alignment: .leading, spacing: 8) {
+                Text(verbatim: text).font(.footnote.monospaced())
+                    .textSelection(.enabled)
+                    .accessibilityIdentifier("decision-content")
+                if let folder = operation.folder { WorkingDirectory(path: folder) }
+            }
+            .padding(.horizontal, 14).padding(.vertical, 11)
+            .background(Color.paper, in: RoundedRectangle(cornerRadius: 14))
+        }
+    }
+
     var body: some View {
         if message.role == "system" {
             VStack(alignment: .leading, spacing: 5) {
                 Text(message.text).font(.footnote).foregroundStyle(.secondary)
-                if let operation = message.approval {
-                    Text(operation.command ?? operation.changes ?? "").font(.footnote.monospaced())
-                    if let folder = operation.folder { Text(folder).font(.caption) }
-                }
+                decision
             }.textSelection(.enabled)
         } else {
             HStack(spacing: 0) {
@@ -168,6 +181,7 @@ struct Bubble: View {
                         .padding(.horizontal, 15).padding(.vertical, 11)
                         .foregroundStyle(mine ? Color.white : .primary)
                         .background(mine ? Color.pine : .paper, in: RoundedRectangle(cornerRadius: 17))
+                    decision
                 }
                 if !mine { Spacer(minLength: 20) }
             }
@@ -201,6 +215,10 @@ struct Composer: View {
     }
 
     var body: some View {
+        if session.ask == nil { fields }
+    }
+
+    private var fields: some View {
         VStack(spacing: 8) {
             if showOptions && !session.phase.active {
                 if canPlan {

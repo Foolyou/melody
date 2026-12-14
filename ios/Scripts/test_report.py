@@ -24,7 +24,7 @@ for source in sources:
     for line in sorted(set(re.findall(re.escape(source.name) + r":(\d{1,5})", evidence))):
         print("Source location:", source.name, line)
 checkpoints = {"initial", "pair", "inbox", "pending", "session", "approval", "approve", "confirm", "composer", "steer",
-               "steered", "restored", "settings", "relay", "switched", "bots", "create menu", "new session", "name",
+               "history", "steered", "restored", "settings", "relay", "switched", "bots", "create menu", "new session", "name",
                "create session", "created", "message", "send", "sent", "back", "logout", "confirm logout", "cleared", "signed out"}
 signals = {"identity", "network", "keychain", "expired", "decode", "direct", "pending", "remote", "invalid", "loading",
            "switch", "busy", "alert", "unpaired", "tabs", "list", "editor", "conversation", "created"}
