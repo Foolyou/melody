@@ -1,0 +1,45 @@
+import XCTest
+import Security
+@testable import Melody
+
+final class ClientTests: XCTestCase {
+    func testKeychainStoresReceiptsWithoutCloudSyncAndRemovesThem() throws {
+        let item = UUID().uuidString
+        defer { try? Keychain.remove(item) }
+        let pending = Pending(id: UUID().uuidString, space: "test", fingerprint: "synthetic", date: Date())
+        try Keychain.save(item, [pending])
+        let one: [Pending]? = try Keychain.load(item)
+        XCTAssertEqual(one?.first?.id, pending.id)
+        var query = Keychain.key(item)
+        query[kSecReturnAttributes as String] = true
+        var ref: CFTypeRef?
+        XCTAssertEqual(SecItemCopyMatching(query as CFDictionary, &ref), errSecSuccess)
+        let attrs = try XCTUnwrap(ref as? Fields)
+        XCTAssertEqual(attrs[kSecAttrAccessible as String] as? String, kSecAttrAccessibleWhenUnlockedThisDeviceOnly as String)
+        XCTAssertNotEqual(attrs[kSecAttrSynchronizable as String] as? Bool, true)
+        try Keychain.save(item, [Pending]())
+        let none: [Pending]? = try Keychain.load(item)
+        XCTAssertEqual(none?.count, 0)
+        try Keychain.remove(item)
+        let cleared: [Pending]? = try Keychain.load(item)
+        XCTAssertNil(cleared)
+    }
+
+    @MainActor
+    func testApprovalDigestAndTagNormalization() throws {
+        XCTAssertEqual(try Client.fingerprint(["type":"answer","accept":true]),
+                       try Client.fingerprint(["accept":true,"type":"answer"]))
+        XCTAssertNotEqual(try Client.fingerprint(["type":"answer","accept":true]),
+                          try Client.fingerprint(["type":"answer","accept":false]))
+        XCTAssertEqual(" 红茶, 绿茶，红茶 \n 茶园".items, ["红茶","绿茶","茶园"])
+        XCTAssertTrue(Phase.unknown.active)
+        XCTAssertFalse(Phase.blocked.active)
+    }
+
+    @MainActor
+    func testBridgeRejectsNonTLSBeforeEnrollment() async {
+        let reply = await Client.exchange(["server":"http://localhost"])
+        XCTAssertEqual(reply.code, 400)
+        XCTAssertNil(reply.device)
+    }
+}

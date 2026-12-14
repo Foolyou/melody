@@ -1,0 +1,312 @@
+import Foundation
+import Observation
+
+enum Editor: Identifiable {
+    case space(Bool), device(Machine), bot(Bot?), session(Session), create(String), invite(Bool), check(Session), history, receipts
+    var id: String {
+        switch self {
+        case .space(let new): "space-\(new)"
+        case .device(let node): node.id
+        case .bot(let bot): bot?.id ?? "bot"
+        case .session(let session): session.id
+        case .create(let bot): "create-" + bot
+        case .invite(let node): "invite-\(node)"
+        case .check(let session): "check-" + session.id
+        case .history: "history"
+        case .receipts: "receipts"
+        }
+    }
+}
+
+enum Page: Int { case inbox, pending, bots, settings }
+
+@MainActor @Observable
+final class Store {
+    private var profile: Profile?
+    private var scope: Fields = [:]
+    private var ticket = 0
+    private var generation = 0
+    private var target = ""
+    private var active = false
+    private(set) var board: Snapshot?
+    private(set) var pending: [Pending] = []
+    private(set) var waiting = ""
+    private(set) var busy = false
+    private(set) var online = false
+    private(set) var relayChanged = false
+    private(set) var ready = false
+    var path: [String] = []
+    var page = Page.inbox
+    var editor: Editor?
+    var error = ""
+    var connection = ""
+    var remote: Bool { profile?.remote == true }
+    var server: String { profile?.server ?? "" }
+    var relay: String? { profile?.relay }
+    var paired: Bool { profile != nil }
+    var watchID: String { "\(generation):\(path.last ?? ""):\(active)" }
+    var here: [Pending] { pending.filter { $0.space == board?.space.id } }
+    var canAct: Bool { !busy && online && active }
+
+    func activate() {
+        guard !active else { return }
+        active = true
+        ready = false
+        do {
+            profile = try Keychain.load("account")
+            if let profile {
+                guard !profile.id.isEmpty else { throw StorageFailure.corrupted }
+                pending = try Keychain.load("receipts-" + profile.id) ?? []
+                target = profile.space
+            }
+        } catch {
+            connection = "无法打开钥匙串，请解锁设备后重试。"
+            return
+        }
+        ready = true
+        generation += 1
+    }
+
+    func suspend() {
+        active = false
+        generation += 1
+        ticket += 1
+        editor = nil
+        profile = nil
+        board = nil
+        pending = []
+        scope = [:]
+        online = false
+        ready = false
+        waiting = ""
+        error = ""
+        connection = ""
+    }
+
+    func pair(_ fields: Fields) async {
+        guard !busy, !paired, active else { return }
+        busy = true
+        error = ""
+        defer { busy = false }
+        let response = await Client.exchange(fields)
+        guard response.code == 200, let device = response.device else {
+            error = response.message
+            return
+        }
+        do {
+            let next = Profile(credential: try JSONSerialization.data(withJSONObject: device))
+            do { try Keychain.save("account", next) }
+            catch {
+                _ = await Client.call(next, ["type": "logout"])
+                throw error
+            }
+            if active {
+                profile = next
+                pending = []
+                target = ""
+                generation += 1
+            }
+        } catch { self.error = "设备身份未保存，请解锁钥匙串，并在管理端核对授权。" }
+    }
+
+    func open(_ session: String) {
+        guard board?.space.session(session) != nil else { return }
+        if let index = path.firstIndex(of: session) {
+            path = Array(path.prefix(through: index))
+        } else {
+            path.append(session)
+        }
+    }
+
+    func choose(_ space: String) {
+        guard !busy, active, !space.isEmpty, space != target else { return }
+        ticket += 1
+        target = space
+        path = []
+        editor = nil
+        board = nil
+        scope = [:]
+        error = ""
+        connection = ""
+        online = false
+        page = .inbox
+        generation += 1
+    }
+
+    func switchRoute() {
+        guard !busy, var next = profile, next.remote || next.relay != nil && !relayChanged else { return }
+        next.remote.toggle()
+        do {
+            try Keychain.save("account", next)
+            profile = next
+            connection = ""
+            online = false
+            error = ""
+            generation += 1
+            ticket += 1
+        } catch { self.error = "无法保存连接方式。请解锁设备。" }
+    }
+
+    func leave(local: Bool = false) async {
+        guard !busy, let current = profile else { return }
+        busy = true
+        defer { busy = false }
+        if !local {
+            let reply = await Client.call(current, ["type": "logout"])
+            guard reply.code == 200 || reply.code == 401 else { handle(reply); return }
+        }
+        clear(current)
+    }
+
+    private func clear(_ current: Profile) {
+        do {
+            try Keychain.remove("account")
+            try Keychain.remove("receipts-" + current.id)
+        } catch { self.error = "无法清理钥匙串，请核对设备授权。" }
+        suspend()
+        path = []
+        page = .inbox
+        target = ""
+        activate()
+    }
+
+    private func handle(_ response: Reply) {
+        if response.code == 401, let profile {
+            clear(profile)
+            error = response.message
+            return
+        }
+        if response.code == 202 {
+            waiting = response.value["fingerprint"] as? String ?? ""
+            connection = ""
+        } else if response.code >= 500 {
+            online = false
+            connection = response.message
+            if response.code != 502 { return }
+        } else {
+            error = response.message
+            return
+        }
+        editor = nil
+        board = nil
+        scope = [:]
+        online = false
+    }
+
+    func refresh() async {
+        guard let current = profile, active else { return }
+        let session = path.last ?? ""
+        ticket += 1
+        let id = ticket
+        let reply = await Client.call(current, ["type": "state", "space": target, "session": session])
+        guard id == ticket, session == (path.last ?? ""), !Task.isCancelled else { return }
+        if reply.code == 403 {
+            board = nil
+            scope = [:]
+            online = false
+            if !session.isEmpty { path = []; return }
+            if !target.isEmpty { target = ""; generation += 1; return }
+        }
+        guard reply.code == 200 else { handle(reply); return }
+        do {
+            let data = try JSONSerialization.data(withJSONObject: reply.value)
+            let state = try JSONDecoder().decode(Snapshot.self, from: data)
+            guard let raw = reply.value["space"] as? Fields else { throw StorageFailure.corrupted }
+            scope = raw
+            board = state
+            relayChanged = reply.relayChanged
+            target = state.space.id
+            online = true
+            waiting = ""
+            connection = ""
+            if profile?.space != target, var next = profile {
+                next.space = target
+                try Keychain.save("account", next)
+                profile = next
+            }
+        } catch {
+            online = false
+            connection = "无法读取空间或保存设备设置，请核对客户端版本。"
+        }
+    }
+
+    func observe() async {
+        guard active, profile != nil else { return }
+        let context = watchID
+        await refresh()
+        while active, !Task.isCancelled, let current = profile, context == watchID {
+            if let board, online {
+                let revision = board.revision
+                let change = await Client.call(current, ["type": "watch", "space": board.space.id, "revision": revision])
+                guard context == watchID, !Task.isCancelled else { return }
+                if self.board?.revision != revision { continue }
+                if change.code != 200 { handle(change) }
+                else if change.value["changed"] as? Bool == true { await refresh() }
+                try? await Task.sleep(for: .milliseconds(200))
+            } else {
+                try? await Task.sleep(for: .seconds(waiting.isEmpty ? 4 : 2))
+                guard !Task.isCancelled, context == watchID else { return }
+                await refresh()
+            }
+        }
+    }
+
+    private func persist(_ items: [Pending], for account: Profile) throws {
+        try Keychain.save("receipts-" + account.id, items)
+        if profile?.id == account.id { pending = items }
+    }
+
+    func verify(_ item: Pending) async -> Bool {
+        guard !busy, let profile, item.space == board?.space.id else { return false }
+        busy = true
+        defer { busy = false }
+        let response = await Client.call(profile, ["type": "receipt", "space": item.space, "request": item.id])
+        guard self.profile?.id == profile.id else { return false }
+        guard response.code == 200 else { handle(response); return false }
+        if response.value["recorded"] as? Bool == true {
+            do { try persist(pending.filter { $0.id != item.id }, for: profile) }
+            catch { self.error = "已找到回执，但未能更新钥匙串。" }
+            await refresh()
+            return true
+        }
+        return false
+    }
+
+    func seen(_ session: Session) async {
+        guard let profile, let board, board.space.session(session.id)?.unread == true,
+              let last = session.messages?.last, session.id == path.last, online else { return }
+        let action = ["type": "seen", "session": session.id, "entry": last.id]
+        let input: Fields = ["space": board.space.id, "request": UUID().uuidString, "action": action]
+        _ = await Client.call(profile, ["type": "action", "input": input], scope: scope)
+    }
+
+    @discardableResult
+    func perform(_ action: Fields) async -> Reply? {
+        guard canAct, let account = profile, let board, let kind = action["type"] as? String else { return nil }
+        busy = true
+        error = ""
+        defer { busy = false }
+        let space = board.space.id
+        let tracked = kind != "pair"
+        do {
+            let digest = try Client.fingerprint(action)
+            let prior = here.first { $0.fingerprint == digest }
+            let item = prior ?? Pending(id: UUID().uuidString.lowercased(), space: space, fingerprint: digest, date: Date())
+            if tracked && prior == nil { try persist(pending + [item], for: account) }
+            let input: Fields = ["space": space, "request": item.id, "action": action]
+            let reply = await Client.call(account, ["type": "action", "input": input], scope: scope)
+            guard profile?.id == account.id, active else { return nil }
+            if tracked, reply.code < 500, reply.code != 429, prior == nil || reply.code == 200 {
+                try persist(pending.filter { $0.id != item.id }, for: account)
+            }
+            guard reply.code == 200 else {
+                handle(reply)
+                if reply.code == 409 { await refresh() }
+                return nil
+            }
+            await refresh()
+            guard self.board?.space.id == space, profile?.id == account.id else { return nil }
+            return reply
+        } catch { self.error = "无法安全保存请求记录，请核对原任务。"; return nil }
+    }
+}

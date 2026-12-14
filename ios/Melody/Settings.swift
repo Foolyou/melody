@@ -1,0 +1,246 @@
+import SwiftUI
+
+struct Settings: View {
+    @Environment(Store.self) private var store
+    let board: Snapshot
+    @State private var logout = false
+    var space: Workspace { board.space }
+    var body: some View {
+        List {
+            Section("当前空间") {
+                LabeledContent(space.name, value: board.me.owner ? "管理员" : "成员")
+                if board.me.owner {
+                    Button("编辑空间", systemImage: "square.and.pencil") { store.editor = .space(false) }
+                    Button("新建空间", systemImage: "plus") { store.editor = .space(true) }
+                }
+                if space.strict {
+                    Text("严格隔离已开启。无法确认执行环境隔离时，任务会被阻止。").font(.footnote).foregroundStyle(.secondary)
+                }
+            }
+            Section("执行设备") {
+                ForEach(space.machines.filter { !$0.revoked }) { machine in
+                    Button { store.editor = .device(machine) } label: {
+                        HStack {
+                            Image(systemName: "desktopcomputer").foregroundStyle(Color.melody)
+                            VStack(alignment: .leading, spacing: 4) {
+                                Text(machine.name)
+                                Text(machine.info.os + " · " + machine.info.status).font(.caption).foregroundStyle(.secondary)
+                            }
+                            Spacer()
+                            Text(machine.state).foregroundStyle(machine.approved && machine.online ? Color.melody : .secondary)
+                                .font(.subheadline)
+                            Image(systemName: "chevron.right").font(.caption).foregroundStyle(.tertiary)
+                        }.contentShape(Rectangle())
+                    }.buttonStyle(.plain)
+                }
+                if board.me.owner {
+                    Button("接入 Node", systemImage: "plus") { store.editor = .invite(true) }
+                }
+            }
+            Section("已配对的客户端") {
+                ForEach(board.clients) { client in
+                    ClientRow(client: client, current: board.me)
+                }
+                if board.me.owner {
+                    Button("邀请手机加入此空间", systemImage: "iphone.badge.plus") { store.editor = .invite(false) }
+                }
+            }
+            Section("连接与身份") {
+                LabeledContent(store.remote ? "中继连接" : "本机直连", value: store.online ? "已连接" : "未连接")
+                Text(verbatim: store.server).font(.subheadline.monospaced()).privacySensitive()
+                VStack(alignment: .leading, spacing: 8) {
+                    Text("协调端指纹").font(.caption).foregroundStyle(.secondary)
+                    Text(verbatim: board.security.pin).font(.subheadline.monospaced())
+                }.privacySensitive()
+                if let relay = store.relay {
+                    VStack(alignment: .leading, spacing: 5) {
+                        Text("中继 · " + relayState).font(.caption).foregroundStyle(.secondary)
+                        Text(verbatim: relay).font(.subheadline.monospaced())
+                        if let pin = board.security.relayPin { Text(verbatim: pin).font(.caption.monospaced()) }
+                    }.privacySensitive()
+                    Button(store.remote ? "切回直连" : "切换到中继", systemImage: "arrow.left.arrow.right") { store.switchRoute() }
+                        .accessibilityIdentifier("route")
+                        .disabled(store.busy || store.relayChanged && !store.remote)
+                }
+                if store.relayChanged { Text("中继已变更，请从可信网络核对并重新配对。").foregroundStyle(Color.amber) }
+                Button("操作回执", systemImage: "checkmark.seal") { store.editor = .receipts }
+            }
+            Section {
+                Button("退出并撤销本机授权", role: .destructive) { logout = true }.disabled(store.busy)
+                ForgetButton()
+            }
+        }
+        .refreshable { await store.refresh() }
+        .confirmationDialog("退出后需重新配对。", isPresented: $logout, titleVisibility: .visible) {
+            Button("确认退出", role: .destructive) { Task { await store.leave() } }
+        } message: { Text("撤销后这台设备无法继续访问。已经开始的工作请在原设备核对。") }
+    }
+
+    var relayState: String {
+        switch board.security.relay {
+        case "verified": "已核验"
+        case "connecting": "正在连接"
+        case "offline": "离线"
+        case "disabled": "未启用"
+        case "identity": "身份验证失败"
+        default: "待确认"
+        }
+    }
+}
+
+struct ClientRow: View {
+    @Environment(Store.self) private var store
+    let client: Account
+    let current: Account
+    @State private var revoke = false
+    @State private var verify = false
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            HStack {
+                Label(client.name, systemImage: "iphone")
+                Spacer()
+                Text(client.id == current.id ? "本机" : client.pending == true ? "待确认" : client.owner ? "管理员" : "成员")
+                    .foregroundStyle(.secondary).font(.subheadline)
+            }
+            if let fingerprint = client.fingerprint {
+                Text(fingerprint).font(.subheadline.monospaced()).privacySensitive()
+            }
+            if current.owner && client.id != current.id {
+                HStack {
+                    if client.pending == true {
+                        Button("核对指纹") { verify = true }.buttonStyle(.borderedProminent)
+                    }
+                    Button("撤销访问", role: .destructive) { revoke = true }.buttonStyle(.bordered)
+                }.disabled(!store.canAct)
+            }
+        }
+        .alert("与申请手机的指纹一致？", isPresented: $verify) {
+            Button("一致，允许加入") {
+                if let fingerprint = client.fingerprint {
+                    Task { await store.perform(["type":"confirmClient","client":client.id,"fingerprint":fingerprint]) }
+                }
+            }
+            Button("取消", role: .cancel) {}
+        } message: { Text(client.fingerprint ?? "无法核对身份") }
+        .confirmationDialog("撤销 \(client.name) 的访问？", isPresented: $revoke, titleVisibility: .visible) {
+            Button("撤销", role: .destructive) { Task { await store.perform(["type":"revokeClient","client":client.id]) } }
+        }
+    }
+}
+
+struct EditorScreen: View {
+    @Environment(Store.self) private var store
+    @Environment(\.scenePhase) private var phase
+    let editor: Editor
+
+    var body: some View {
+        NavigationStack {
+            if let board = store.board {
+                editorView(board)
+                    .navigationBarTitleDisplayMode(.inline)
+                    .toolbar {
+                        ToolbarItem(placement: .cancellationAction) {
+                            Button("关闭") { store.editor = nil }.disabled(store.busy)
+                        }
+                    }
+                    .safeAreaInset(edge: .bottom) {
+                        if !store.connection.isEmpty { NetworkNotice() }
+                    }
+            }
+        }
+        .interactiveDismissDisabled(store.busy)
+        .alert("操作未完成", isPresented: Binding(
+            get: { !store.error.isEmpty },
+            set: { if !$0 { store.error = "" } }
+        )) { Button("知道了", role: .cancel) {} } message: { Text(store.error) }
+        .overlay { if phase != .active { Curtain() } }
+    }
+
+    @ViewBuilder func editorView(_ board: Snapshot) -> some View {
+        switch editor {
+        case .space(let new): SpaceEditor(space: board.space, new: new)
+        case .device(let node): DeviceEditor(item: node, board: board)
+        case .bot(let bot): BotEditor(space: board.space, bot: bot)
+        case .session(let session): SessionEditor(session: session, space: board.space)
+        case .create(let bot): CreateSession(space: board.space, initial: bot)
+        case .invite(let node): Invitation(node: node, space: board.space)
+        case .check(let session): VersionCheck(session: session, space: board.space)
+        case .history: ImportHistory(space: board.space)
+        case .receipts: Receipts()
+        }
+    }
+}
+
+struct Invitation: View {
+    @Environment(Store.self) private var store
+    let node: Bool
+    let space: Workspace
+    @State private var code = ""
+    @State private var expiry = Date.distantPast
+
+    var body: some View {
+        Form {
+            Section {
+                Text(node ? "在另一台电脑上启动 Manager，按提示输入配对码。接入后仍需在管理页确认设备权限。" :
+                     "新手机只能访问「\(space.name)」。请当面核对新手机展示的设备指纹，再允许加入。")
+                LabeledContent("服务地址", value: store.server)
+                if let pin = store.board?.security.pin {
+                    Text("协调端指纹").font(.footnote).foregroundStyle(.secondary)
+                    Text(verbatim: pin).font(.body.monospaced())
+                }
+            }
+            if !code.isEmpty {
+                TimelineView(.periodic(from: .now, by: 1)) { timeline in
+                    VStack(spacing: 10) {
+                        if timeline.date < expiry {
+                            Text(code).font(.title.monospaced().bold())
+                            Text(expiry, style: .timer).font(.footnote.monospacedDigit())
+                        } else { Text("配对码已过期") }
+                    }.frame(maxWidth: .infinity)
+                }
+            }
+            Section {
+                Button(code.isEmpty ? "生成一次性配对码" : "重新生成") {
+                    Task {
+                        guard let reply = await store.perform(["type":"pair","target":node ? "node" : "client"]),
+                              let value = reply.value["code"] as? String,
+                              let deadline = reply.value["expires"] as? NSNumber else { return }
+                        code = value
+                        expiry = deadline.int64Value.date
+                    }
+                }.disabled(!store.canAct)
+            } footer: {
+                Text("十分钟内有效，仅限一次。重新生成会使上一个同类配对码失效。")
+            }
+        }.navigationTitle(node ? "接入 Node" : "邀请手机").privacySensitive()
+    }
+}
+
+struct Receipts: View {
+    @Environment(Store.self) private var store
+    @State private var note = ""
+    var body: some View {
+        List {
+            Section {
+                if !note.isEmpty { Text(note) }
+                if store.here.isEmpty { Text("当前空间没有待核对的操作。").foregroundStyle(.secondary) }
+                ForEach(store.here) { item in
+                    HStack {
+                        VStack(alignment: .leading) {
+                            Text(item.date.formatted(date: .abbreviated, time: .standard))
+                            Text(item.id.prefix(8)).font(.caption.monospaced())
+                        }
+                        Spacer()
+                        Button("核对回执") {
+                            Task {
+                                note = await store.verify(item) ? "协调端已记录，请查看原会话的执行状态。" :
+                                    "暂未确认。请检查连接，并在原会话核对，不要重复执行。"
+                            }
+                        }.disabled(!store.canAct)
+                    }
+                }
+            } footer: { Text("回执只能确认协调端是否记录了请求。设备送达和执行结果以原会话为准。") }
+        }.navigationTitle("操作回执")
+    }
+}
