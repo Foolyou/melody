@@ -28,6 +28,8 @@ GitHub 将公开仓库的[标准托管运行器](https://docs.github.com/en/acti
 3. 添加 **Archive**，平台选 iOS，Scheme 选 Melody，Deployment Preparation 选 **TestFlight (Internal Testing Only)**。在 TestFlight 建立内部测试组后，可在工作流的 **Post-Actions** 中[配置内部测试分发](https://developer.apple.com/documentation/xcode/distributing-your-xcode-cloud-builds-through-testflight)。未配置时，在 TestFlight 中把处理成功的版本加入内部组。根据应用实际使用的 Go 密码学模块回答[加密合规问题](https://developer.apple.com/cn/help/app-store-connect/manage-app-information/overview-of-export-compliance)，不要预设豁免。
 4. 在 Xcode Cloud 核对来源提交、归档及签名结果，在 TestFlight 核对同一构建号并用 iPhone 安装。需要停止自动分发时停用对应工作流。GitHub 的模拟器和无签名归档检查可继续运行。
 
+Xcode Cloud 在临时检出目录内用 [Apple 提供的产品和团队信息](https://developer.apple.com/documentation/xcode/environment-variable-reference)配置应用目标。签名和导出由 Apple 管理。不要将本机签名设置推到仓库。公共 GitHub 作业保留默认应用标识，验证无签名归档，不上传归档本体或原始日志。
+
 [克隆后脚本](../ios/ci_scripts/ci_post_clone.sh)从 [Go 官方发布页](https://go.dev/dl/)取得与 `native/go.mod` 一致的 macOS 工具链，解压前核对 SHA-256，下载并校验模块。GitHub 的 macOS 作业复用该脚本。更新 Go 时须同步核对两种 Mac 架构的哈希。若脚本未运行，检查选中的工程路径、提交和脚本执行权限。若校验失败，保留失败状态并核对来源，不能跳过校验。
 
 ## 模拟器

@@ -2,6 +2,9 @@
 set -eu
 umask 077
 cd "${CI_PRIMARY_REPOSITORY_PATH:-$(dirname "$0")/../..}"
+if [ -n "${CI_XCODE_CLOUD:-}" ]; then
+  python3 ios/ci_scripts/configure_signing.py
+fi
 version="$(awk '$1 == "go" {print $2}' native/go.mod)"
 case "$version/$(uname -sm)" in
   "1.27.5/Darwin arm64")

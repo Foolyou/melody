@@ -46,6 +46,7 @@ echo "Checking native iOS target"
 xcodebuild -version
 go version
 plutil -lint ios/Melody.xcodeproj/project.pbxproj
+python3 ios/Scripts/verify_signing.py
 runtime="$(xcrun simctl list runtimes available -j | python3 -c 'import json, sys; print(max([r for r in json.load(sys.stdin)["runtimes"] if r.get("isAvailable") and ".iOS-" in r["identifier"]], key=lambda r: tuple(map(int,r["version"].split("."))))["identifier"])')"
 echo "Using $runtime"
 udid="$(xcrun simctl create MelodyPhone com.apple.CoreSimulator.SimDeviceType.iPhone-17 "$runtime")"
