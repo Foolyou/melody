@@ -15,6 +15,12 @@ GitHub 将公开仓库的[标准托管运行器](https://docs.github.com/en/acti
 
 [Apple 账号个人开发团队](https://developer.apple.com/support/compare-memberships/)支持在自己的设备上开发测试，免费描述文件有效期为七天，过期后需重新签名安装。使用 TestFlight 或通过 App Store 分发需要加入 [Apple Developer Program](https://developer.apple.com/programs/)，标准费用为[每年 99 美元或当地价格](https://developer.apple.com/programs/enroll/)。不要把 Apple 账号密码、签名私钥、描述文件或 App Store Connect 密钥放进本仓库、PR、构建参数或日志。
 
+## 取得 GitHub 构建产物
+
+1. 打开 [Actions](https://github.com/Foolyou/melody/actions)，在 Melody checks 里选择对应提交，核对分支、提交哈希和 `ios` 的结果。登录 GitHub 后，在运行摘要的 **Artifacts** 中[下载](https://docs.github.com/en/actions/how-tos/manage-workflow-runs/download-workflow-artifacts) `Melody-iOS`。外层压缩包内有两个目标平台的应用和模拟器截图。
+2. 开发期间由 PR 更新触发构建。产物过期后，有权限的维护者可以在原运行的 [30 天重跑窗口](https://docs.github.com/en/actions/how-tos/manage-workflow-runs/re-run-workflows-and-jobs)内重新运行。
+3. 当工作流合入默认分支后，还可从 **Actions → Melody checks → Run workflow** 选择可信分支[手动构建](https://docs.github.com/en/actions/how-tos/manage-workflow-runs/manually-run-a-workflow)。无需添加 Apple 密钥。
+
 ## 模拟器
 
 从可信分支核对构建版本。先按[本机启动](../README.md#在-windows-本机启动)运行服务。在 Mac 上可在同机通过回环地址连接。其他设备使用明确指定的可达地址。
