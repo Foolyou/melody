@@ -217,3 +217,90 @@ func TestFrameAndOrigins(t *testing.T) {
 		}
 	}
 }
+
+func TestEnrollmentProofRequiresBothSignaturesAndTheLiveConnection(t *testing.T) {
+	_, boot := start(t)
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	n := nonce()
+	var proof identityProof
+	state, err := post(ctx, boot.Server, "/v3/identity", "", "", object{"purpose": "pair", "nonce": n}, &proof)
+	if err != nil {
+		t.Fatal("identity challenge")
+	}
+	binding, err := exporter(state)
+	if err != nil {
+		t.Fatal("exporter unavailable")
+	}
+	if _, err := proof.validate(boot.Pin, n, binding); err != nil {
+		t.Fatal("valid challenge rejected")
+	}
+	if _, err := proof.validate(boot.Pin, n, enc.EncodeToString(random(32))); err == nil {
+		t.Fatal("cross-channel proof accepted")
+	}
+	if _, err := proof.validate(boot.Pin, nonce(), binding); err == nil {
+		t.Fatal("old challenge accepted")
+	}
+	for _, which := range []string{"ec", "pq", "expiry", "relay", "key"} {
+		modified := proof
+		switch which {
+		case "ec":
+			modified.Signatures.EC = enc.EncodeToString(random(96))
+		case "pq":
+			modified.Signatures.PQ = enc.EncodeToString(random(len(bytesOf(proof.Signatures.PQ))))
+		case "expiry":
+			modified.Statement.Expires = time.Now().Add(-time.Minute).UnixMilli()
+		case "relay":
+			modified.Statement.Relay = nil
+		case "key":
+			modified.Statement.Coordinator.PQ = enc.EncodeToString(random(100))
+		}
+		if _, err := modified.validate(boot.Pin, n, binding); err == nil {
+			t.Fatal("modified challenge accepted", which)
+		}
+	}
+	if _, err := post(ctx, boot.Server, "/v3/pair", "", "", object{}, &packet{}); err != invalid {
+		t.Fatal("pair cannot bootstrap TLS")
+	}
+	if _, err := post(ctx, boot.Server, "/v3/identity", "", enc.EncodeToString(random(32)), object{}, &packet{}); err != invalid {
+		t.Fatal("credential sent before identity verification")
+	}
+}
+
+func TestRequestChannelSeparationAndReplay(t *testing.T) {
+	_, boot := start(t)
+	d := exchange(t, boot, 200).Device
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	call := object{"type": "state", "space": "", "session": ""}
+	parcel, n, err := d.pack(call, nil)
+	if err != nil {
+		t.Fatal("pack")
+	}
+	roundTrip := func(expected int) {
+		t.Helper()
+		var response packet
+		if _, err := post(ctx, d.Server, "/v3/packet", d.Peer, d.Token, parcel, &response); err != nil {
+			t.Fatal("roundtrip")
+		}
+		var reply object
+		if open(d.Seed, "client-v3-request", response.Data, &reply) == nil {
+			t.Fatal("cross-direction replay")
+		}
+		if open(d.Seed, "client-v3-response", response.Data, &reply) != nil || reply["nonce"] != n {
+			t.Fatal("invalid response")
+		}
+		status, err := reply["code"].(json.Number).Int64()
+		if err != nil || int(status) != expected {
+			t.Fatal("response code differs")
+		}
+	}
+	roundTrip(200)
+	roundTrip(409)
+	if _, err := post(ctx, d.Server, "/v3/packet", d.Peer, enc.EncodeToString(random(32)), parcel, &packet{}); err != httpStatus(401) {
+		t.Fatal("wrong session accepted")
+	}
+	if _, _, err := d.pack(object{"type": "action", "input": object{"space": "first"}}, object{"id": "second"}); err == nil {
+		t.Fatal("signed for another space")
+	}
+}

@@ -45,6 +45,19 @@ test('仅通过中继传递密文，伪造失败，断线重连后不重复审�
     await h.approve(m.id)
     const bot = (await u.action({ ...newBot(samples[0]!, m.id), memory: samples[1]! })).id!
     const s = (await u.action(newSession(m.id, bot))).id!
+    for (const origin of ['null', h.url]) {
+      const socket = new WebSocket(url.replace('https:', 'wss:') + '/v2/link', {
+        ca: relay.cert,
+        origin,
+        handshakeTimeout: 3000,
+      })
+      const refused = await new Promise<boolean>((resolve) => {
+        socket.once('open', () => resolve(false))
+        socket.once('error', () => resolve(true))
+      })
+      socket.terminate()
+      assert.ok(refused, '不得接受网页来源的连接')
+    }
     const peer = await h.client().pair((await u.action({ type: 'pair', target: 'client' })).code!)
     const device = peer.device!
     assert.equal(device.profile.relay?.url, url)
