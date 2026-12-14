@@ -10,9 +10,12 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
+	"net"
 	"net/http"
+	"net/http/httptrace"
 	"net/url"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	"github.com/coder/websocket"
@@ -27,6 +30,14 @@ func endpoint(address string) (*url.URL, error) {
 		return nil, invalid
 	}
 	u.Path = ""
+	host := strings.ToLower(u.Hostname())
+	if strings.Contains(host, ":") {
+		host = "[" + host + "]"
+	}
+	if port := u.Port(); port != "" && port != "443" {
+		host += ":" + port
+	}
+	u.Host = host
 	return u, nil
 }
 
@@ -51,8 +62,8 @@ func hybrid(name string) *tls.Config {
 		CurvePreferences: []tls.CurveID{tls.X25519MLKEM768}, SessionTicketsDisabled: true}
 }
 
-func clientFor(u *url.URL, pin string) *http.Client {
-	config := hybrid(u.Hostname())
+func checkedTLS(name, pin string) *tls.Config {
+	config := hybrid(name)
 	config.InsecureSkipVerify = true
 	config.VerifyConnection = func(cs tls.ConnectionState) error {
 		if cs.Version != tls.VersionTLS13 || cs.DidResume || cs.CurveID != tls.X25519MLKEM768 || len(cs.PeerCertificates) == 0 {
@@ -64,13 +75,21 @@ func clientFor(u *url.URL, pin string) *http.Client {
 		}
 		roots := x509.NewCertPool()
 		roots.AddCert(leaf)
-		_, err := leaf.Verify(x509.VerifyOptions{DNSName: u.Hostname(), Roots: roots})
+		_, err := leaf.Verify(x509.VerifyOptions{DNSName: name, Roots: roots})
 		return err
 	}
-	transport := &http.Transport{TLSClientConfig: config, DisableCompression: true, TLSHandshakeTimeout: 8 * time.Second,
+	return config
+}
+
+func clientFor(u *url.URL, pin string) *http.Client {
+	config := checkedTLS(u.Hostname(), pin)
+	dialer := net.Dialer{Timeout: 2500 * time.Millisecond}
+	transport := &http.Transport{TLSClientConfig: config, DialContext: dialer.DialContext, DisableCompression: true, TLSHandshakeTimeout: 4 * time.Second,
 		MaxResponseHeaderBytes: 16384, IdleConnTimeout: 10 * time.Second}
 	return &http.Client{Transport: transport, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
 }
+
+var noRoute = errors.New("direct route unreachable before send")
 
 type httpStatus int
 
@@ -100,8 +119,16 @@ func post(ctx context.Context, server, path, pin, credential string, in, out any
 	if credential != "" {
 		req.Header.Set("X-Melody-Session", credential)
 	}
+	var connected atomic.Bool
+	trace := &httptrace.ClientTrace{GotConn: func(httptrace.GotConnInfo) { connected.Store(true) }}
+	req = req.WithContext(httptrace.WithClientTrace(req.Context(), trace))
 	res, err := client.Do(req)
 	if err != nil {
+		var op *net.OpError
+		var timed net.Error
+		if !connected.Load() && ctx.Err() == nil && (errors.As(err, &op) && op.Op == "dial" || errors.As(err, &timed) && timed.Timeout()) {
+			return nil, noRoute
+		}
 		return nil, err
 	}
 	defer res.Body.Close()
@@ -127,64 +154,115 @@ type relay struct {
 	PublicKey string `json:"publicKey"`
 }
 
-func (d *device) tunnel(ctx context.Context, parcel object) (string, error) {
-	if d.Relay == nil {
-		return "", invalid
-	}
-	u, err := endpoint(d.Relay.URL)
+type secureLink struct {
+	*tls.Conn
+	closeSocket func() error
+	origin      string
+	proof       []byte
+	signature   string
+}
+
+func (l *secureLink) verify(r *relay) bool {
+	return r != nil && l.origin == r.URL && validEC(r.PublicKey, l.proof, l.signature)
+}
+
+func openLink(ctx context.Context, address string, expected *device) (*secureLink, error) {
+	u, err := endpoint(address)
 	if err != nil {
-		return "", invalid
+		return nil, invalid
 	}
+	link := &secureLink{origin: u.String()}
 	client := clientFor(u, "")
 	defer client.CloseIdleConnections()
 	u.Scheme = "wss"
 	u.Path = "/v2/link"
 	ws, res, err := websocket.Dial(ctx, u.String(), &websocket.DialOptions{HTTPClient: client})
 	if err != nil {
-		return "", err
+		return nil, err
 	}
-	defer ws.CloseNow()
+	ok := false
+	defer func() {
+		if !ok {
+			ws.CloseNow()
+		}
+	}()
 	channel, err := exporter(res.TLS)
 	if err != nil {
-		return "", invalid
+		return nil, invalid
 	}
 	ws.SetReadLimit(2048)
 	hello := nonce()
 	if err = wsjson.Write(ctx, ws, object{"version": 2, "role": "link", "random": hello}); err != nil {
-		return "", err
+		return nil, err
 	}
 	kind, proof, err := ws.Read(ctx)
 	var answer struct {
 		Nonce     string `json:"nonce"`
 		Signature string `json:"signature"`
 	}
-	if err != nil || kind != websocket.MessageText || decode(proof, &answer) != nil || len(answer.Nonce) != 36 {
-		return "", invalid
+	if err != nil || kind != websocket.MessageText || decode(proof, &answer) != nil || len(answer.Nonce) != 36 || len(answer.Signature) != 128 {
+		return nil, invalid
 	}
-	raw, err := canonical(list{"melody-relay-v2", "relay", "link", hello, answer.Nonce, channel})
-	if err != nil || !validEC(d.Relay.PublicKey, raw, answer.Signature) {
-		return "", invalid
+	link.proof, err = canonical(list{"melody-relay-v2", "relay", "link", hello, answer.Nonce, channel})
+	link.signature = answer.Signature
+	if err != nil || expected != nil && !link.verify(expected.Relay) {
+		return nil, invalid
 	}
-	cert, err := x509.ParseCertificate(bytesOf(d.Certificate))
-	if err != nil {
-		return "", invalid
+	config := checkedTLS("tunnel.melody.invalid", "")
+	if expected != nil {
+		cert, err := x509.ParseCertificate(bytesOf(expected.Certificate))
+		if err != nil {
+			return nil, invalid
+		}
+		config = hybrid("tunnel.melody.invalid")
+		config.RootCAs = x509.NewCertPool()
+		config.RootCAs.AddCert(cert)
 	}
 	if err = wsjson.Write(ctx, ws, object{"ready": true}); err != nil {
-		return "", err
+		return nil, err
 	}
-	config := hybrid("tunnel.melody.invalid")
-	config.RootCAs = x509.NewCertPool()
-	config.RootCAs.AddCert(cert)
 	stream := websocket.NetConn(ctx, ws, websocket.MessageBinary)
 	ws.SetReadLimit(128 << 10)
-	inner := tls.Client(stream, config)
-	if err = inner.HandshakeContext(ctx); err != nil {
-		return "", err
+	link.Conn = tls.Client(stream, config)
+	if err = link.HandshakeContext(ctx); err != nil {
+		return nil, err
 	}
-	secure := inner.ConnectionState()
-	if _, err = exporter(&secure); err != nil || !secure.PeerCertificates[0].Equal(cert) {
+	secure := link.ConnectionState()
+	if _, err = exporter(&secure); err != nil || expected != nil && !bytes.Equal(secure.PeerCertificates[0].Raw, bytesOf(expected.Certificate)) {
+		return nil, invalid
+	}
+	link.closeSocket = ws.CloseNow
+	ok = true
+	return link, nil
+}
+
+func (l *secureLink) join(kind string, body, out any) error {
+	if err := writeFrame(l.Conn, object{"join": kind, "body": body}); err != nil {
+		return err
+	}
+	var response struct {
+		Status int
+		Value  json.RawMessage
+	}
+	if err := readLimitedFrame(l.Conn, &response, 65536); err != nil {
+		return err
+	}
+	if response.Status != 200 {
+		return httpStatus(response.Status)
+	}
+	return decode(response.Value, out)
+}
+
+func (d *device) tunnel(ctx context.Context, parcel object) (string, error) {
+	if d.Relay == nil {
 		return "", invalid
 	}
+	link, err := openLink(ctx, d.Relay.URL, d)
+	if err != nil {
+		return "", err
+	}
+	defer link.closeSocket()
+	inner := link.Conn
 	id := nonce()
 	if err = writeFrame(inner, object{"id": id, "packet": parcel}); err != nil {
 		return "", err
@@ -223,13 +301,14 @@ func writeFrame(stream io.Writer, value any) error {
 	return err
 }
 
-func readFrame(stream io.Reader, value any) error {
+func readFrame(stream io.Reader, value any) error { return readLimitedFrame(stream, value, maxPacket) }
+func readLimitedFrame(stream io.Reader, value any, limit uint32) error {
 	var header [4]byte
 	if _, err := io.ReadFull(stream, header[:]); err != nil {
 		return err
 	}
 	size := binary.BigEndian.Uint32(header[:])
-	if size == 0 || size > maxPacket-4 || (size+4)%4096 != 0 {
+	if size == 0 || size > limit-4 || (size+4)%4096 != 0 {
 		return invalid
 	}
 	data := make([]byte, size)

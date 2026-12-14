@@ -45,7 +45,7 @@ async function run() {
     publicKey: gateway.publicKey,
   }
   const engine = new Controlled()
-  const h = await harness(() => engine, { relay, requirePQ: true })
+  const h = await harness(() => engine, { relay, requirePQ: true, directOrigin: 'listen' })
   try {
     const u = h.owner
     await u.until(() => gateway.connected())
@@ -85,7 +85,12 @@ async function run() {
       await u.submit({ type: 'logout' })
     }
     const invite = h.server.issue('owner')
-    const boot = JSON.stringify({ server: h.url, code: invite.code, pin: invite.pin, name: '随行设备' })
+    const boot = JSON.stringify({
+      server: fixture ? relay.url : h.url,
+      code: invite.code,
+      pin: invite.pin,
+      name: '随行设备',
+    })
     if (fixture) {
       writeFileSync(fixture, boot, { mode: 0o600, flag: 'wx' })
       await new Promise<void>((resolve) => {
@@ -100,6 +105,10 @@ async function run() {
     for await (const line of createInterface({ input: process.stdin })) {
       const { cmd, run } = JSON.parse(line)
       if (cmd === 'end') break
+      if (cmd === 'gateway') {
+        process.stdout.write(JSON.stringify({ server: relay.url }) + '\n')
+        continue
+      }
       if (cmd === 'impostor' || cmd === 'restore') await replace(cmd === 'impostor')
       if (cmd === 'reconnected') {
         if (!reconnecting) throw new Error()

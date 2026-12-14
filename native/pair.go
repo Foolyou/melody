@@ -1,12 +1,15 @@
 package native
 
 import (
+	"bytes"
 	"context"
 	"crypto/ecdsa"
 	"crypto/elliptic"
 	"crypto/rand"
+	"crypto/tls"
 	"crypto/x509"
 	"encoding/json"
+	"net/netip"
 	"strings"
 	"time"
 
@@ -25,6 +28,38 @@ type device struct {
 	Route       string `json:"route"`
 	Certificate string `json:"certificate"`
 	Relay       *relay `json:"relay,omitempty"`
+}
+
+type directHint struct {
+	URL         string `json:"url"`
+	Certificate string `json:"certificate"`
+}
+
+func (hint *directHint) apply(d *device) error {
+	if hint == nil {
+		return nil
+	}
+	u, err := endpoint(hint.URL)
+	if err != nil || u.String() != hint.URL || d.Relay == nil || u.String() == d.Relay.URL {
+		return invalid
+	}
+	host := u.Hostname()
+	ip, err := netip.ParseAddr(host)
+	if host != "localhost" && (err != nil || !ip.IsPrivate() && !ip.IsLoopback() && !netip.MustParsePrefix("100.64.0.0/10").Contains(ip)) {
+		return invalid
+	}
+	cert, err := x509.ParseCertificate(bytesOf(hint.Certificate))
+	if err != nil {
+		return invalid
+	}
+	roots := x509.NewCertPool()
+	roots.AddCert(cert)
+	if _, err = cert.Verify(x509.VerifyOptions{DNSName: host, Roots: roots}); err != nil {
+		return invalid
+	}
+	d.Server = u.String()
+	d.Peer = certificateHash(cert)
+	return nil
 }
 
 type challenge struct {
@@ -94,14 +129,34 @@ func enroll(ctx context.Context, in input) output {
 	pin = strings.Join(groups, "-")
 	n := nonce()
 	var proof identityProof
-	state, err := post(ctx, u.String(), "/v3/identity", "", "", object{"purpose": "pair", "nonce": n}, &proof)
-	if err != nil {
-		return problem(503, "无法取得协调端证明。请核对地址、局域网权限、证书和服务版本。配对码未发送。")
+	var link *secureLink
+	var state tls.ConnectionState
+	hello := object{"purpose": "pair", "nonce": n}
+	if in.Remote {
+		link, err = openLink(ctx, u.String(), nil)
+		if err != nil {
+			return problem(503, "无法建立中继通道。请核对中继地址和服务状态。配对码未发送。")
+		}
+		defer link.closeSocket()
+		state = link.ConnectionState()
+		err = link.join("identity", hello, &proof)
+	} else {
+		var direct *tls.ConnectionState
+		direct, err = post(ctx, u.String(), "/v3/identity", "", "", hello, &proof)
+		if err == nil && direct != nil {
+			state = *direct
+		}
 	}
-	binding, err := exporter(state)
+	if err == httpStatus(429) {
+		return problem(429, "配对尝试过多，请稍后重试。配对码未发送。")
+	}
+	if err != nil {
+		return problem(503, "无法取得协调端证明。请核对配对方式、地址及证书。配对码未发送。")
+	}
+	binding, err := exporter(&state)
 	key, verifyErr := proof.validate(pin, n, binding)
-	if err != nil || verifyErr != nil {
-		return problem(403, "协调端身份、签名或连接不匹配。配对码未发送，请在电脑上核对指纹。")
+	if err != nil || verifyErr != nil || (link != nil && (!link.verify(proof.Statement.Relay) || !bytes.Equal(bytesOf(proof.Statement.Certificate), state.PeerCertificates[0].Raw))) {
+		return problem(403, "协调端或中继身份、签名、连接不匹配。配对码未发送，请从可信终端核对。")
 	}
 	peer := certificateHash(state.PeerCertificates[0])
 	signing, err := ecdsa.GenerateKey(elliptic.P384(), rand.Reader)
@@ -125,7 +180,16 @@ func enroll(ctx context.Context, in input) output {
 		return internalError
 	}
 	var response packet
-	if _, err = post(ctx, u.String(), "/v3/pair", peer, "", object{"nonce": n, "data": box}, &response); err != nil {
+	payload := object{"nonce": n, "data": box}
+	if link != nil {
+		err = link.join("pair", payload, &response)
+	} else {
+		_, err = post(ctx, u.String(), "/v3/pair", peer, "", payload, &response)
+	}
+	if err != nil {
+		if err == httpStatus(429) {
+			return problem(429, "配对请求过多，请稍后再试。")
+		}
 		if err == httpStatus(403) {
 			return problem(403, "配对码无效、已使用或已过期，请在可信设备重新生成。")
 		}
@@ -137,10 +201,11 @@ func enroll(ctx context.Context, in input) output {
 	var result struct {
 		Nonce string `json:"nonce"`
 		Body  struct {
-			User  object `json:"user"`
-			Seed  string `json:"seed"`
-			Route string `json:"route"`
-			Token string `json:"token"`
+			Direct *directHint `json:"direct,omitempty"`
+			User   object      `json:"user"`
+			Seed   string      `json:"seed"`
+			Route  string      `json:"route"`
+			Token  string      `json:"token"`
 		} `json:"body"`
 	}
 	if open(reply, "enroll-response", response.Data, &result) != nil || result.Nonce != n {
@@ -148,12 +213,19 @@ func enroll(ctx context.Context, in input) output {
 	}
 	b := result.Body
 	d := device{Version: 3, ID: field(b.User, "id"), Server: u.String(), Pin: pin, Peer: peer, Signing: enc.EncodeToString(private), Seed: b.Seed, Route: b.Route, Token: b.Token, Certificate: proof.Statement.Certificate, Relay: proof.Statement.Relay}
+	if link != nil {
+		d.Server = ""
+		d.Peer = ""
+		if err = b.Direct.apply(&d); err != nil {
+			return problem(503, "直连配置与已核验的协调端不匹配，请在管理端核对授权。")
+		}
+	}
 	if !d.valid() {
 		return internalError
 	}
-	return output{Code: 200, Device: &d, Value: b.User}
+	return output{Code: 200, Device: &d, Value: b.User, Remote: link != nil}
 }
 
 func (d *device) valid() bool {
-	return d != nil && d.Version == 3 && d.ID != "" && len(d.Pin) == 39 && len(bytesOf(d.Peer)) == 32 && len(bytesOf(d.Signing)) == 48 && len(bytesOf(d.Seed)) == 32 && len(bytesOf(d.Token)) == 32 && len(bytesOf(d.Route)) == 32
+	return d != nil && d.Version == 3 && d.ID != "" && len(d.Pin) == 39 && (d.Server != "" && len(bytesOf(d.Peer)) == 32 || d.Server == "" && d.Peer == "" && d.Relay != nil) && len(bytesOf(d.Signing)) == 48 && len(bytesOf(d.Seed)) == 32 && len(bytesOf(d.Token)) == 32 && len(bytesOf(d.Route)) == 32
 }

@@ -16,9 +16,11 @@ type input struct {
 	Call   object  `json:"call,omitempty"`
 	Scope  object  `json:"scope,omitempty"`
 	Remote bool    `json:"remote,omitempty"`
+	Mode   string  `json:"mode,omitempty"`
 }
 
 type output struct {
+	Remote       bool    `json:"remote"`
 	Code         int     `json:"code"`
 	Message      string  `json:"message,omitempty"`
 	Device       *device `json:"device,omitempty"`
@@ -36,7 +38,7 @@ var expired = problem(401, "配对已撤销或过期，请重新配对。")
 
 func (in input) run(ctx context.Context) output {
 	d := in.Device
-	if d == nil && in.Call == nil && !in.Remote {
+	if d == nil && in.Call == nil {
 		return enroll(ctx, in)
 	}
 	if !d.valid() || in.Call == nil {
@@ -46,22 +48,44 @@ func (in input) run(ctx context.Context) output {
 	if err != nil {
 		return problem(400, "操作与当前空间不匹配，请刷新。")
 	}
+	mode := in.Mode
+	if mode == "" {
+		if in.Remote {
+			mode = "relay"
+		} else {
+			mode = "auto"
+		}
+	}
+	if mode != "auto" && mode != "direct" && mode != "relay" {
+		return problem(400, "未知连接方式。")
+	}
+	remote := mode == "relay" || mode == "auto" && d.Server == ""
 	var response packet
-	if in.Remote {
+	if !remote {
+		if d.Server == "" {
+			return problem(503, "没有已核验的直连地址。")
+		}
+		_, err = post(ctx, d.Server, "/v3/packet", d.Peer, d.Token, parcel, &response)
+		if err == httpStatus(401) {
+			return expired
+		}
+		if err != nil {
+			if mode != "auto" || d.Relay == nil || !errors.Is(err, noRoute) {
+				return problem(503, "直连中断或身份验证失败。请核对证书和操作回执。")
+			}
+			remote = true
+		}
+	}
+	if remote {
+		if d.Relay == nil {
+			return problem(503, "没有已核验的中继。")
+		}
 		response.Data, err = d.tunnel(ctx, parcel)
 		if errors.Is(err, unavailable) {
 			return problem(502, "设备权限未确认，已隐藏工作内容。请切回直连核对。")
 		}
 		if err != nil {
 			return problem(503, "中继连接或身份验证失败。请切回直连核对原任务。")
-		}
-	} else {
-		_, err = post(ctx, d.Server, "/v3/packet", d.Peer, d.Token, parcel, &response)
-		if err == httpStatus(401) {
-			return expired
-		}
-		if err != nil {
-			return problem(503, "无法验证直连。请检查网络和协调端证书，操作结果待核对。")
 		}
 	}
 	var reply struct {
@@ -72,7 +96,7 @@ func (in input) run(ctx context.Context) output {
 	if open(d.Seed, "client-v3-response", response.Data, &reply) != nil || reply.Nonce != n || reply.Code < 200 || reply.Code > 599 || reply.Value == nil {
 		return internalError
 	}
-	result := output{Code: reply.Code, Value: reply.Value}
+	result := output{Code: reply.Code, Value: reply.Value, Remote: remote}
 	if reply.Code == 401 {
 		return expired
 	}
@@ -92,7 +116,7 @@ func (in input) run(ctx context.Context) output {
 			intended = fingerprint(d.Relay)
 		}
 		result.RelayChanged = field(security, "relayPin") != intended
-		if result.RelayChanged && in.Remote {
+		if result.RelayChanged && remote {
 			return problem(502, "中继配置已变更。请从直连网络重新核对。")
 		}
 	}
