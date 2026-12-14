@@ -3,6 +3,7 @@ import assert from 'node:assert/strict'
 import { mkdtempDisposableSync } from 'node:fs'
 import { join } from 'node:path'
 import { tmpdir } from 'node:os'
+import { Registry } from '../src/server/registry.js'
 import { ticket, Vault, id } from '../src/storage.js'
 import { identity, SignedStream } from '../src/security/identity.js'
 import { clientKeys, pack, unpack, open, seal, importRoot, authorize } from '../src/security/channel.js'
@@ -149,4 +150,53 @@ test('审批签名只覆盖屏幕上的操作，变更后需重新核对', async
   assert.equal(runtime.controls.length, 0)
   await u.action(input.action)
   await u.until(() => runtime.controls.length === 1)
+})
+
+test('旧设备升级中断后仅原凭据可以继续，不能用原令牌替换密钥或恢复权限', async (t) => {
+  const h = await harness(() => new Controlled())
+  t.after(() => h.close())
+  const name = '升级样本'
+  const initial = await h.register(name)
+  await h.approve(initial.id)
+  initial.close()
+  await h.owner.until((v) => !v.space.machines[0]!.online)
+  const manager = new Vault(join(h.root, name), undefined, true)
+  const registration = manager.get<{ id: string; space: string; origin: string; token: string }>(
+    'registration',
+  )!
+  const { token, origin, id: node, space } = registration
+  const seed = ticket()
+  manager.remove('identity:v1')
+  const keys = identity(manager).publicKeys
+  manager.put('registration', { id: node, origin, token, space, seed })
+  manager.close()
+  await h.restart(async () => {
+    const db = new Vault(h.config.dir, undefined, true)
+    const registry = new Registry(db)
+    const directory = registry.data()
+    db.put('directory', {
+      ...directory,
+      keys: directory.keys.map(({ token, node, space }) => ({ token, node, space })),
+    })
+    db.close()
+  })
+  const upgrade = (body: unknown) => h.owner.fetch('/api/upgrade', body)
+  assert.equal((await upgrade({ token, keys })).code, 400)
+  assert.equal((await upgrade({ token, keys, seed })).code, 200)
+  assert.equal((await upgrade({ token, keys, seed: ticket() })).code, 403)
+  const other = new Vault(join(h.root, 'other'))
+  const changed = identity(other).publicKeys
+  other.close()
+  assert.equal((await upgrade({ token, keys: changed, seed })).code, 403)
+  const fresh = await h.register(name)
+  assert.equal(fresh.id, initial.id)
+  const device = (await h.owner.view()).space.machines[0]!
+  assert.ok(device.fingerprint)
+  assert.equal(device.allowModel, false)
+  assert.equal(device.approved, false)
+  await h.approve(node)
+  assert.equal((await upgrade({ token, keys, seed })).code, 200)
+  assert.ok((await h.owner.view()).space.machines[0]!.approved)
+  await h.owner.action({ type: 'revokeNode', node })
+  assert.notEqual((await upgrade({ token, keys, seed })).code, 200)
 })

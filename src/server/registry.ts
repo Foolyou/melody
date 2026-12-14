@@ -201,17 +201,21 @@ export class Registry {
       .map(({ user, publicKey, expires }) => ({ id: user.id, publicKey, expires }))
   }
 
-  upgrade(token: string, keys: Pair) {
+  upgrade(token: string, keys: Pair, seed: string) {
     verifyPair(keys)
     return this.db.atomic(() => {
       const d = this.data()
-      const x = known(d.keys, (k) => k.token === hash(token) && !k.keys)
+      const x = known(d.keys, (k) => k.token === hash(token))
       const space = this.space(x.space)
       const m = known(space.machines, (m) => !m.revoked && m.id === x.node)
+      if (x.keys) {
+        requireThat(canonical(x.keys) === canonical(keys) && x.seed === seed, '登记信息不匹配', 403)
+        return { id: x.node, space: x.space, token, seed }
+      }
       m.approved = m.allowModel = m.allowNative = false
       m.fingerprint = verificationCode(canonical(keys))
       x.keys = keys
-      x.seed = ticket()
+      x.seed = seed
       this.save(space)
       this.store(d)
       return { id: x.node, space: x.space, token, seed: x.seed }

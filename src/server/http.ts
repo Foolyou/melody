@@ -180,8 +180,15 @@ export async function startServer(options: Options) {
       requireThat(recent.length < 8, '配对尝试过多，请稍后重试', 429)
       failures.set(source, [...recent, Date.now()])
       if (path === '/api/upgrade') {
-        const input = await read(req, z.strictObject({ token: z.string().length(43), keys: publicPair }))
-        const result = registry.upgrade(input.token, input.keys)
+        const input = await read(
+          req,
+          z.strictObject({
+            token: z.string().length(43),
+            keys: publicPair,
+            seed: z.string().regex(/^[\w-]{43}$/),
+          }),
+        )
+        const result = registry.upgrade(input.token, input.keys, input.seed)
         failures.delete(source)
         refresh(result.space)
         return json(res, { ...result, coordinator: signing.publicKeys })

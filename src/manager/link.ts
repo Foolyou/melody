@@ -9,7 +9,7 @@ import { stream, maxFrame } from '../security/stream.js'
 import { identity, publicPair, verifyPair, type Pair } from '../security/identity.js'
 import { verificationCode } from '../security/verify.js'
 import { canonical } from '../security/intent.js'
-import { hash, keyDirectory, Vault } from '../storage.js'
+import { hash, keyDirectory, Vault, ticket } from '../storage.js'
 import { origin, type Relay } from '../relay/wire.js'
 import { tlsPolicy } from '../tls-policy.js'
 import { Codex } from './codex.js'
@@ -41,9 +41,9 @@ type Options = Environment & {
   status?: (value: string) => void
 }
 
-function register(options: Options, keys: Pair, code?: string, token?: string) {
+function register(options: Options, keys: Pair, code?: string, token?: string, seed?: string) {
   const form = token
-    ? { token, keys }
+    ? { token, keys, seed }
     : pairing.extend({ keys: publicPair }).parse({ name: options.name, code, keys })
   return new Promise<Credentials>((resolve, reject) => {
     const req = request(
@@ -120,14 +120,23 @@ export async function startManager(options: Options) {
     worker = new Worker(db, engine, { ...options, roots })
     if (!registration?.coordinator) {
       if (!registration) requireThat(options.enroll, '请先配对设备')
+      if (registration && !registration.seed) {
+        registration = { ...registration, seed: ticket() }
+        db.put(key, registration)
+      }
       const result = await register(
         options,
         signing.publicKeys,
         registration ? undefined : await options.enroll!(),
         registration?.token,
+        registration?.seed,
       )
       requireThat(
-        !registration || (registration.id === result.id && registration.space === result.space),
+        !registration ||
+          (registration.id === result.id &&
+            registration.space === result.space &&
+            registration.token === result.token &&
+            registration.seed === result.seed),
         '旧设备登记与当前协调端不符',
       )
       verifyPair(result.coordinator)
