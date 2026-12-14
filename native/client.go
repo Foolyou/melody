@@ -117,7 +117,7 @@ func (in input) run(ctx context.Context) output {
 		}
 		result.RelayChanged = field(security, "relayPin") != intended
 		if result.RelayChanged && remote {
-			return problem(502, "中继配置已变更。请从直连网络重新核对。")
+			return output{Code: 502, Message: "中继配置已变更。请从直连网络重新核对。", RelayChanged: true}
 		}
 	}
 	return result

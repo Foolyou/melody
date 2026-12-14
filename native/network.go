@@ -81,9 +81,9 @@ func checkedTLS(name, pin string) *tls.Config {
 	return config
 }
 
-func clientFor(u *url.URL, pin string) *http.Client {
+func clientFor(u *url.URL, pin string, dialTimeout time.Duration) *http.Client {
 	config := checkedTLS(u.Hostname(), pin)
-	dialer := net.Dialer{Timeout: 2500 * time.Millisecond}
+	dialer := net.Dialer{Timeout: dialTimeout}
 	transport := &http.Transport{TLSClientConfig: config, DialContext: dialer.DialContext, DisableCompression: true, TLSHandshakeTimeout: 4 * time.Second,
 		MaxResponseHeaderBytes: 16384, IdleConnTimeout: 10 * time.Second}
 	return &http.Client{Transport: transport, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
@@ -103,7 +103,7 @@ func post(ctx context.Context, server, path, pin, credential string, in, out any
 	if err != nil {
 		return nil, err
 	}
-	client := clientFor(u, pin)
+	client := clientFor(u, pin, 1500*time.Millisecond)
 	defer client.CloseIdleConnections()
 	body, err := json.Marshal(in)
 	if err != nil {
@@ -172,7 +172,7 @@ func openLink(ctx context.Context, address string, expected *device) (*secureLin
 		return nil, invalid
 	}
 	link := &secureLink{origin: u.String()}
-	client := clientFor(u, "")
+	client := clientFor(u, "", 8*time.Second)
 	defer client.CloseIdleConnections()
 	u.Scheme = "wss"
 	u.Path = "/v2/link"

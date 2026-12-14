@@ -1,9 +1,13 @@
 package native
 
 import (
+	"crypto/tls"
 	"encoding/json"
 	"net"
+	"net/http"
+	"net/http/httptest"
 	"strings"
+	"sync/atomic"
 	"testing"
 )
 
@@ -38,6 +42,20 @@ func TestRelayEnrollmentAndRouting(t *testing.T) {
 	q.Device = &d
 	d.Peer = enc.EncodeToString(random(32))
 	exchange(t, q, 503)
+	var delivered atomic.Int32
+	dropped := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		delivered.Add(1)
+		panic(http.ErrAbortHandler)
+	}))
+	dropped.TLS = &tls.Config{MinVersion: tls.VersionTLS13, CurvePreferences: []tls.CurveID{tls.X25519MLKEM768}}
+	dropped.StartTLS()
+	defer dropped.Close()
+	d.Server = dropped.URL
+	d.Peer = certificateHash(dropped.Certificate())
+	exchange(t, q, 503)
+	if delivered.Load() != 1 {
+		t.Fatal("ambiguous delivery was retried")
+	}
 	d.Peer = result.Device.Peer
 	closed, err := net.Listen("tcp4", "127.0.0.1:0")
 	if err != nil {

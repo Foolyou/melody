@@ -3,6 +3,18 @@ import Security
 @testable import Melody
 
 final class ClientTests: XCTestCase {
+    func testRoutingSurvivesLockAndStopsUsingAChangedRelay() throws {
+        var saved = Profile(credential: Data(), remote: true)
+        XCTAssertEqual(saved.mode, .relay)
+        saved.remote = false
+        XCTAssertEqual(saved.mode, .auto)
+        saved.route = .auto
+        saved.relaySuspended = true
+        let restored = try JSONDecoder().decode(Profile.self, from: JSONEncoder().encode(saved))
+        XCTAssertEqual(restored.mode, .auto)
+        XCTAssertEqual(restored.requestMode, .direct)
+    }
+
     func testKeychainStoresReceiptsWithoutCloudSyncAndRemovesThem() throws {
         let keychain = Keychain()
         let item = UUID().uuidString

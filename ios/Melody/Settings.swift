@@ -56,7 +56,7 @@ struct Settings: View {
                     .pickerStyle(.segmented)
                     .disabled(store.busy)
                     .accessibilityIdentifier("route")
-                    if store.mode == .auto {
+                    if store.mode == .auto && !store.relayChanged {
                         Text("优先直连，不可达时自动使用中继。").font(.footnote).foregroundStyle(.secondary)
                     }
                 }

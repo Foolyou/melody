@@ -20,6 +20,8 @@ struct Profile: Codable {
     let credential: Data
     var remote = false
     var route: RouteMode?
+    var relaySuspended: Bool?
+    var requestMode: RouteMode { relaySuspended == true ? .direct : mode }
     var mode: RouteMode { route ?? (remote ? .relay : .auto) }
     var space = ""
     var id: String { identity["id"] as? String ?? "" }
@@ -136,7 +138,7 @@ enum Client {
     }
 
     static func call(_ profile: Profile, _ call: Fields, scope: Fields? = nil) async -> Reply {
-        var fields: Fields = ["device": profile.identity, "mode": profile.mode.rawValue, "call": call]
+        var fields: Fields = ["device": profile.identity, "mode": profile.requestMode.rawValue, "call": call]
         fields["scope"] = scope
         return await exchange(fields)
     }

@@ -43,7 +43,7 @@ final class Store {
     private(set) var waiting = ""
     private(set) var busy = false
     private(set) var online = false
-    private(set) var relayChanged = false
+    var relayChanged: Bool { profile?.relaySuspended == true }
     private(set) var ready = false
     var path: [String] = []
     var page = Page.inbox
@@ -215,7 +215,6 @@ final class Store {
         path = []
         page = .inbox
         target = ""
-        relayChanged = false
         if foreground { activate() }
         else { try? finishRemoval() }
     }
@@ -233,6 +232,12 @@ final class Store {
         } else if response.code >= 500 {
             online = false
             connection = response.message
+            if response.relayChanged, var next = profile {
+                next.relaySuspended = true
+                profile = next
+                do { try credentials.save("account", next) }
+                catch { connection = "中继已变更，无法保存停用状态。请解锁设备并核对身份。" }
+            }
             if response.code != 502 && !remote { return }
         } else {
             error = response.message
@@ -266,13 +271,14 @@ final class Store {
             scope = raw
             board = state
             activeRelay = reply.viaRelay
-            relayChanged = reply.relayChanged
             target = state.space.id
             online = true
             waiting = ""
             connection = ""
-            if profile?.space != target, var next = profile {
+            if profile?.space != target || relayChanged != reply.relayChanged, var next = profile {
                 next.space = target
+                next.relaySuspended = reply.relayChanged
+                if reply.relayChanged { profile = next }
                 try credentials.save("account", next)
                 profile = next
             }
