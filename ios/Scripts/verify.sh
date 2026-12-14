@@ -26,12 +26,22 @@ echo "Device target archived without a signing identity"
 xcrun simctl boot "$udid"
 xcrun simctl bootstatus "$udid" -b >/dev/null
 
+mobile_tests() {
+  local appearance="$1" selection="$2" minimum="$3"
+  local test_bundle="$sandbox/$appearance.xcresult"
+  echo "Testing iOS appearance: $appearance"
+  xcrun simctl ui "$udid" appearance "$appearance"
+  run_xcode test -configuration Debug -destination "platform=iOS Simulator,id=$udid" -derivedDataPath "$sandbox/Simulator" -parallel-testing-enabled NO -enableCodeCoverage NO -resultBundlePath "$test_bundle" "$selection" MELODY_SIMULATOR_FIXTURE="$fixture" 'SWIFT_ACTIVE_COMPILATION_CONDITIONS=DEBUG MELODY_TEST'
+  xcrun xcresulttool get test-results summary --path "$test_bundle" | python3 -c 'import json,sys; s=json.load(sys.stdin); count=s["passedTests"]; print("XCTest passed:",count); assert s["failedTests"]==0 and count>=int(sys.argv[1]) and s["skippedTests"]==0' "$minimum"
+  xcrun xcresulttool export attachments --path "$test_bundle" --output-path "$sandbox/$appearance" >/dev/null
+  python3 ios/Scripts/screens.py "$sandbox/$appearance" "$out" "$appearance"
+}
+
 echo "Testing native iOS app against an isolated service"
 start_service
-run_xcode test -configuration Debug -destination "platform=iOS Simulator,id=$udid" -derivedDataPath "$sandbox/Simulator" -parallel-testing-enabled NO -enableCodeCoverage NO -resultBundlePath "$sandbox/Test.xcresult" MELODY_SIMULATOR_FIXTURE="$fixture" 'SWIFT_ACTIVE_COMPILATION_CONDITIONS=DEBUG MELODY_TEST'
-xcrun xcresulttool get test-results summary --path "$sandbox/Test.xcresult" | python3 -c 'import json,sys; s=json.load(sys.stdin); count=s["passedTests"]; print("XCTest passed:",count); assert s["failedTests"]==0 and count>=7 and s["skippedTests"]==0'
-xcrun xcresulttool export attachments --path "$sandbox/Test.xcresult" --output-path "$sandbox/attachments" >/dev/null
-python3 ios/Scripts/screens.py "$sandbox/attachments" "$out"
+dark="MelodyUITests/MobileTests/testDarkPairing"
+mobile_tests light "-skip-testing:$dark" 7
+mobile_tests dark "-only-testing:$dark" 1
 
 echo "Preparing release simulator app"
 run_xcode build -configuration Release -destination "platform=iOS Simulator,id=$udid" -derivedDataPath "$sandbox/Simulator"

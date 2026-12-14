@@ -1,25 +1,71 @@
 import XCTest
+import UIKit
 
 final class MobileTests: XCTestCase {
     @MainActor
-    func testMobileWorkspace() throws {
-        #if MELODY_TEST && targetEnvironment(simulator)
+    private func capture(_ app: XCUIApplication, _ name: String, dark: Bool? = nil) throws {
+        XCTAssertFalse(app.descendants(matching: .any).matching(identifier: "current-route").firstMatch.exists)
+        XCTAssertFalse(app.segmentedControls["route"].exists)
+        XCTAssertFalse(app.buttons["logout"].exists)
+        let png = XCUIScreen.main.screenshot().pngRepresentation
+        if let dark {
+            let frame = try XCTUnwrap(UIImage(data: png)?.cgImage)
+            let area = CGRect(x: 0, y: CGFloat(frame.height) * 0.22,
+                              width: CGFloat(frame.width) / 2, height: CGFloat(frame.height) * 0.34)
+            let panel = try XCTUnwrap(frame.cropping(to: area))
+            let space = try XCTUnwrap(CGColorSpace(name: CGColorSpace.sRGB))
+            let context = try XCTUnwrap(CGContext(data: nil, width: panel.width, height: panel.height,
+                                                  bitsPerComponent: 8, bytesPerRow: panel.width * 4, space: space,
+                                                  bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue))
+            context.draw(panel, in: CGRect(x: 0, y: 0, width: CGFloat(panel.width), height: CGFloat(panel.height)))
+            let bytes = try XCTUnwrap(context.data?.assumingMemoryBound(to: UInt8.self))
+            var background = 0, fill = 0, ink = 0
+            for row in 0..<panel.height {
+                let edge = Int(bytes[(row * panel.width + panel.width / 30) * 4])
+                if (dark ? edge < 50 : edge > 220) { background += 1 }
+            }
+            for i in stride(from: 0, to: panel.width * panel.height * 4, by: 4) where bytes[i] <= 5 {
+                let green = Int(bytes[i + 1]), blue = Int(bytes[i + 2])
+                if abs(green - 157) <= 5 && abs(blue - 212) <= 5 { fill += 1 }
+                if abs(green - 36) <= 5 && abs(blue - 64) <= 5 { ink += 1 }
+            }
+            XCTAssertGreaterThan(background, panel.height * 9 / 10, "\(name) background \(background)")
+            XCTAssertGreaterThan(fill, 5000, "\(name) fill \(fill)")
+            XCTAssertGreaterThan(ink, 20, "\(name) ink \(ink)")
+        }
+        let image = XCTAttachment(data: png, uniformTypeIdentifier: "public.png")
+        image.name = name
+        image.lifetime = .keepAlways
+        add(image)
+    }
+
+    @MainActor
+    private func launchPairing(dark: Bool) throws -> XCUIApplication {
         continueAfterFailure = false
-        let originalAppearance = XCUIDevice.shared.appearance
-        defer { XCUIDevice.shared.appearance = originalAppearance }
-        XCUIDevice.shared.appearance = .light
         let app = XCUIApplication()
         app.launchArguments = ["-AppleLanguages", "(zh-Hans)", "-AppleLocale", "zh_CN"]
         app.launch()
-        func artifact(_ label: String) {
-            XCTAssertFalse(app.descendants(matching: .any).matching(identifier: "current-route").firstMatch.exists)
-            XCTAssertFalse(app.segmentedControls["route"].exists)
-            XCTAssertFalse(app.buttons["logout"].exists)
-            let image = XCTAttachment(data: XCUIScreen.main.screenshot().pngRepresentation, uniformTypeIdentifier: "public.png")
-            image.name = label
-            image.lifetime = .keepAlways
-            add(image)
-        }
+        let pair = app.buttons["pair"]
+        XCTAssertTrue(pair.waitForExistence(timeout: 25))
+        XCTAssertFalse(pair.isEnabled)
+        try capture(app, dark ? "09-ios-dark" : "01-pairing", dark: dark)
+        app.terminate()
+        return app
+    }
+
+    @MainActor
+    func testDarkPairing() throws {
+        #if MELODY_TEST && targetEnvironment(simulator)
+        _ = try launchPairing(dark: true)
+        #else
+        throw XCTSkip("请通过隔离的模拟器验收脚本运行此用例。")
+        #endif
+    }
+
+    @MainActor
+    func testMobileWorkspace() throws {
+        #if MELODY_TEST && targetEnvironment(simulator)
+        let app = try launchPairing(dark: false)
         func state() -> String {
             var signals: [String] = []
             for (key, value) in [
@@ -64,32 +110,21 @@ final class MobileTests: XCTestCase {
             }
             element.tap()
         }
-        let pair = app.buttons["pair"]
-        expect(pair, "initial")
-        XCTAssertFalse(pair.isEnabled)
-        artifact("01-pairing")
-        app.terminate()
-        XCUIDevice.shared.appearance = .dark
-        app.launch()
-        expect(pair, "dark-pairing")
-        XCTAssertFalse(pair.isEnabled)
-        artifact("09-ios-dark")
-        app.terminate()
-        XCUIDevice.shared.appearance = .light
         app.launchArguments.append("--fixture")
         app.launch()
+        let pair = app.buttons["pair"]
         tap(pair, "pair")
         let inbox = app.navigationBars["会话"]
         expect(inbox, "inbox")
-        artifact("02-inbox")
+        try capture(app, "02-inbox")
         tap(app.tabBars.buttons["待办"], "pending")
-        artifact("03-pending")
+        try capture(app, "03-pending")
         let pending = app.buttons.matching(NSPredicate(format: "label CONTAINS %@", "地图搜索体验")).firstMatch
         tap(pending, "session")
         expect(app.buttons["approve"], "approval")
         XCTAssertFalse(app.staticTexts["work-info"].exists)
         XCTAssertFalse(app.descendants(matching: .any).matching(identifier: "composer").firstMatch.exists)
-        artifact("04-approval")
+        try capture(app, "04-approval")
         tap(app.buttons["approve"], "approve")
         let confirm = app.buttons.matching(NSPredicate(format: "identifier == %@ OR label == %@", "confirm-operation", "确认执行")).firstMatch
         tap(confirm, "confirm")
@@ -121,7 +156,7 @@ final class MobileTests: XCTestCase {
         expect(connection("中继连接"), "switched")
         XCTAssertTrue(relayOnly.isSelected)
         tap(app.tabBars.buttons["Bot"], "bots")
-        artifact("05-bots")
+        try capture(app, "05-bots")
         tap(app.tabBars.buttons["会话"], "inbox")
         expect(inbox, "inbox")
         tap(app.buttons["new"], "create menu", scroll: false)
