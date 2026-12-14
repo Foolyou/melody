@@ -1,0 +1,54 @@
+# 在 iPhone 上使用 Melody
+
+本版先支持 iOS 17 及以上版本，界面用 SwiftUI 构建。配对、签名和传输由应用内的 Go 模块完成。手机只承担 Client 职责。执行设备保留本机的 Codex 账号和执行权。
+
+## 选择构建方式
+
+| 目标 | 入口 | 需要的条件 |
+| --- | --- | --- |
+| 检查提交能否构建 | [Melody checks](https://github.com/Foolyou/melody/actions) 的 `ios` 作业 | 公开仓库使用标准 `macos-26` 运行器，无需 Apple 签名凭据 |
+| 在模拟器体验 | 下载通过检查的 `Melody-iOS` 构建产物，解压其中的 `Melody-simulator-arm64.zip` | Apple 芯片 Mac、Xcode 和已启动的 iPhone 模拟器 |
+| 在自己的 iPhone 调试 | 在 Xcode 打开 [Melody.xcodeproj](../ios/Melody.xcodeproj)，签名并运行 | Apple 芯片 Mac、Xcode、Go、自己的开发团队和已配对的 iPhone |
+| 分发给测试人员 | 另行配置受控的 Apple 签名与分发流程 | TestFlight 需要符合条件的开发者计划，本仓库没有自动发布流程 |
+
+GitHub 将公开仓库的[标准托管运行器](https://docs.github.com/en/actions/reference/runners/github-hosted-runners)列为[免费计算资源](https://docs.github.com/en/billing/concepts/product-billing/github-actions)。更大型运行器、私有仓库和产物存储的计费边界不同。构建产物仅保留两天。设备目标的 `Melody-device-unsigned.zip` 供核对编译结果，缺少设备签名和描述文件，不能直接安装在手机上。
+
+[Apple 账号个人开发团队](https://developer.apple.com/support/compare-memberships/)支持在自己的设备上开发测试，免费描述文件有效期为七天，过期后需重新签名安装。不要把 Apple 账号密码、签名私钥、描述文件或 App Store Connect 密钥放进本仓库、PR、构建参数或日志。
+
+## 模拟器
+
+从可信分支核对构建版本。先按[本机启动](../README.md#在-windows-本机启动)运行服务。在 Mac 上可在同机通过回环地址连接。其他设备使用明确指定的可达地址。
+
+在解压应用包的目录执行以下命令。若有多台模拟器，请指定目标模拟器。
+
+```sh
+xcrun simctl install booted Melody.app
+xcrun simctl launch booted app.melody.ios
+```
+
+## 真机开发签名
+
+1. 在 Apple 芯片 Mac 安装带 iOS SDK 的 Xcode 26 和 Go 1.27.5。首次编译需取得 `native/go.sum` 固定的模块。工程通过构建阶段按目标平台编译静态库和应用图标。若从压缩包还原源码，确认 `ios/Scripts/cc.sh` 可执行。
+2. 打开 `ios/Melody.xcodeproj`，选择 Melody 方案及应用目标。在 Signing & Capabilities 中启用自动签名，使用自己的开发团队和可用的独立 Bundle Identifier。仅在本地配置。修改身份会影响钥匙串访问，可能需要重新配对。
+3. 在 Xcode 选择接入的 iPhone。按系统提示完成配对与开发者模式设置，然后运行应用。首次连接时允许本地网络访问。使用手机可直达的 HTTPS 地址，证书须覆盖这个地址。不要把手机的回环地址当作电脑。
+4. 从可信终端核对协调端指纹和限时配对码。不要在中继、网页或第三方的输入框填写这些信息。参照[首次配对与会话操作](../README.md#从手机接着做)。
+
+## 从源码验收
+
+在仓库根目录准备 Node.js、Git、Go 和 Xcode。自动测试创建隔离的临时目录、合成项目、本地服务与一次性模拟器。运行结束后清理专用实例。Mac 需装有支持 iPhone 17 的 iOS 模拟器运行时。
+
+```sh
+npm ci --ignore-scripts
+npm run verify
+bash ios/Scripts/verify.sh
+```
+
+- `npm run verify` 运行 TypeScript 服务测试和 Go 原生通信联调，覆盖真实客户端协议、拒绝错误身份、确认成员、Space 隔离、撤权、操作去重和回执。
+- `verify.sh` 编译设备 Release 目标，运行单元和界面测试，再构建独立的模拟器 Release 包并检查应用内是否混入测试材料。公开产物只包括两个应用压缩包和通过允许名单选取的合成页面截图。原始测试结果、临时身份和调试应用保留在隔离目录内并随测试清除。
+- 真机签名、钥匙串与本地网络提示、锁屏切换、蜂窝网络和真实模型任务需要分别记录。不能用模拟器结果替代真机验收。
+
+## 故障处理
+
+- **核验失败。** 确认电脑的监听地址、证书覆盖范围、时间和服务版本。只从可信终端读取协调端指纹。首次请求只发送随机挑战，核验协调端双签名和连接绑定后才发送加密的配对材料。
+- **连接中断。** 先在「管理 → 操作回执」查是否已记录，再查原会话与执行设备。中继异常时回到可达的可信网络，切回直连核对。请勿关闭证书校验或重复批准。
+- **换机或撤权。** 在管理端撤销旧身份，重新邀请新设备。仅移除本机凭据不能撤销服务器上的旧权限。换机、证书轮换和中继配置变化均不应自动接受新身份。

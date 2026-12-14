@@ -1,5 +1,7 @@
 # MVP 早期验收记录
 
+> 历史实测。浏览器交付已在 [#19](https://github.com/Foolyou/melody/issues/19) 停用。此页保留旧版本和当时的操作证据，当前安装与测试请使用[原生 iOS 入口](ios.md)。
+
 安全架构变更后的六项场景、设备签名、中继、密钥恢复与当前缺口见[加密与跨端验收](security-verification.md)。以下结果只对应下文标注的早期提交。
 
 2026 年 12 月 14 日，开发分支 `codex/melody-mvp`。对应[总览 #3](https://github.com/Foolyou/melody/issues/3) 和 [MVP 需求基准 a7e4c94](https://github.com/Foolyou/melody/wiki/MVP-需求基准/a7e4c94c2c000296510a6d4d7cba13b19d5dece4)。各项注明实际受测版本。合入情况以 PR 为准。

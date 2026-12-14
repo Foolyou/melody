@@ -1,5 +1,7 @@
 # 中继安全验收
 
+> 历史实测。浏览器交付已在 [#19](https://github.com/Foolyou/melody/issues/19) 停用。此页保留旧版本和当时的操作证据，当前安装与测试请使用[原生 iOS 入口](ios.md)。
+
 2026 年 12 月 14 日。对应[中继安全与恶意转发验收](https://github.com/Foolyou/melody/wiki/中继安全与恶意转发验收/c523dbb582bc052538469c87ac510bd0269a369f)、[#18](https://github.com/Foolyou/melody/issues/18)、[MVP 总览](https://github.com/Foolyou/melody/issues/3) 与 [PR #17](https://github.com/Foolyou/melody/pull/17)。应用实现为 [151d005](https://github.com/Foolyou/melody/commit/151d005)。[c6fe5fe](https://github.com/Foolyou/melody/tree/c6fe5fed49c8e3154e16d24972626fba754dda0d) 补齐隔离中继与审计测试。[3ea3f05](https://github.com/Foolyou/melody/commit/3ea3f05bfb27b24a1cfef4f7c771a9366e86d274) 加强停机时序与回执断言，保留原超时时限。最近一次托管检查结果以 PR 对应提交为准。
 
 **实测结论。** 保持地址和 HTTPS 证书不变、只替换中继身份时，协调端、Manager 和浏览器拒绝该路径。持有正确中继身份的转发者可以制造断线和结果不确定。隔离测试没有接受被修改的批准、重复执行已经处理的指令或把缺失回执显示为执行成功。

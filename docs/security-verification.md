@@ -1,5 +1,7 @@
 # 加密与跨端验收
 
+> 历史实测。浏览器交付已在 [#19](https://github.com/Foolyou/melody/issues/19) 停用。此页保留旧版本和当时的操作证据，当前安装与测试请使用[原生 iOS 入口](ios.md)。
+
 > 本页保留 162a220 及更早版本的实测记录。后续版本已更换中继协议、配对流程和审计方式。当前操作见[密钥、中继与恢复](security.md)，新增实测见[中继安全验收](relay-verification.md)。
 
 2026 年 12 月 14 日。对应 [#18](https://github.com/Foolyou/melody/issues/18)、[安全与信任边界](https://github.com/Foolyou/melody/wiki/安全与信任边界/f03652e7e69ac0799bde7fba12ee20ea01c369fa) 和 [MVP 版本验收](https://github.com/Foolyou/melody/wiki/MVP-需求基准/f03652e7e69ac0799bde7fba12ee20ea01c369fa#版本验收)。本页记录 [PR #17](https://github.com/Foolyou/melody/pull/17) 开发分支的结果，合入状态以 PR 为准。[旧版验收](verification.md)保留桌面接管、文件审批与早期性能对照。
