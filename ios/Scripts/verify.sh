@@ -17,7 +17,6 @@ verify_architecture() {
   xcrun vtool -show-build "$1/Melody" | grep platform
 }
 
-xcrun simctl boot "$udid"
 if [ "$mode" = full ]; then
   run_xcode archive -configuration Release -destination 'generic/platform=iOS' -derivedDataPath "$sandbox/Device" -archivePath "$sandbox/Melody.xcarchive" CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO
   device="$sandbox/Melody.xcarchive/Products/Applications/Melody.app"
@@ -25,8 +24,20 @@ if [ "$mode" = full ]; then
   test ! -e "$device/embedded.mobileprovision"
   verify_architecture "$device"
   echo "Device target archived without a signing identity"
+else
+  fixture=""
+fi
+
+sim_args=(-configuration Debug -destination "platform=iOS Simulator,id=$udid" -derivedDataPath "$sandbox/Simulator" -enableCodeCoverage NO MELODY_SIMULATOR_FIXTURE="$fixture" 'SWIFT_ACTIVE_COMPILATION_CONDITIONS=DEBUG MELODY_TEST')
+action=test
+boot_started="$SECONDS"
+xcrun simctl boot "$udid"
+if [ "$mode" = smoke ]; then
+  run_xcode build-for-testing "${sim_args[@]}"
+  action=test-without-building
 fi
 xcrun simctl bootstatus "$udid" -b >/dev/null
+echo "Simulator and $mode prerequisites ready in $((SECONDS - boot_started))s"
 
 mobile_tests() {
   local appearance="$1" minimum="$2" variant="$3"
@@ -34,7 +45,7 @@ mobile_tests() {
   local test_bundle="$sandbox/$appearance.xcresult"
   echo "Testing iOS appearance: $appearance"
   xcrun simctl ui "$udid" appearance "$appearance"
-  run_xcode test -configuration Debug -destination "platform=iOS Simulator,id=$udid" -derivedDataPath "$sandbox/Simulator" -parallel-testing-enabled NO -enableCodeCoverage NO -resultBundlePath "$test_bundle" "$@" MELODY_SIMULATOR_FIXTURE="$fixture" 'SWIFT_ACTIVE_COMPILATION_CONDITIONS=DEBUG MELODY_TEST'
+  run_xcode "$action" -parallel-testing-enabled NO -resultBundlePath "$test_bundle" "$@" "${sim_args[@]}"
   xcrun xcresulttool get test-results summary --path "$test_bundle" | python3 -c 'import json,sys; s=json.load(sys.stdin); count=s["passedTests"]; print("XCTest passed:",count); assert s["failedTests"]==0 and count>=int(sys.argv[1]) and s["skippedTests"]==0' "$minimum"
   xcrun xcresulttool export attachments --path "$test_bundle" --output-path "$sandbox/$appearance" >/dev/null
   python3 ios/Scripts/screens.py "$sandbox/$appearance" "$out" "$variant"
@@ -42,7 +53,6 @@ mobile_tests() {
 
 dark="MelodyUITests/MobileTests/testDarkPairing"
 if [ "$mode" = smoke ]; then
-  fixture=""
   mobile_tests light 2 pairing -only-testing:MelodyTests/ClientTests/testNoteColorsInLightAndDarkMode -only-testing:MelodyUITests/MobileTests/testLightPairing
 else
   echo "Testing native iOS app against an isolated service"

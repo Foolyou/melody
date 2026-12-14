@@ -34,7 +34,7 @@ run_xcode() {
   local log="$sandbox/build.log" started="$SECONDS"
   if ! xcodebuild -project ios/Melody.xcodeproj -scheme "$app" -hideShellScriptEnvironment "$@" >"$log" 2>&1; then
     local bundle="${test_bundle:-$sandbox/Test.xcresult}"
-    if [ "$1" = test ] && [ -d "$bundle" ]; then
+    if [[ "$1" = test || "$1" = test-without-building ]] && [ -d "$bundle" ]; then
       xcrun xcresulttool get test-results summary --path "$bundle" >"$sandbox/results.json" 2>/dev/null || true
       python3 ios/Scripts/test_report.py "$log" "$sandbox/results.json" "$app"
       grep -E '\.swift:[0-9]+:[0-9]+: (warning|error):' "$log" >"$sandbox/compiler.log" || true
