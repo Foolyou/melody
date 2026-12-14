@@ -71,6 +71,7 @@ final class MacClientTests: XCTestCase {
         XCTAssertEqual(current.phase, .approval)
         let board = try XCTUnwrap(store.board)
         try await capture(store, name: "06-mac-approval", content: MacWorkspace(board: board))
+        try await capture(store, name: "08-mac-dark", appearance: .darkAqua, content: MacWorkspace(board: board))
         let otherCredentials = TemporaryCredentials()
         let other = Store(credentials: otherCredentials)
         let otherID = try await enroll(other, via: store, using: fields)
@@ -213,12 +214,14 @@ final class MacClientTests: XCTestCase {
     }
 
     @MainActor
-    private func capture<Content: View>(_ store: Store, name: String, content: Content) async throws {
+    private func capture<Content: View>(_ store: Store, name: String, appearance: NSAppearance.Name = .aqua,
+                                        content: Content) async throws {
         guard #available(macOS 14.4, *) else { throw XCTSkip("窗口截图需要 macOS 14.4 或更高版本。") }
         let size = NSRect(x: 0, y: 0, width: 1120, height: 760)
         let style: NSWindow.StyleMask = [.titled, .closable, .miniaturizable, .resizable]
         let window = NSWindow(contentRect: size, styleMask: style, backing: .buffered, defer: false)
         window.title = "Melody"
+        window.appearance = NSAppearance(named: appearance)
         window.isReleasedWhenClosed = false
         let screen = content.environment(store).tint(.melody).frame(minWidth: 880, minHeight: 620)
         window.contentView = NSHostingView(rootView: screen)
@@ -238,7 +241,7 @@ final class MacClientTests: XCTestCase {
         let frame = try await SCScreenshotManager.captureImage(contentFilter: filter, configuration: configuration)
         let bitmap = NSBitmapImageRep(cgImage: frame)
         XCTAssertGreaterThanOrEqual(bitmap.pixelsWide, 880, "\(name) width \(bitmap.pixelsWide)")
-        if name == "06-mac-approval" {
+        if name == "06-mac-approval" || name == "08-mac-dark" {
             let area = CGRect(x: 22, y: 90, width: 245, height: 420)
                 .applying(CGAffineTransform(scaleX: window.backingScaleFactor, y: window.backingScaleFactor))
             let sidebar = try XCTUnwrap(frame.cropping(to: area))

@@ -5,6 +5,9 @@ final class MobileTests: XCTestCase {
     func testMobileWorkspace() throws {
         #if MELODY_TEST && targetEnvironment(simulator)
         continueAfterFailure = false
+        let originalAppearance = XCUIDevice.shared.appearance
+        defer { XCUIDevice.shared.appearance = originalAppearance }
+        XCUIDevice.shared.appearance = .light
         let app = XCUIApplication()
         app.launchArguments = ["-AppleLanguages", "(zh-Hans)", "-AppleLocale", "zh_CN"]
         app.launch()
@@ -66,6 +69,13 @@ final class MobileTests: XCTestCase {
         XCTAssertFalse(pair.isEnabled)
         artifact("01-pairing")
         app.terminate()
+        XCUIDevice.shared.appearance = .dark
+        app.launch()
+        expect(pair, "dark-pairing")
+        XCTAssertFalse(pair.isEnabled)
+        artifact("09-ios-dark")
+        app.terminate()
+        XCUIDevice.shared.appearance = .light
         app.launchArguments.append("--fixture")
         app.launch()
         tap(pair, "pair")
