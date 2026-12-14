@@ -2,7 +2,7 @@ import { createServer } from 'node:https'
 import type { ServerResponse, IncomingMessage } from 'node:http'
 import { timingSafeEqual, randomUUID } from 'node:crypto'
 import { WebSocketServer, WebSocket } from 'ws'
-import { tlsPolicy } from '../tls-policy.js'
+import { tlsPolicy, trackConnections } from '../tls-policy.js'
 import { tlsFiles } from '../server/tls.js'
 import { maxFrame } from '../security/stream.js'
 import { address, packet, outbound, maxBridge, transmit, linkAccess } from './wire.js'
@@ -118,6 +118,7 @@ export async function startRelay(options: Options) {
       void exchange(req, res).catch(() => reply(res, 400))
     },
   )
+  const disconnect = trackConnections(server)
   server.on('upgrade', (req, socket, head) => {
     if (req.headers.origin || req.headers.cookie) return socket.destroy()
     if (req.url === '/sync') {
@@ -178,7 +179,7 @@ export async function startRelay(options: Options) {
           }),
       )
       const done = new Promise<void>((resolve) => server.close(() => resolve()))
-      server.closeAllConnections()
+      disconnect()
       await Promise.all([done, ...closing])
       credential.fill(0)
     },

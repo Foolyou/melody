@@ -546,15 +546,19 @@ test('与协调端同主机的其他端口不能作为浏览器中继', async ({
     await navigate(page, '设置').click()
     await expect(page.getByText(/仅更换端口无法隔离/)).toBeVisible()
     await expect(button(page, '使用中继')).toHaveCount(0)
-    await page.evaluate(() => localStorage.setItem('melody-transport', 'relay'))
-    await page.reload()
-    await expect(page.getByText(/中继须使用与可信协调端不同的主机名/)).toBeVisible()
-    await button(page, '切回本机直连').click()
-    await expect(page.getByText('已连接', { exact: true })).toBeVisible()
-    expect(requests).toBe(0)
+    await test.step('刷新后拒绝保存的同主机中继地址', async () => {
+      await page.evaluate(() => localStorage.setItem('melody-transport', 'relay'))
+      await page.reload()
+      await expect(page.getByText(/中继须使用与可信协调端不同的主机名/)).toBeVisible()
+    })
+    await test.step('恢复直连且未向同一主机的中继发送请求', async () => {
+      await button(page, '切回本机直连').click()
+      await expect(page.getByText('已连接', { exact: true })).toBeVisible()
+      expect(requests).toBe(0)
+    })
   } finally {
-    await h.close()
-    await relay.close()
+    await test.step('停止协调端', () => h.close())
+    await test.step('停止中继', () => relay.close())
   }
 })
 

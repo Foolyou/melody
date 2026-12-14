@@ -17,7 +17,7 @@ import { Vault } from '../storage.js'
 import { Registry } from './registry.js'
 import { Hub } from './hub.js'
 import { localControl } from './local.js'
-import { tlsPolicy } from '../tls-policy.js'
+import { tlsPolicy, trackConnections } from '../tls-policy.js'
 import { offlineShell } from './shell.js'
 import { tlsFiles } from './tls.js'
 
@@ -244,6 +244,7 @@ export async function startServer(options: Options) {
     },
   )
 
+  const disconnect = trackConnections(server)
   server.on('upgrade', (req, socket, head) => {
     const token = req.headers['x-melody-route']
     if (
@@ -335,7 +336,7 @@ export async function startServer(options: Options) {
       const stopped = new Promise<void>((resolve) => streams.close(() => resolve()))
       for (const ws of streams.clients) ws.terminate()
       const done = new Promise<void>((resolve) => server.close(() => resolve()))
-      server.closeAllConnections()
+      disconnect()
       await Promise.all([stopped, done])
       releaseControl?.()
       db.close()
