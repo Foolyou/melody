@@ -4,7 +4,7 @@ import { mkdtempSync, readFileSync, writeFileSync, mkdirSync, renameSync, rmSync
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { test } from 'node:test'
-import { classify, integration, jobs, pullScope, verifyResults } from './policy.mjs'
+import { classify, git, integration, jobs, pullScope, signingInput, verifyResults } from './policy.mjs'
 import { canReuse, fingerprint, lookup, matches, readEvidence, sourceRun } from './evidence.mjs'
 
 const repo = 'demo/project',
@@ -23,6 +23,37 @@ const target = { head: { ref: integration, repo: home, sha }, base: { repo: home
 const catalog = 'ios/Melody/Assets.xcassets/'
 const note = catalog + 'MelodyMark.imageset/Note.svg'
 const accent = catalog + 'AccentColor.colorset/Contents.json'
+
+test('Xcode Cloud filters cover application folders and Xcode build dependencies', () => {
+  const inputs = git('ls-files', '-z', '--', 'ios', 'native').split('\0').filter(Boolean)
+  const separate =
+    /^ios\/(?:Melody(?:UI|Mac)?Tests\/|Scripts\/(?:(?:screens|report|test_report|release|verify_signing)\.py|verify(?:_common|_mac)?\.sh)$)/
+  const unknown = inputs.filter(
+    (path) => !signingInput(path) && !separate.test(path) && !path.endsWith('.md'),
+  )
+  assert.deepEqual(unknown, [], 'Review new Apple inputs and update the Xcode Cloud branch filter')
+  const project = readFileSync('ios/Melody.xcodeproj/project.pbxproj', 'utf8')
+  const scripts = [...project.matchAll(/\/Scripts\/([\w.\-]+)/g)].map((m) => 'ios/Scripts/' + m[1])
+  assert.ok(scripts.length > 0)
+  for (const file of scripts)
+    assert.ok(inputs.includes(file) && signingInput(file), 'Check the release input ' + file)
+  for (const file of [
+    note,
+    'ios/MelodyMac/MacWorkspace.swift',
+    'ios/Melody.xcodeproj/project.pbxproj',
+    'ios/ci_scripts/ci_post_clone.sh',
+    'native/go.mod',
+    '.gitattributes',
+  ])
+    assert.ok(signingInput(file))
+  for (const file of [
+    'README.md',
+    'ios/MelodyUITests/MobileTests.swift',
+    'ios/Scripts/verify.sh',
+    'scripts/ci/plan.mjs',
+  ])
+    assert.ok(!signingInput(file))
+})
 
 test('only known, independent paths receive narrow checks', () => {
   for (const [scope, paths] of Object.entries({

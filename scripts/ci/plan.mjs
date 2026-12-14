@@ -1,6 +1,6 @@
 import { execFileSync } from 'node:child_process'
 import { appendFileSync, readFileSync } from 'node:fs'
-import { changes, classify, git, integration, jobs, pullScope } from './policy.mjs'
+import { changes, classify, git, integration, jobs, pullScope, signingInput } from './policy.mjs'
 import { canReuse, lookup } from './evidence.mjs'
 
 const env = process.env
@@ -63,6 +63,11 @@ const note =
   [
     '### Melody · ' + scope,
     messages[scope],
+    paths.length && !paths.includes('')
+      ? 'Xcode Cloud inputs in this diff: ' +
+        paths.filter(signingInput).length +
+        '. Signing uses separate branch triggers.'
+      : 'Check Xcode Cloud inputs separately.',
     'Windows & Linux: ' +
       (plan.verify ? 'verify' : 'skip') +
       ' · iOS: ' +

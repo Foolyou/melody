@@ -5,6 +5,17 @@ const assets = 'ios/Melody/Assets.xcassets/'
 const colors = ['AccentColor', 'NoteBlue', 'NoteInk'].map(
   (name) => assets + name + '.colorset/Contents.json',
 )
+const appleFolders = ['ios/Melody', 'ios/MelodyMac', 'ios/Melody.xcodeproj', 'ios/ci_scripts', 'native']
+const appleScripts = ['Icon.swift', 'native.sh', 'assets.sh', 'fixture.sh']
+
+export function signingInput(file) {
+  return (
+    appleFolders.some((dir) => file.startsWith(dir + '/')) ||
+    appleScripts.some((name) => file === 'ios/Scripts/' + name) ||
+    file.split('/').at(-1) === '.gitattributes'
+  )
+}
+
 export const integration = 'codex/melody-mvp'
 export const git = (...args) =>
   execFileSync('git', args, { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], windowsHide: true })

@@ -43,4 +43,4 @@
 
 ## 内测分发
 
-遵循 [Xcode Cloud 与 TestFlight](ios.md#xcode-cloud-和-testflight) 的分支和签名限制。自动签名关注应用源码、工程、生产构建脚本和原生通信模块。调整目录、脚本或依赖时先检查启动条件。手动构建可以补发同一受信任版本。交付时分别核对源码提交、Xcode Cloud 状态、两个平台内部组可用的构建号及实际设备结果。
+遵循 [Xcode Cloud 与 TestFlight](ios.md#xcode-cloud-和-testflight) 的分支和签名限制。自动签名关注应用源码、工程、生产构建脚本和原生通信模块。调整目录、脚本或依赖时，先对照[十条触发规则](https://github.com/Foolyou/melody/wiki/验证与交付流程/d5bce30c944c2cc9238f3f2cf32ed0f42fc4b506#xcode-cloud-的触发范围)。`ci:plan` 给出当前差异中匹配的文件数，`test:ci` 检查新增的 Apple 文件和工程脚本引用。检查使用仓库中记录的规则，线上条件变更仍须在 App Store Connect 回读确认。手动构建可以补发同一受信任版本。交付时分别核对源码提交、Xcode Cloud 状态、两个平台内部组可用的构建号及实际设备结果。
