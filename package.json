@@ -25,7 +25,7 @@
     "restore": "node dist/src/cli.js restore",
     "rotate": "node dist/src/cli.js rotate",
     "test": "npm run build && node --test --test-concurrency=2 dist/tests/*.test.js",
-    "test:native": "cd native && go mod verify && go vet ./... && go test ./...",
+    "test:native": "cd native && go mod verify && go vet ./... && go test -count=1 ./...",
     "audit:privacy": "node scripts/privacy.mjs",
     "verify": "npm run audit:privacy && npm run format:check && npm test && npm run test:native"
   },

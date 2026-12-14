@@ -2,6 +2,9 @@ import { mkdtempDisposableSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { createInterface } from 'node:readline'
+import { mock } from 'node:test'
+import { setTimeout as wait } from 'node:timers/promises'
+import { Exchange } from '../src/server/exchange.js'
 import { generateProofKey } from '../src/relay/keys.js'
 import { startRelay } from '../src/relay/http.js'
 import { Controlled } from './controlled.js'
@@ -11,13 +14,30 @@ async function run() {
   using tmp = mkdtempDisposableSync(join(tmpdir(), 'melody-mobile-'))
   const connector = generateProofKey('connector')
   const host = '127.0.0.1'
-  const gateway = await startRelay({
+  const options = {
     authority: connector.publicKey,
     host,
     port: 0,
     dir: join(tmp.path, 'relay'),
     requirePQ: true,
-  })
+  }
+  let gateway = await startRelay(options)
+  const { certFile, port, fingerprint } = gateway
+  const replace = async (impostor: boolean) => {
+    await gateway.close()
+    const alternate = impostor
+      ? { dir: join(tmp.path, 'alternate'), cert: certFile, key: join(options.dir, 'server.key') }
+      : {}
+    gateway = await startRelay({ ...options, ...alternate, port })
+    if (gateway.fingerprint !== fingerprint) throw new Error()
+    if (!impostor) {
+      const until = Date.now() + 15_000
+      while (!gateway.connected()) {
+        if (Date.now() > until) throw new Error()
+        await wait(40)
+      }
+    }
+  }
   const relay = {
     connector,
     url: 'https://' + host + ':' + gateway.port,
@@ -76,9 +96,29 @@ async function run() {
     }
     if (process.stdout.isTTY) throw new Error()
     process.stdout.write(boot + '\n')
+    let reconnecting: Promise<void> | undefined
     for await (const line of createInterface({ input: process.stdin })) {
       const { cmd, run } = JSON.parse(line)
       if (cmd === 'end') break
+      if (cmd === 'impostor' || cmd === 'restore') await replace(cmd === 'impostor')
+      if (cmd === 'reconnected') {
+        if (!reconnecting) throw new Error()
+        await reconnecting
+      }
+      if (cmd === 'loseResponse') {
+        const answer = Exchange.prototype.answer
+        mock.method(
+          Exchange.prototype,
+          'answer',
+          async function (this: Exchange, request: Parameters<typeof answer>[0]) {
+            const reply = await answer.call(this, request)
+            reconnecting = replace(false)
+            await reconnecting
+            return reply
+          },
+          { times: 1 },
+        )
+      }
       if (cmd === 'approve') engine.ask(run, false, 'npm run check')
       if (cmd === 'input') engine.ask(run, true)
       if (cmd === 'plan')
@@ -95,6 +135,7 @@ async function run() {
       process.stdout.write(JSON.stringify(result) + '\n')
     }
   } finally {
+    mock.restoreAll()
     await h.close()
     await gateway.close()
   }

@@ -129,6 +129,10 @@ func TestMobileWorkflow(t *testing.T) {
 	manage := object{"type": "manage", "node": node, "allowModel": true, "allowNative": false, "busy": false, "tags": list{}}
 	action(manage)
 	remote = true
+	watch := object{"type": "watch", "space": space, "revision": current["revision"]}
+	if call(watch, nil, 200)["changed"] != true {
+		t.Fatal("missed changes during transport switch")
+	}
 	scope = record(state("")["space"])
 	altered := *d
 	bad := *d.Relay
@@ -152,7 +156,13 @@ func TestMobileWorkflow(t *testing.T) {
 	}
 	action(object{"type": "confirmClient", "client": phone.Device.ID, "fingerprint": pending.Value["fingerprint"]})
 	other := action(object{"type": "newSpace", "name": "个人", "strict": true})
+	checked := call(object{"type": "state", "space": other["id"], "session": ""}, nil, 200)
+	separate := record(checked["space"])
+	if separate["id"] != other["id"] || len(array(separate["machines"])) != 0 || len(array(separate["bots"])) != 0 {
+		t.Fatal("space selection mixed identities")
+	}
 	exchange(t, input{Device: phone.Device, Call: object{"type": "state", "space": other["id"], "session": ""}}, 403)
+	exchange(t, input{Device: phone.Device, Call: object{"type": "watch", "space": other["id"], "revision": checked["revision"]}, Remote: true}, 403)
 	createBot := func(name string, partners list) object {
 		return action(object{
 			"type": "saveBot", "bot": "", "name": name, "project": "garden", "host": node,
@@ -167,10 +177,21 @@ func TestMobileWorkflow(t *testing.T) {
 	scope = record(state(session)["space"])
 	send := object{"type": "send", "session": session, "text": "检查 🍵 < & >，再给出结论", "node": "", "requires": list{}, "mode": "chat"}
 	key := nonce()
-	run := field(mutate(send, key, 200), "id")
-	wait(session, "running")
+	f.request("impostor", "")
+	mutate(send, key, 503)
 	remote = false
-	if field(mutate(send, key, 200), "id") != run {
+	if call(object{"type": "receipt", "request": key, "space": space}, nil, 200)["recorded"] != false {
+		t.Fatal("operation went through replacement relay")
+	}
+	if count, _ := f.request("restore", ""); count != 0 {
+		t.Fatal("execution through replacement relay")
+	}
+	remote = true
+	f.request("loseResponse", "")
+	mutate(send, key, 503)
+	remote = false
+	run := field(wait(session, "running"), "current")
+	if run == "" || field(mutate(send, key, 200), "id") != run {
 		t.Fatal("idempotency")
 	}
 	if call(object{"type": "receipt", "request": nonce(), "space": space}, nil, 200)["recorded"] != false {
@@ -179,6 +200,14 @@ func TestMobileWorkflow(t *testing.T) {
 	if call(object{"type": "receipt", "request": key, "space": space}, nil, 200)["recorded"] != true {
 		t.Fatal("receipt")
 	}
+	if count, _ := f.request("reconnected", ""); count != 1 {
+		t.Fatal("unexpected execution count after lost response")
+	}
+	remote = true
+	if field(mutate(send, key, 200), "id") != run {
+		t.Fatal("recorded request changed after reconnect")
+	}
+	remote = false
 	action(object{"type": "steer", "run": run, "text": "先核对数据"})
 	time.Sleep(160 * time.Millisecond)
 	f.request("input", run)
