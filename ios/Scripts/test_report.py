@@ -27,6 +27,8 @@ for source in sources:
 if sys.argv[3:] == ["MelodyMac"]:
     for page, width in sorted(set(re.findall(r"(06-mac-approval|07-mac-pairing|08-mac-dark) width (\d{1,5})\b", evidence))):
         print("Mac window width:", page, width)
+    for page, color, count in sorted(set(re.findall(r"(06-mac-approval|08-mac-dark) (ink|fill) (\d{1,6})\b", evidence))):
+        print("Mac approval pixels:", page, color, count)
 checkpoints = {"initial", "dark-pairing", "pair", "inbox", "pending", "session", "approval", "approve", "confirm", "composer", "steer",
                "history", "steered", "restored", "settings", "relay", "switched", "bots", "create menu", "new session", "name",
                "create session", "created", "message", "send", "sent", "back", "logout", "confirm logout", "cleared", "signed out"}
