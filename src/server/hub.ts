@@ -250,12 +250,17 @@ export class Hub {
     for (const effect of effects) effect()
   }
 
+  private activeWork(s: Space) {
+    const history = new Set(s.sessions.filter((c) => c.recovered).map((c) => c.id))
+    return s.work.filter((w) => active(w.phase) && !history.has(w.session))
+  }
+
   private enforceGrants(s: Space) {
     for (const c of s.sessions) {
       if (c.desktop && (s.strict || !machine(s, c.node).allowNative)) c.desktop = []
     }
-    for (const w of s.work) {
-      if (!active(w.phase) || w.children.length) continue
+    for (const w of this.activeWork(s)) {
+      if (w.children.length) continue
       const why = this.recheck(s, w, true)
       if (!why) continue
       if (w.delivery === 'pending' || w.plan) refuse(s, w, why)
@@ -268,8 +273,8 @@ export class Hub {
 
   private pump(s: Space) {
     let modified = false
-    for (const w of s.work) {
-      if (!active(w.phase) || w.children.length || w.plan || waiting(s, w)) continue
+    for (const w of this.activeWork(s)) {
+      if (w.children.length || w.plan || waiting(s, w)) continue
       const link = this.links.get(w.node)
       if (!link?.ready || link.space !== s.id || link.known.has(w.id)) continue
       const reason = this.recheck(s, w, w.delivery === 'received' && w.n > 0)

@@ -179,7 +179,7 @@ function BotForm({ space, act, close, existing }: Section & { existing?: Bot }) 
   const [preferred, setPreferred] = useState(existing?.preferred ?? '')
   const [partners, setPartners] = useState(existing?.partners ?? [])
   const [requires, setRequires] = useState(existing?.requires.join('，') ?? '')
-  const peers = space.bots.filter((b) => b.id !== existing?.id)
+  const peers = space.bots.filter((b) => !b.recovered && b.id !== existing?.id)
   if (!list.length)
     return (
       <div className="form-body">
@@ -323,9 +323,12 @@ function NewSession({
   owner,
 }: Section & { initial?: string; choice?: 'history' | 'direct' | 'project' }) {
   const all = space.machines.filter(isReady)
-  const [kind, setKind] = useState(choice ?? (initial || space.bots.length ? 'project' : 'direct'))
-  const [bot, setBot] = useState(initial || space.mainBot || space.bots[0]?.id || '')
-  const b = kind === 'project' ? space.bots.find((v) => v.id === bot) : undefined
+  const availableBots = space.bots.filter((b) => !b.recovered)
+  const [kind, setKind] = useState(choice ?? (initial || availableBots.length ? 'project' : 'direct'))
+  const [bot, setBot] = useState(
+    initial || availableBots.find((b) => b.id === space.mainBot)?.id || availableBots[0]?.id || '',
+  )
+  const b = kind === 'project' ? availableBots.find((v) => v.id === bot) : undefined
   const [selected, setSelected] = useState('')
   const [folder, setFolder] = useState('')
   const [name, setName] = useState('')
@@ -380,7 +383,7 @@ function NewSession({
         <button
           className={kind === 'project' ? 'current' : ''}
           type="button"
-          disabled={!space.bots.length}
+          disabled={!availableBots.length}
           onClick={() => setKind('project')}
         >
           项目 Bot
@@ -407,7 +410,7 @@ function NewSession({
               setSelected('')
             }}
           >
-            {space.bots.map((b) => (
+            {availableBots.map((b) => (
               <option key={b.id} value={b.id}>
                 {b.name}
               </option>

@@ -1,6 +1,7 @@
 import { chromium, test, expect, type Page, type Locator } from '@playwright/test'
 import { tmpdir } from 'node:os'
-import { mkdtempDisposableSync } from 'node:fs'
+import { mkdtempDisposableSync, mkdirSync } from 'node:fs'
+import { backup, restore } from '../src/backup.js'
 import { join } from 'node:path'
 import { startRelay } from '../src/relay/http.js'
 import { createHash, X509Certificate, randomBytes, randomUUID } from 'node:crypto'
@@ -554,5 +555,72 @@ test('与协调端同主机的其他端口不能作为浏览器中继', async ({
   } finally {
     await h.close()
     await relay.close()
+  }
+})
+
+test('恢复后保留只读历史，重新授权 Bot 才能在新设备继续', async ({ page, isMobile }) => {
+  using tmp = mkdtempDisposableSync(join(tmpdir(), 'melody-web-restore-'))
+  const state = join(tmp.path, 'original')
+  const copy = join(tmp.path, 'restored')
+  const archive = join(tmp.path, 'backup', 'history.jwe')
+  const key = join(tmp.path, 'keys', 'recovery.key')
+  mkdirSync(join(tmp.path, 'backup'))
+  mkdirSync(join(tmp.path, 'keys'))
+  const old = new Controlled()
+  const origin = await harness(() => old, { state })
+  try {
+    const m = await origin.register('原设备')
+    await origin.approve(m.id)
+    const u = origin.owner
+    const bot = (await u.action({ ...newBot('花园项目', m.id), memory: '保留金盏菊' })).id!
+    await u.action({ type: 'primary', bot })
+    const c = (await u.action(newSession(m.id, bot, '早期工作'))).id!
+    const work = (await u.action(send(c, '早期的要求'))).id!
+    await u.until((v) => v.focus?.phase === 'running', c)
+    old.ask(work, false, '合成的待批操作')
+    await u.until((v) => !!v.focus?.ask, c)
+  } finally {
+    await origin.close()
+  }
+  await backup(state, archive, key)
+  await restore(copy, archive, key)
+  const engine = new Controlled()
+  engine.initial = () => ({ kind: 'done', text: '新的工作已完成' })
+  const h = await harness(() => engine, { state: copy })
+  try {
+    const m = await h.register('新设备')
+    await h.approve(m.id)
+    await pair(page, h)
+    const side = page.locator('.side')
+    await expect(button(side, /为 花园项目 新建会话/)).toHaveCount(0)
+    await button(side, '已结束会话').click()
+    await item(page, '早期工作').click()
+    await expect(chat(page).getByText('早期的要求')).toBeVisible()
+    await expect(chat(page).getByText(/离线恢复的历史，仅供查阅/)).toBeVisible()
+    await expect(button(chat(page), /批准本次|中止|恢复会话|更新历史|核对原记录/)).toHaveCount(0)
+    await expect(chat(page).getByLabel('消息', { exact: true })).toHaveCount(0)
+    await fit(page)
+    if (isMobile) await button(page, '返回会话列表').click()
+    await button(side, '返回活跃会话').click()
+    await button(side, /花园项目.*待重新授权/).click()
+    await expect(dialog(page).getByLabel('已确认的决定')).toHaveValue('保留金盏菊')
+    await expect(button(dialog(page), '保存')).toBeDisabled()
+    await dialog(page)
+      .getByRole('combobox', { name: '承载设备', exact: true })
+      .selectOption({ value: m.id })
+    await button(dialog(page), '保存').click()
+    await expect(dialog(page)).toHaveCount(0)
+    expect(engine.jobs).toHaveLength(0)
+    await button(side, /花园项目.*主 Bot/).click()
+    await chat(page).getByLabel('工作方式').selectOption('chat')
+    await chat(page).getByLabel('消息', { exact: true }).fill('只处理新要求')
+    await button(chat(page), '发送').click()
+    await expect(chat(page).getByText('新的工作已完成')).toBeVisible()
+    expect(engine.jobs).toHaveLength(1)
+    expect(engine.jobs[0]?.memory).toBe('保留金盏菊')
+    expect(engine.jobs[0]?.prompt).toBe('只处理新要求')
+    expect(old.controls).toHaveLength(0)
+  } finally {
+    await h.close()
   }
 })

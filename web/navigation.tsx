@@ -131,6 +131,10 @@ function ChatLink({
 }
 
 async function enterBot(ctx: Context, b: Bot) {
+  if (b.recovered) {
+    if (ctx.owner) ctx.open({ type: 'bot', id: b.id })
+    return
+  }
   const main = ctx.space.sessions.find((c) => c.id === b.mainSession && !c.closed)
   if (main) return ctx.go(main.id)
   const latest = ctx.space.sessions
@@ -164,7 +168,7 @@ function BotGroup({ ctx, b, items }: { ctx: Nav; b: Bot; items: PublicSession[] 
       <div className="bot-row">
         <button
           className="bot-label"
-          disabled={starting}
+          disabled={starting || (!ctx.owner && b.recovered)}
           onClick={async () => {
             setStarting(true)
             try {
@@ -189,12 +193,14 @@ function BotGroup({ ctx, b, items }: { ctx: Nav; b: Bot; items: PublicSession[] 
             <Ellipsis size={17} />
           </IconButton>
         )}
-        <IconButton
-          label={'为 ' + b.name + ' 新建会话'}
-          onClick={() => ctx.open({ type: 'new', bot: b.id })}
-        >
-          <Plus size={17} />
-        </IconButton>
+        {!b.recovered && (
+          <IconButton
+            label={'为 ' + b.name + ' 新建会话'}
+            onClick={() => ctx.open({ type: 'new', bot: b.id })}
+          >
+            <Plus size={17} />
+          </IconButton>
+        )}
         {!!items.length && (
           <IconButton
             label={fold ? '展开会话' : '折叠会话'}
@@ -385,9 +391,13 @@ export function Start(ctx: Nav) {
             ? invites.length
               ? '有设备正在等待你确认接入。'
               : '为当前空间添加一台运行 Manager 的电脑。'
-            : main
-              ? '通过主 Bot 协调多个项目，或直接进入会话。'
-              : '选择项目 Bot，或直接使用已配置的 Codex。'}
+            : main?.recovered
+              ? owner
+                ? '请先重新授权主 Bot，原有历史仅供查阅。'
+                : '请联系管理端重新授权主 Bot。'
+              : main
+                ? '通过主 Bot 协调多个项目，或直接进入会话。'
+                : '选择项目 Bot，或直接使用已配置的 Codex。'}
         </p>
         <div className="start-actions">
           {!ready.length ? (
@@ -397,10 +407,10 @@ export function Start(ctx: Nav) {
             </button>
           ) : (
             <>
-              {main ? (
+              {main && (!main.recovered || owner) ? (
                 <button className="primary" onClick={() => void enterBot(ctx, main)}>
                   <Sparkles />
-                  打开 {main.name}
+                  {main.recovered ? '重新授权' : '打开'} {main.name}
                 </button>
               ) : (
                 owner && (
@@ -733,6 +743,7 @@ export function Management(ctx: Nav) {
                   <button
                     key={b.id}
                     className="list-row"
+                    disabled={b.recovered && !owner}
                     onClick={() => (owner ? open({ type: 'bot', id: b.id }) : void enterBot(ctx, b))}
                   >
                     <Avatar name={b.name} main={space.mainBot === b.id} />

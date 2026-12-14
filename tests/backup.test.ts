@@ -155,6 +155,17 @@ test('离线密文恢复两个空间和完整历史，不复活配对、队列�
   }
   const copy = await harness(() => engine, { state: destination })
   try {
+    const restored = async () => {
+      const v = await copy.owner.view(pending)
+      return {
+        sessions: v.space.sessions.filter((c) => c.recovered),
+        work: v.space.work.filter((w) =>
+          v.space.sessions.some((c) => c.recovered && c.id === w.session),
+        ),
+      }
+    }
+    const initial = await restored()
+    assert.ok(initial.sessions.every((c) => c.info.includes('仅供查阅')))
     const rejoined = await copy.register('记录设备')
     await copy.approve(rejoined.id)
     assert.equal(engine.jobs.length, 1)
@@ -169,6 +180,7 @@ test('离线密文恢复两个空间和完整历史，不复活配对、队列�
     await copy.owner.until((v) => v.focus?.phase === 'running', fresh)
     assert.equal(engine.jobs.at(-1)!.memory, '植物分类样本')
     assert.equal(engine.jobs.length, 2)
+    assert.ok(JSON.stringify(await restored()) === JSON.stringify(initial), '重新接入后只读历史发生变动')
   } finally {
     await copy.close()
   }
