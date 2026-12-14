@@ -9,8 +9,33 @@ export function fingerprint(environment) {
   return createHash('sha256').update(JSON.stringify(environment)).digest('hex')
 }
 
+export function simulatorVersions(runtimes) {
+  const available = runtimes.filter((r) => r.isAvailable && r.identifier.includes('.iOS-'))
+  if (available.some((r) => !r.buildversion)) return ''
+  return available
+    .map((r) => r.identifier + '@' + r.buildversion)
+    .sort()
+    .join(';')
+}
+
 export function matches(value, run, key) {
   return /^[0-9a-f]{64}$/.test(value) && value === key && /^[1-9]\d*$/.test(run)
+}
+
+export function matchedPlatforms(prior, current) {
+  const valid =
+    Number.isSafeInteger(prior?.id) &&
+    prior.id > 0 &&
+    Number.isSafeInteger(current?.at) &&
+    Number.isSafeInteger(prior.until) &&
+    current.at >= prior.until - ttl &&
+    current.at < prior.until &&
+    prior.ios !== prior.macos &&
+    [prior.ios, prior.macos].every((key) => /^[a-f0-9]{64}$/.test(key))
+  return {
+    ios: valid && matches(current.ios, prior.id, prior.ios),
+    macos: valid && matches(current.macos, prior.id, prior.macos),
+  }
 }
 
 export function canReuse(pr, repo, attempt) {
@@ -41,7 +66,7 @@ export function sourceRun(run, repo, sha, workflow, now) {
     Number.isSafeInteger(run.id) &&
     run.id > 0 &&
     age >= 0 &&
-    age <= ttl
+    age < ttl
   )
 }
 
@@ -72,7 +97,14 @@ export function readEvidence(run, artifacts, pr, repo, now) {
     pr.merge_commit_sha !== run.head_sha
   )
     return
-  return { id: run.id, ios, macos }
+  const until = Math.min(
+    Date.parse(run.created_at) + ttl,
+    ...saved
+      .filter((a) => receipt.test(a.name) || ['Melody-iOS', 'Melody-macOS'].includes(a.name))
+      .map((a) => Date.parse(a.expires_at)),
+  )
+  if (!Number.isSafeInteger(until) || now >= until || ios === macos) return
+  return { id: run.id, ios, macos, until }
 }
 
 export function lookup(api, pr, repo, currentId, now = Date.now()) {

@@ -29,8 +29,6 @@ jobs:
       tooling: ${{ steps.plan.outputs.tooling }}
       produce: ${{ steps.plan.outputs.produce }}
       prior: ${{ steps.plan.outputs.prior }}
-      ios_key: ${{ steps.plan.outputs.ios_key }}
-      macos_key: ${{ steps.plan.outputs.macos_key }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
@@ -97,14 +95,39 @@ jobs:
           go mod tidy -diff
           go run golang.org/x/vuln/cmd/govulncheck@v1.11.0 ./...
 
-  ios:
+  compare:
     needs: plan
-    if: needs.plan.outputs.ios != 'skip'
+    if: needs.plan.outputs.prior != ''
+    runs-on: macos-26
+    timeout-minutes: 8
+    outputs:
+      ios: ${{ steps.compare.outputs.ios }}
+      macos: ${{ steps.compare.outputs.macos }}
+      checked: ${{ steps.compare.outputs.checked }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
+        with:
+          node-version: 24
+          package-manager-cache: false
+      - id: compare
+        run: node scripts/ci/apple.mjs compare
+        env:
+          PRIOR: ${{ needs.plan.outputs.prior }}
+          HEAD_COMMIT: ${{ github.event.pull_request.head.sha || github.sha }}
+
+  ios:
+    needs: [plan, compare]
+    if: >-
+      !cancelled() && needs.plan.result == 'success' &&
+      (needs.compare.result == 'skipped' || needs.compare.result == 'success') &&
+      needs.plan.outputs.ios != 'skip' && needs.compare.outputs.ios != 'true'
     runs-on: macos-26
     timeout-minutes: 35
     outputs:
       key: ${{ steps.client.outputs.key }}
-      reuse: ${{ steps.client.outputs.reuse }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
@@ -115,19 +138,19 @@ jobs:
           lane: ios
         env:
           MODE: ${{ needs.plan.outputs.ios }}
-          PRIOR_RUN: ${{ needs.plan.outputs.prior }}
-          PRIOR_KEY: ${{ needs.plan.outputs.ios_key }}
           PRODUCE: ${{ needs.plan.outputs.produce }}
           HEAD_COMMIT: ${{ github.event.pull_request.head.sha || github.sha }}
 
   macos:
-    needs: plan
-    if: needs.plan.outputs.macos != 'skip'
+    needs: [plan, compare]
+    if: >-
+      !cancelled() && needs.plan.result == 'success' &&
+      (needs.compare.result == 'skipped' || needs.compare.result == 'success') &&
+      needs.plan.outputs.macos != 'skip' && needs.compare.outputs.macos != 'true'
     runs-on: macos-26
     timeout-minutes: 35
     outputs:
       key: ${{ steps.client.outputs.key }}
-      reuse: ${{ steps.client.outputs.reuse }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
@@ -138,15 +161,13 @@ jobs:
           lane: macos
         env:
           MODE: ${{ needs.plan.outputs.macos }}
-          PRIOR_RUN: ${{ needs.plan.outputs.prior }}
-          PRIOR_KEY: ${{ needs.plan.outputs.macos_key }}
           PRODUCE: ${{ needs.plan.outputs.produce }}
           HEAD_COMMIT: ${{ github.event.pull_request.head.sha || github.sha }}
           CHECK_SMOKE: ${{ needs.plan.outputs.produce == 'true' && needs.plan.outputs.tooling == 'true' }}
 
   accept:
     if: always()
-    needs: [plan, verify, ios, macos]
+    needs: [plan, verify, compare, ios, macos]
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
@@ -165,9 +186,9 @@ jobs:
           HEAD_COMMIT: ${{ github.event.pull_request.head.sha || github.sha }}
           IOS_KEY: ${{ needs.ios.outputs.key }}
           MACOS_KEY: ${{ needs.macos.outputs.key }}
-          IOS_REUSED: ${{ needs.ios.outputs.reuse }}
-          MACOS_REUSED: ${{ needs.macos.outputs.reuse }}
-          PRIOR_RUN: ${{ needs.plan.outputs.prior }}
+          PRIOR: ${{ needs.plan.outputs.prior }}
+          COMPARE_RESULT: ${{ needs.compare.result }}
+          CHECKED: ${{ needs.compare.outputs.checked }}
           RESULTS: >-
             {"plan":"${{ needs.plan.result }}","verify":"${{ needs.verify.result }}",
             "ios":"${{ needs.ios.result }}","macos":"${{ needs.macos.result }}"}

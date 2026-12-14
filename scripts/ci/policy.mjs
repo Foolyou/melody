@@ -108,10 +108,16 @@ export function pullScope(pr, source, paths) {
   return classify(paths)
 }
 
-export function verifyResults(scope, results) {
+export function verifyResults(scope, results, matched = {}) {
   if (!Object.hasOwn(jobs, scope) || !results) return false
+  if (scope !== 'full' && (matched.ios || matched.macos)) return false
   const { verify, ios, macos } = jobs[scope]
-  const expected = { plan: true, verify, ios: ios !== 'skip', macos: macos !== 'skip' }
+  const expected = {
+    plan: true,
+    verify,
+    ios: ios !== 'skip' && !matched.ios,
+    macos: macos !== 'skip' && !matched.macos,
+  }
   return Object.entries(expected).every(
     ([name, required]) => results[name] === (required ? 'success' : 'skipped'),
   )

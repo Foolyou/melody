@@ -81,7 +81,7 @@ const note =
         env.GITHUB_REPOSITORY +
         '/actions/runs/' +
         proof.id +
-        '). Each platform must match its environment.'
+        '). Compare both platforms on one Mac. Rebuild each unmatched platform.'
       : 'Fresh verification.',
   ].join('\n\n') + '\n'
 console.log(note)
@@ -96,9 +96,7 @@ if (!local) {
     ...plan,
     produce,
     tooling,
-    prior: proof?.id ?? '',
-    ios_key: proof?.ios ?? '',
-    macos_key: proof?.macos ?? '',
+    prior: proof ? JSON.stringify(proof) : '',
   }
   for (const [name, value] of Object.entries(outputs))
     appendFileSync(env.GITHUB_OUTPUT, name + '=' + value + '\n')

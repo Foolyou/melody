@@ -1,5 +1,5 @@
 name: Check Apple client
-description: Verify the runner against prior evidence or run native checks locally
+description: Record the build environment and run native checks
 inputs:
   lane:
     description: ios or macos
@@ -7,10 +7,7 @@ inputs:
 outputs:
   key:
     description: Commit, tree and native environment digest
-    value: ${{ steps.match.outputs.key }}
-  reuse:
-    description: Whether a prior full run matched
-    value: ${{ steps.match.outputs.reuse }}
+    value: ${{ steps.environment.outputs.key }}
 runs:
   using: composite
   steps:
@@ -18,8 +15,8 @@ runs:
       with:
         node-version: 24
         package-manager-cache: false
-    - id: match
-      name: Check native environment
+    - id: environment
+      name: Record native environment
       shell: bash
       env:
         LANE: ${{ inputs.lane }}
@@ -29,26 +26,26 @@ runs:
       shell: bash
       run: SRCROOT="$PWD/ios" sh ios/BuildScripts/assets.sh
     - name: Prepare verified Go toolchain
-      if: env.MODE != 'icon' && steps.match.outputs.reuse == 'false'
+      if: env.MODE != 'icon'
       shell: bash
       run: |
         ios/ci_scripts/ci_post_clone.sh
         echo "$PWD/ios/build/cloud/go/bin" >> "$GITHUB_PATH"
     - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
       if: >-
-        env.MODE != 'icon' && steps.match.outputs.reuse == 'false' && steps.match.outputs.image != '' &&
+        env.MODE != 'icon' && steps.environment.outputs.image != '' &&
         (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)
       with:
         path: ~/Library/Caches/go-build/melody-*
-        key: native-v1-${{ runner.arch }}-${{ inputs.lane }}-${{ steps.match.outputs.image }}-${{ hashFiles('native/**', 'ios/BuildScripts/native.sh', 'ios/ci_scripts/ci_post_clone.sh') }}
+        key: native-v1-${{ runner.arch }}-${{ inputs.lane }}-${{ steps.environment.outputs.image }}-${{ hashFiles('native/**', 'ios/BuildScripts/native.sh', 'ios/ci_scripts/ci_post_clone.sh') }}
     - uses: ./.github/actions/install
-      if: steps.match.outputs.reuse == 'false' && (env.MODE == 'full' || (env.MODE == 'smoke' && inputs.lane == 'macos'))
+      if: env.MODE == 'full' || (env.MODE == 'smoke' && inputs.lane == 'macos')
     - name: Build isolated test service
-      if: steps.match.outputs.reuse == 'false' && (env.MODE == 'full' || (env.MODE == 'smoke' && inputs.lane == 'macos'))
+      if: env.MODE == 'full' || (env.MODE == 'smoke' && inputs.lane == 'macos')
       shell: bash
       run: npm run build
     - name: Run native checks
-      if: env.MODE != 'icon' && steps.match.outputs.reuse == 'false'
+      if: env.MODE != 'icon'
       env:
         LANE: ${{ inputs.lane }}
       shell: bash
@@ -101,7 +98,7 @@ runs:
         retention-days: 2
         compression-level: 0
     - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
-      if: inputs.lane == 'ios' && env.MODE == 'full' && steps.match.outputs.reuse == 'false'
+      if: inputs.lane == 'ios' && env.MODE == 'full'
       with:
         name: Melody-iOS
         path: |
@@ -117,7 +114,7 @@ runs:
         retention-days: 2
         compression-level: 0
     - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
-      if: inputs.lane == 'macos' && env.MODE == 'full' && steps.match.outputs.reuse == 'false'
+      if: inputs.lane == 'macos' && env.MODE == 'full'
       with:
         name: Melody-macOS
         path: |

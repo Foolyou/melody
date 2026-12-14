@@ -49,7 +49,7 @@ console.log(
 console.log('attempt\tjob\tstate\twait\texecution')
 for (const job of jobs) {
   const active = job.status !== 'completed'
-  const name = /^(plan|ios|macos|accept|verify( \((ubuntu|windows)-latest\))?)$/.test(job.name)
+  const name = /^(plan|compare|ios|macos|accept|verify( \((ubuntu|windows)-latest\))?)$/.test(job.name)
     ? job.name
     : 'other'
   const inherited =

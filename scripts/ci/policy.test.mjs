@@ -5,7 +5,16 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { test } from 'node:test'
 import { classify, git, integration, jobs, pullScope, signingInput, verifyResults } from './policy.mjs'
-import { canReuse, fingerprint, lookup, matches, readEvidence, sourceRun } from './evidence.mjs'
+import {
+  canReuse,
+  fingerprint,
+  lookup,
+  matchedPlatforms,
+  simulatorVersions,
+  matches,
+  readEvidence,
+  sourceRun,
+} from './evidence.mjs'
 
 const repo = 'demo/project',
   home = { full_name: repo },
@@ -263,7 +272,7 @@ test('only the initial, same-repository integration can match complete native re
       'pulls/3': source,
     }[path]
   }
-  assert.deepEqual(lookup(api, target, repo, '41', now), { id, ios, macos })
+  assert.deepEqual(lookup(api, target, repo, '41', now), { id, ios, macos, until: now + 1000 })
   assert.equal(
     lookup(() => run, target, repo, '41', now),
     undefined,
@@ -305,7 +314,44 @@ test('missing, stale, duplicate, unrelated and partial evidence fails closed', (
   assert.ok(!matches('', String(id), ''))
 })
 
-test('only fresh full candidates publish evidence, and a cancelled job fails acceptance', (t) => {
+test('iOS runtime evidence requires the build of every available iOS simulator', () => {
+  const one = { isAvailable: true, identifier: 'example.iOS-1', buildversion: 'A' }
+  const two = { isAvailable: true, identifier: 'example.iOS-2', buildversion: 'B' }
+  const other = { isAvailable: true, identifier: 'example.tvOS-2' }
+  const missing = { ...two, buildversion: undefined }
+  assert.equal(simulatorVersions([two, one, other]), simulatorVersions([one, two]))
+  assert.equal(simulatorVersions([one, { ...missing, isAvailable: false }]), 'example.iOS-1@A')
+  assert.equal(simulatorVersions([one, missing]), '')
+  assert.equal(simulatorVersions([other]), '')
+})
+
+test('comparison on a single runner keeps independent keys and expires in the queue', () => {
+  const prior = readEvidence(run, artifacts, source, repo, now)
+  const current = { ios, macos, at: now }
+  const none = { ios: false, macos: false }
+  assert.deepEqual(matchedPlatforms(prior, current), { ios: true, macos: true })
+  for (const lane of ['ios', 'macos']) {
+    const other = lane === 'ios' ? 'macos' : 'ios'
+    for (const changed of ['', undefined, fingerprint(['different']), prior[other]]) {
+      const actual = { ...current, [lane]: changed }
+      assert.deepEqual(matchedPlatforms(prior, actual), { [lane]: false, [other]: true })
+    }
+  }
+  for (const change of [{ at: prior.until }, { at: undefined }, { ios: macos, macos: ios }])
+    assert.deepEqual(matchedPlatforms(prior, { ...current, ...change }), none)
+  for (const change of [{ id: 0 }, { until: undefined }, { ios: macos }, { macos: '' }])
+    assert.deepEqual(matchedPlatforms({ ...prior, ...change }, current), none)
+  const later = artifacts.map((a) => ({ ...a, expires_at: new Date(now + 86400000).toISOString() }))
+  const full = readEvidence(run, later, source, repo, now)
+  assert.equal(full.until, Date.parse(run.created_at) + 21600000)
+  assert.deepEqual(matchedPlatforms(full, { ...current, at: full.until }), none)
+  assert.deepEqual(matchedPlatforms(full, { ...current, at: full.until - 1 }), {
+    ios: true,
+    macos: true,
+  })
+})
+
+test('acceptance recomputes both matches and publishes only fresh full results', (t) => {
   const root = mkdtempSync(join(tmpdir(), 'melody-results-'))
   t.after(() => rmSync(root, { recursive: true, force: true }))
   const results = { plan: 'success', verify: 'success', ios: 'success', macos: 'success' }
@@ -315,9 +361,9 @@ test('only fresh full candidates publish evidence, and a cancelled job fails acc
     SCOPE: 'full',
     PRODUCE: 'true',
     HEAD_COMMIT: sha,
-    PRIOR_RUN: '',
-    IOS_REUSED: 'false',
-    MACOS_REUSED: 'false',
+    PRIOR: '',
+    COMPARE_RESULT: 'skipped',
+    CHECKED: '',
     IOS_KEY: ios,
     MACOS_KEY: macos,
     RUNNER_TEMP: root,
@@ -335,13 +381,41 @@ test('only fresh full candidates publish evidence, and a cancelled job fails acc
     return readFileSync(env.GITHUB_OUTPUT, 'utf8').trim()
   }
   assert.throws(() => finish({ RESULTS: JSON.stringify({ ...results, ios: 'cancelled' }) }))
-  for (const override of [
-    { PRIOR_RUN: '42' },
-    { PRODUCE: 'false' },
-    { MACOS_KEY: '' },
-    { IOS_REUSED: 'true' },
-  ])
+  for (const override of [{ PRODUCE: 'false' }, { MACOS_KEY: '' }, { MACOS_KEY: ios }])
     assert.equal(finish(override), 'publish=false')
+  const prior = { id: 30, ios, macos, until: now + 1000 }
+  const checked = { ios, macos, at: now }
+  const attempt = (actual, states, extra = {}) =>
+    finish({
+      PRODUCE: 'false',
+      PRIOR: JSON.stringify(prior),
+      COMPARE_RESULT: 'success',
+      CHECKED: JSON.stringify(actual),
+      RESULTS: JSON.stringify({ ...results, ...states }),
+      ...extra,
+    })
+  for (const iosMatch of [false, true])
+    for (const macMatch of [false, true]) {
+      const actual = { ios: iosMatch ? ios : '', macos: macMatch ? macos : ios, at: now }
+      const states = { ios: iosMatch ? 'skipped' : 'success', macos: macMatch ? 'skipped' : 'success' }
+      assert.equal(attempt(actual, states), 'publish=false')
+      for (const lane of ['ios', 'macos']) {
+        const wrong = states[lane] === 'skipped' ? 'success' : 'skipped'
+        assert.throws(() => attempt(actual, { ...states, [lane]: wrong }))
+      }
+    }
+  const both = { ios: 'skipped', macos: 'skipped' }
+  for (const result of ['failure', 'skipped', 'cancelled', ''])
+    assert.throws(() => attempt(checked, both, { COMPARE_RESULT: result }))
+  for (const extra of [{ PRODUCE: 'true' }, { SCOPE: 'docs' }, { PRIOR: '' }, { CHECKED: '' }])
+    assert.throws(() => attempt(checked, both, extra))
+  for (const lane of ['plan', 'ios', 'macos', 'verify'])
+    assert.throws(() => attempt(checked, { ...both, [lane]: 'cancelled' }))
+  const expired = { ...checked, at: prior.until }
+  assert.throws(() => attempt(expired, both))
+  assert.equal(attempt(expired, {}), 'publish=false')
+  assert.throws(() => finish({ COMPARE_RESULT: 'success' }))
+  assert.throws(() => finish({ RESULTS: JSON.stringify({ ...results, ...both }) }))
   assert.equal(finish({}), 'publish=true')
   const saved = JSON.parse(readFileSync(join(root, 'verified.json'), 'utf8'))
   assert.deepEqual(saved, { head: sha, run: String(id), results, ios, macos })
