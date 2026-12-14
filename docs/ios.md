@@ -9,7 +9,7 @@
 | 检查提交能否构建 | [Melody checks](https://github.com/Foolyou/melody/actions) 的 `ios` 作业 | 公开仓库使用标准 `macos-26` 运行器，无需 Apple 签名凭据 |
 | 在模拟器体验 | 下载通过检查的 `Melody-iOS` 构建产物，解压其中的 `Melody-simulator-arm64.zip` | Apple 芯片 Mac、Xcode 和已启动的 iPhone 模拟器 |
 | 在自己的 iPhone 调试 | 在 Xcode 打开 [Melody.xcodeproj](../ios/Melody.xcodeproj)，签名并运行 | Apple 芯片 Mac、Xcode、Go、自己的开发团队和已配对的 iPhone |
-| 分发给测试人员 | 另行配置受控的 Apple 签名与分发流程 | TestFlight 需要符合条件的开发者计划，本仓库没有自动发布流程 |
+| 在 iPhone 上接收内测版 | [Xcode Cloud 和 TestFlight](#xcode-cloud-和-testflight) | Apple Developer Program 和单独授权的 Apple 工作流，GitHub 不持有签名凭据 |
 
 GitHub 将公开仓库的[标准托管运行器](https://docs.github.com/en/actions/reference/runners/github-hosted-runners)列为[免费计算资源](https://docs.github.com/en/billing/concepts/product-billing/github-actions)。更大型运行器、私有仓库和产物存储的计费边界不同。构建产物仅保留两天。设备目标的 `Melody-device-unsigned.zip` 供核对编译结果，缺少设备签名和描述文件，不能直接安装在手机上。
 
@@ -20,6 +20,15 @@ GitHub 将公开仓库的[标准托管运行器](https://docs.github.com/en/acti
 1. 打开 [Actions](https://github.com/Foolyou/melody/actions)，在 Melody checks 里选择对应提交，核对分支、提交哈希和 `ios` 的结果。登录 GitHub 后，在运行摘要的 **Artifacts** 中[下载](https://docs.github.com/en/actions/how-tos/manage-workflow-runs/download-workflow-artifacts) `Melody-iOS`。外层压缩包内有两个目标平台的应用和模拟器截图。
 2. 开发期间由 PR 更新触发构建。产物过期后，有权限的维护者可以在原运行的 [30 天重跑窗口](https://docs.github.com/en/actions/how-tos/manage-workflow-runs/re-run-workflows-and-jobs)内重新运行。
 3. 当工作流合入默认分支后，还可从 **Actions → Melody checks → Run workflow** 选择可信分支[手动构建](https://docs.github.com/en/actions/how-tos/manage-workflow-runs/manually-run-a-workflow)。无需添加 Apple 密钥。
+
+## Xcode Cloud 和 TestFlight
+
+1. 从 Git 克隆仓库，确认所选远程分支包含 `ios/Melody.xcodeproj` 和 `ios/ci_scripts/ci_post_clone.sh`。首次用 Xcode 打开工程，选择 Melody 应用目标、自动签名和开发团队。核对工程的 Bundle ID 与 App Store Connect 记录一致。按 [Apple 首次配置指南](https://developer.apple.com/documentation/xcode/configuring-your-first-xcode-cloud-workflow)创建工作流，仅授权访问此仓库。不要提交个人团队设置或 Xcode Cloud 生成的账户元数据。
+2. 在 App Store Connect 的 **Xcode Cloud → Manage Workflows** 配置[触发条件](https://developer.apple.com/documentation/xcode/configuring-start-conditions)。常规开发分支开 PR 由 GitHub 自动检查。签名工作流选择 **Branch Changes → Custom Branches**，只跟踪已包含客户端的受保护发布分支，例如合入后的 `main`。合入前可用 **Manual Start** 指定已核对的开发分支。不要将签名工作流开放给任意分支或外部 PR。选错分支时在工作流中新建构建并选对分支，核对提交后再启动。
+3. 添加 **Archive**，平台选 iOS，Scheme 选 Melody，Deployment Preparation 选 **TestFlight (Internal Testing Only)**。在 TestFlight 建立内部测试组后，可在工作流的 **Post-Actions** 中[配置内部测试分发](https://developer.apple.com/documentation/xcode/distributing-your-xcode-cloud-builds-through-testflight)。未配置时，在 TestFlight 中把处理成功的版本加入内部组。根据应用实际使用的 Go 密码学模块回答[加密合规问题](https://developer.apple.com/cn/help/app-store-connect/manage-app-information/overview-of-export-compliance)，不要预设豁免。
+4. 在 Xcode Cloud 核对来源提交、归档及签名结果，在 TestFlight 核对同一构建号并用 iPhone 安装。需要停止自动分发时停用对应工作流。GitHub 的模拟器和无签名归档检查可继续运行。
+
+[克隆后脚本](../ios/ci_scripts/ci_post_clone.sh)从 [Go 官方发布页](https://go.dev/dl/)取得与 `native/go.mod` 一致的 macOS 工具链，解压前核对 SHA-256，下载并校验模块。GitHub 的 macOS 作业复用该脚本。更新 Go 时须同步核对两种 Mac 架构的哈希。若脚本未运行，检查选中的工程路径、提交和脚本执行权限。若校验失败，保留失败状态并核对来源，不能跳过校验。
 
 ## 模拟器
 

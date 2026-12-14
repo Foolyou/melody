@@ -55,12 +55,12 @@ verify_architecture() {
   xcrun vtool -show-build "$1/Melody" | grep platform
 }
 
-run_xcode build -configuration Release -destination 'generic/platform=iOS' -derivedDataPath "$sandbox/Device" CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO
-device="$sandbox/Device/Build/Products/Release-iphoneos/Melody.app"
+run_xcode archive -configuration Release -destination 'generic/platform=iOS' -derivedDataPath "$sandbox/Device" -archivePath "$sandbox/Melody.xcarchive" CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO
+device="$sandbox/Melody.xcarchive/Products/Applications/Melody.app"
 test -s "$device/Melody"
 test ! -e "$device/embedded.mobileprovision"
 verify_architecture "$device"
-echo "Device target compiled without a signing identity"
+echo "Device target archived without a signing identity"
 xcrun simctl boot "$udid"
 xcrun simctl bootstatus "$udid" -b >/dev/null
 

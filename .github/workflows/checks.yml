@@ -56,10 +56,10 @@ jobs:
         with:
           node-version: 24
           package-manager-cache: false
-      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5
-        with:
-          go-version-file: native/go.mod
-          cache: false
+      - name: Prepare Go with the Xcode Cloud post-clone script
+        run: |
+          ios/ci_scripts/ci_post_clone.sh
+          echo "$PWD/ios/build/cloud/go/bin" >> "$GITHUB_PATH"
       - run: npm ci --ignore-scripts --no-fund --no-audit
       - run: npm run build
       - run: bash ios/Scripts/verify.sh

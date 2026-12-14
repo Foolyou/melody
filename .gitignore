@@ -17,7 +17,8 @@ ios/build/
 *.profdata
 /ios/Melody/Assets.xcassets/AppIcon.appiconset/AppIcon.png
 **/Synthetic.json
-*.xcodeproj/project.xcworkspace/
+**/*.xcodeproj/project.xcworkspace/
+**/*.xcodeproj/xcshareddata/xcodecloud/
 coverage/
 .melody/
 .env
