@@ -13,7 +13,7 @@ import { journal } from '../security/audit.js'
 import { bind, pinRelay } from '../relay/keys.js'
 import { identity, publicPair } from '../security/identity.js'
 import { maxFrame } from '../security/stream.js'
-import { packet, address as addressSchema } from '../relay/wire.js'
+import { packet, address as addressSchema, origin } from '../relay/wire.js'
 import { bridge, type BridgeOptions } from './bridge.js'
 import { Exchange } from './exchange.js'
 import { acceptNode } from './nodes.js'
@@ -61,7 +61,7 @@ type Options = {
   cert?: string
   key?: string
   storageKey?: string
-  directOrigin?: string
+  directOrigin?: string | true
   relay?: BridgeOptions
   requirePQ?: boolean
   onLocalStop?: () => Promise<void>
@@ -70,9 +70,12 @@ type Options = {
 export async function startServer(options: Options) {
   const tls = await tlsFiles(options.dir, options.cert, options.key, options.host)
   let direct: Direct | undefined
-  if (options.directOrigin && options.directOrigin !== 'listen') {
-    direct = certifiedAddress(options.directOrigin, tls.cert, true)
-    requireThat(direct.url !== options.relay?.url, '直连和中继需要不同的入口')
+  if (options.directOrigin !== undefined) {
+    const hostname = options.host.includes(':') ? '[' + options.host + ']' : options.host
+    const url =
+      options.directOrigin === true ? 'https://' + hostname + ':' + options.port : options.directOrigin
+    direct = certifiedAddress(url, tls.cert, true)
+    requireThat(!options.relay || direct.url !== origin(options.relay.url), '直连和中继需要不同的入口')
   }
   const db = new Vault(options.dir, options.storageKey, true)
   const security = await (async () => {
@@ -289,9 +292,10 @@ export async function startServer(options: Options) {
   }
   const address = server.address()
   requireThat(address && typeof address !== 'string', '无法启动服务')
-  if (options.directOrigin === 'listen') {
-    const hostname = options.host.includes(':') ? '[' + options.host + ']' : options.host
-    direct = certifiedAddress('https://' + hostname + ':' + address.port, tls.cert, true)
+  if (options.directOrigin === true && direct) {
+    const url = new URL(direct.url)
+    url.port = String(address.port)
+    direct.url = url.origin
   }
   const shutdownBridge =
     options.relay &&

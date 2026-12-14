@@ -171,7 +171,7 @@ export async function harness(
     write?: boolean
     native?: boolean
     relay?: BridgeOptions
-    directOrigin?: string
+    directOrigin?: string | true
     requirePQ?: boolean
   } = {},
 ) {

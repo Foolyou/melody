@@ -45,7 +45,7 @@ async function run() {
     publicKey: gateway.publicKey,
   }
   const engine = new Controlled()
-  const h = await harness(() => engine, { relay, requirePQ: true, directOrigin: 'listen' })
+  const h = await harness(() => engine, { relay, requirePQ: true, directOrigin: true })
   try {
     const u = h.owner
     await u.until(() => gateway.connected())

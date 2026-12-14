@@ -81,7 +81,6 @@ function requestAdmission(options: Options, path: string, body: unknown) {
         ca: options.ca,
         rejectUnauthorized: true,
         ...tlsPolicy(),
-        timeout: options.relay && path === '/api/identity' ? 3000 : 10000,
       },
       (res) => {
         let data = ''
@@ -108,10 +107,12 @@ function requestAdmission(options: Options, path: string, body: unknown) {
           : new Failure('无法建立受信任的连接，请检查地址和 Server 证书'),
       ),
     )
-    req.on('timeout', () => {
+    const limit = options.relay && path === '/api/identity' ? 3000 : 10000
+    const deadline = setTimeout(() => {
       reject(new Offline('直连超时'))
       req.destroy()
-    })
+    }, limit)
+    req.once('close', () => clearTimeout(deadline))
     req.end(JSON.stringify(body))
   })
 }

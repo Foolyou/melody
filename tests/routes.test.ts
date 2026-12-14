@@ -10,6 +10,7 @@ import { generateProofKey, profile } from '../src/relay/keys.js'
 import { startManager } from '../src/manager/link.js'
 import { managerProfile, certifiedAddress } from '../src/connection.js'
 import { id, ticket } from '../src/storage.js'
+import { relayEnrollment } from '../src/server/enrollment.js'
 import { Admission } from '../src/server/admission.js'
 import { enrollmentChannel } from '../src/manager/enrollment.js'
 import { introduce } from '../src/security/admission.js'
@@ -39,7 +40,7 @@ async function environment(t: TestContext) {
     connector,
   }
   const engine = new Controlled()
-  const h = await harness(() => engine, { relay, requirePQ: true, directOrigin: 'listen' })
+  const h = await harness(() => engine, { relay, requirePQ: true, directOrigin: true })
   finish.push(() => h.close())
   await h.owner.until(() => gateway.connected())
   const preset = {
@@ -244,4 +245,41 @@ test('同一连接的挑战超时失效，不能跨入口，也不能重复使�
   await assert.rejects(admission.identify({ nonce, purpose: 'pair' }, channel, true))
   admission.expire(Date.now() + 91000)
   await admission.identify({ nonce, purpose: 'pair' }, channel, true)
+})
+
+test('中继共享配对失败预算，拒绝升级和并发超额尝试，直连仍可核验', async () => {
+  const admission = new Admission(
+    { publicKeys: { ec: 'x', pq: 'y' }, sign: () => ({ ec: 'x', pq: 'y' }) },
+    { coordinator: { ec: 'x', pq: 'y' }, certificate: 'z' },
+  )
+  let denied = 0
+  let unlock!: () => void
+  const gate = new Promise<void>((resolve) => {
+    unlock = resolve
+  })
+  const open = relayEnrollment(
+    admission,
+    async () => {
+      await gate
+      throw new Error()
+    },
+    () => {
+      denied++
+    },
+  )
+  const challenge = (nonce: string, purpose = 'pair') => ({ join: 'identity', body: { nonce, purpose } })
+  assert.equal((await open(ticket())(challenge(id(), 'upgrade'))).status, 403)
+  const pending = []
+  for (let i = 0; i < 8; i++) {
+    const next = open(ticket())
+    const nonce = id()
+    assert.equal((await next(challenge(nonce))).status, 200)
+    pending.push(next({ join: 'pair', body: { nonce, data: 'no' } }))
+  }
+  assert.equal((await open(ticket())(challenge(id()))).status, 429)
+  unlock()
+  for (const r of await Promise.all(pending)) assert.equal(r.status, 400)
+  assert.equal(denied, 8)
+  assert.equal((await open(ticket())(challenge(id()))).status, 429)
+  await admission.identify({ nonce: id(), purpose: 'register' })
 })
