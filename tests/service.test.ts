@@ -163,6 +163,64 @@ test('手机追加指令、输入、拒绝和中止均作用于同一任务，�
   assert.equal((await phone.view()).space.sessions[0]!.unread, true)
 })
 
+test('两个独立客户端同时作出相反决定时只执行先到的审批，撤销一台后另一台仍可查阅结果', async (t) => {
+  const engine = new Controlled()
+  const h = await harness(() => engine)
+  t.after(() => h.close())
+  const desktop = h.owner
+  const invite = await desktop.action({ type: 'pair', target: 'client' })
+  const phone = await h.client().pair(invite.code!, '随行设备')
+  const node = (await h.register('项目设备')).id
+  await h.approve(node)
+  const session = (await desktop.action(newSession(node))).id!
+  const run = (await phone.action(send(session, '检查示例项目'))).id!
+  await desktop.until((v) => v.focus?.phase === 'running', session)
+  engine.ask(run)
+  const clients = [desktop, phone]
+  const states = await Promise.all(
+    clients.map((client) => client.until((v) => v.focus?.phase === 'approval', session)),
+  )
+  assert.notEqual(states[0]!.me.id, states[1]!.me.id)
+  const requestId = states[0]!.focus!.ask!.id
+  assert.equal(states[1]!.focus!.ask!.id, requestId)
+  const outcomes = await Promise.all(
+    clients.map((client, i) =>
+      client.submit(
+        {
+          type: 'action',
+          input: {
+            space: client.space,
+            request: randomUUID(),
+            action: { type: 'answer', run, requestId, accept: i === 0 },
+          },
+        },
+        states[i]!.space,
+      ),
+    ),
+  )
+  assert.deepEqual(outcomes.map((item) => item.code).sort(), [200, 409])
+  const accept = outcomes[0]!.code === 200
+  for (const client of clients) {
+    const view = await client.until((v) => v.focus?.phase === 'running' && !v.focus.ask, session)
+    const answers = view.focus!.messages.filter(
+      (entry) =>
+        entry.approval && 'command' in entry.approval && entry.approval.command === 'node --version',
+    )
+    assert.equal(answers.length, 1)
+    assert.equal(answers[0]!.text, accept ? '已批准本次操作' : '已拒绝本次操作')
+  }
+  assert.equal(engine.jobs.length, 1)
+  assert.equal(engine.controls.length, 1)
+  const reply = engine.controls[0]!
+  assert.ok(reply.kind === 'answer')
+  assert.equal(reply.reply.accept, accept)
+  engine.complete(run)
+  await phone.until((v) => v.focus?.phase === 'completed', session)
+  await desktop.action({ type: 'revokeClient', client: states[1]!.me.id })
+  await assert.rejects(phone.view(session), /401/)
+  assert.equal((await desktop.view(session)).focus?.phase, 'completed')
+})
+
 test('节点离线时历史可查且副本加密，恢复后去重并复核授权', async (t) => {
   const engine = new Controlled()
   engine.initial = () => ({ kind: 'done', text: 'violet-frozen-sample' })
