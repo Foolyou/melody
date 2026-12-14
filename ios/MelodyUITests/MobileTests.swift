@@ -42,16 +42,21 @@ final class MobileTests: XCTestCase {
                 XCTFail("Missing " + label + " " + state(), line: line)
             }
         }
-        func tap(_ element: XCUIElement, _ label: String, line: UInt = #line) {
+        func tap(_ element: XCUIElement, _ label: String, scroll: Bool = true, line: UInt = #line) {
             if label == "relay" || label == "logout" {
                 for _ in 0..<3 where !element.exists { app.swipeUp() }
             }
             expect(element, label, line: line)
-            for _ in 0..<3 where !element.isHittable { app.swipeUp() }
+            if scroll {
+                for _ in 0..<3 where !element.isHittable { app.swipeUp() }
+            }
             let enabled = NSPredicate(format: "enabled == true")
             let available = XCTNSPredicateExpectation(predicate: enabled, object: element)
             if XCTWaiter.wait(for: [available], timeout: 20) != .completed {
                 XCTFail("Disabled " + label + " " + state(), line: line)
+            }
+            if !scroll, #available(iOS 18.0, *), !element.wait(for: \.isHittable, toEqual: true, timeout: 15) {
+                XCTFail("Not hittable " + label + " " + state(), line: line)
             }
             element.tap()
         }
@@ -95,8 +100,9 @@ final class MobileTests: XCTestCase {
         tap(app.tabBars.buttons["Bot"], "bots")
         artifact("05-bots")
         tap(app.tabBars.buttons["会话"], "inbox")
-        tap(app.buttons["new"], "create menu")
-        tap(app.buttons["新建会话"], "new session")
+        expect(inbox, "inbox")
+        tap(app.buttons["new"], "create menu", scroll: false)
+        tap(app.buttons["新建会话"], "new session", scroll: false)
         let name = app.textFields["session-name"]
         tap(name, "name")
         name.typeText("Offline Notes")

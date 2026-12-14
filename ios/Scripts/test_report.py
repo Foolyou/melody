@@ -29,7 +29,7 @@ checkpoints = {"initial", "pair", "inbox", "pending", "session", "approval", "ap
 signals = {"identity", "network", "keychain", "expired", "decode", "direct", "pending", "remote", "invalid", "loading",
            "switch", "busy", "alert", "unpaired", "tabs", "list", "editor", "conversation", "created"}
 for label in sorted(checkpoints):
-    for issue in ("Missing", "Disabled"):
+    for issue in ("Missing", "Disabled", "Not hittable"):
         match = re.search(issue + " " + label + r" signals-([a-z-]*)", evidence)
         if match:
             print(issue, label, "signals", sorted(signals.intersection(match.group(1).split("-"))))
