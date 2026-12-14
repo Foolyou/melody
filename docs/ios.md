@@ -1,6 +1,6 @@
 # 在 iPhone 上使用 Melody
 
-本版先支持 iOS 17 及以上版本，界面用 SwiftUI 构建。配对、签名和传输由应用内的 Go 模块完成。手机只承担 Client 职责。执行设备保留本机的 Codex 账号和执行权。
+本版支持 iOS 17 及以上版本，界面用 SwiftUI 构建。配对、签名和传输由应用内的 Go 模块完成。手机和 [Mac 客户端](macos.md)各自配对，只承担 Client 职责。执行设备保留本机的 Codex 账号和执行权。
 
 ## 选择构建方式
 
@@ -26,10 +26,10 @@ GitHub 将公开仓库的[标准托管运行器](https://docs.github.com/en/acti
 1. 从 Git 克隆仓库，确认所选远程分支包含 `ios/Melody.xcodeproj` 和 `ios/ci_scripts/ci_post_clone.sh`。首次用 Xcode 打开工程，选择 Melody 应用目标、自动签名和开发团队。核对工程的 Bundle ID 与 App Store Connect 记录一致。按 [Apple 首次配置指南](https://developer.apple.com/documentation/xcode/configuring-your-first-xcode-cloud-workflow)创建工作流，仅授权访问此仓库。不要提交个人团队设置或 Xcode Cloud 生成的账户元数据。
 2. 在 App Store Connect 的 **Xcode Cloud → Manage Workflows** 配置[触发条件](https://developer.apple.com/documentation/xcode/configuring-start-conditions)。常规开发分支开 PR 由 GitHub 自动检查。签名工作流选择 **Branch Changes → Custom Branches**。首版合入前仅为 `codex/melody-mvp` 和 `main` 开启自动和手动构建。合入后从两处移除临时开发分支，保留受保护的 `main`。不要向任意分支或外部 PR 开放签名。首次手动启动时，先核对所选提交含有 iOS 工程。
 3. 添加 **Archive**，平台选 iOS，Scheme 选 Melody，Deployment Preparation 选 **TestFlight (Internal Testing Only)**。在 TestFlight 建立内部测试组后，可在工作流的 **Post-Actions** 中[配置内部测试分发](https://developer.apple.com/documentation/xcode/distributing-your-xcode-cloud-builds-through-testflight)。未配置时，在 TestFlight 中把处理成功的版本加入内部组。根据应用实际使用的 Go 密码学模块回答[加密合规问题](https://developer.apple.com/cn/help/app-store-connect/manage-app-information/overview-of-export-compliance)，不要预设豁免。
-4. Melody 不在法国分发。按[项目规约](../AGENTS.md#ios-分发)，在 App Store Connect 的法国分发问题中选择“否”。当前客户端通过 Go 模块使用 Apple 操作系统之外实现的标准加密算法，升级依赖后应重新核对。
+4. Melody 不在法国分发。按[项目规约](../AGENTS.md#ios-与-macos-分发)，在 App Store Connect 的法国分发问题中选择“否”。当前客户端通过 Go 模块使用 Apple 操作系统之外实现的标准加密算法，升级依赖后应重新核对。
 5. 在 Xcode Cloud 核对来源提交、归档及签名结果，在 TestFlight 内部组核对同一构建号。首次测试时，在 iPhone 上用受邀账号打开邀请邮件，通过 TestFlight 接受邀请并安装。需要停止自动分发时停用对应工作流。GitHub 的模拟器和无签名归档检查可继续运行。
 
-Xcode Cloud 在临时检出目录内用 [Apple 提供的产品标识](https://developer.apple.com/documentation/xcode/environment-variable-reference) `CI_BUNDLE_ID` 配置应用目标。开发团队、签名和导出由 Xcode Cloud 管理。不要将本机签名设置推到仓库。公共 GitHub 作业保留默认应用标识，验证无签名归档，不上传归档本体或原始日志。
+Xcode Cloud 在临时检出目录内用 [Apple 提供的产品标识](https://developer.apple.com/documentation/xcode/environment-variable-reference) `CI_BUNDLE_ID` 配置两个应用目标。两个平台在 App Store Connect 使用同一应用记录，设备身份各自保管。开发团队、签名和导出由 Xcode Cloud 管理。不要将本机签名设置推到仓库。公共 GitHub 作业保留默认应用标识，验证无签名归档，不上传归档本体或原始日志。
 
 [克隆后脚本](../ios/ci_scripts/ci_post_clone.sh)从 [Go 官方发布页](https://go.dev/dl/)取得与 `native/go.mod` 一致的 macOS 工具链，解压前核对 SHA-256，下载并校验模块。GitHub 的 macOS 作业复用该脚本。更新 Go 时须同步核对两种 Mac 架构的哈希。若脚本未运行，检查选中的工程路径、提交和脚本执行权限。若校验失败，保留失败状态并核对来源，不能跳过校验。
 
@@ -49,7 +49,7 @@ xcrun simctl launch booted app.melody.ios
 1. 在 Apple 芯片 Mac 安装带 iOS SDK 的 Xcode 26 和 Go 1.27.5。首次编译需取得 `native/go.sum` 固定的模块。工程通过构建阶段按目标平台编译静态库和应用图标。真机和模拟器分别选择 SDK、最低版本和平台专用的 Go 构建缓存。
 2. 打开 `ios/Melody.xcodeproj`，选择 Melody 方案及应用目标。在 Signing & Capabilities 中启用自动签名，使用自己的开发团队和可用的独立 Bundle Identifier。仅在本地配置。修改身份会影响钥匙串访问，可能需要重新配对。
 3. 在 Xcode 选择接入的 iPhone。按系统提示完成配对与开发者模式设置，然后运行应用。首次连接时允许本地网络访问。使用手机可直达的 HTTPS 地址，证书须覆盖这个地址。不要把手机的回环地址当作电脑。
-4. 从可信终端核对协调端指纹和限时配对码。不要在中继、网页或第三方的输入框填写这些信息。参照[首次配对与会话操作](../README.md#从手机接着做)。
+4. 从可信终端核对协调端指纹和限时配对码。不要在中继、网页或第三方的输入框填写这些信息。参照[首次配对与会话操作](../README.md#在-iphone-和-mac-间接续)。
 
 ## 从源码验收
 

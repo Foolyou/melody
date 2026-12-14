@@ -377,7 +377,7 @@ async function main() {
     })
     tasks.push(() => server!.close())
     console.log(values['require-pq'] ? 'TLS 1.3 · 强制混合密钥协商' : 'TLS 1.3 · 优先混合密钥协商')
-    console.log('Melody 已启动 · iOS 接口 · HTTPS 端口 ' + server.port)
+    console.log('Melody 已启动 · 原生客户端接口 · HTTPS 端口 ' + server.port)
     if (!values.cert) console.log('Server 证书文件  ' + basename(server.certFile))
     console.log('证书 SHA-256  ' + server.fingerprint)
     console.log('协调端指纹  ' + server.pin)
