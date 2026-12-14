@@ -32,26 +32,19 @@ final class MacClientTests: XCTestCase {
 
     @MainActor
     func testPrimaryButtonUsesNotePalette() throws {
-        for scheme in [ColorScheme.light, .dark] {
-            let button = Button {} label: {
-                Rectangle().frame(width: 16, height: 12)
+        @MainActor func luminance(_ color: Color, _ expected: [CGFloat]) throws -> CGFloat {
+            let resolved = try XCTUnwrap(NSColor(color).usingColorSpace(.sRGB))
+            let channels = [resolved.redComponent, resolved.greenComponent, resolved.blueComponent]
+            for (channel, value) in zip(channels, expected) {
+                XCTAssertEqual(channel * 255, value, accuracy: 1)
             }
-            .melodyPrimary()
-            .environment(\.colorScheme, scheme)
-            let renderer = ImageRenderer(content: button)
-            renderer.scale = 2
-            let bitmap = NSBitmapImageRep(cgImage: try XCTUnwrap(renderer.cgImage))
-            func check(_ x: Int, _ expected: [CGFloat]) throws {
-                let color = try XCTUnwrap(bitmap.colorAt(x: x, y: bitmap.pixelsHigh / 2)?.usingColorSpace(.sRGB))
-                let channels = [color.redComponent, color.greenComponent, color.blueComponent]
-                for (channel, value) in zip(channels, expected) {
-                    XCTAssertEqual(channel * 255, value, accuracy: 5)
-                }
-                XCTAssertEqual(color.alphaComponent, 1, accuracy: 0.01)
-            }
-            try check(bitmap.pixelsWide / 2, [0, 36, 64])
-            try check(bitmap.pixelsWide / 4, [0, 157, 212])
+            XCTAssertEqual(resolved.alphaComponent, 1, accuracy: 0.01)
+            let linear = channels.map { $0 <= 0.04045 ? $0 / 12.92 : pow(($0 + 0.055) / 1.055, 2.4) }
+            return linear[0] * 0.2126 + linear[1] * 0.7152 + linear[2] * 0.0722
         }
+        let fill = try luminance(.melodyFill, [0, 157, 212])
+        let ink = try luminance(.melodyInk, [0, 36, 64])
+        XCTAssertGreaterThan((fill + 0.05) / (ink + 0.05), 4.5)
     }
 
     @MainActor
@@ -237,6 +230,26 @@ final class MacClientTests: XCTestCase {
         XCTFail("未收到执行端确认", line: line)
     }
 
+    private func checkApprovalColors(_ frame: CGImage, scale: CGFloat, name: String) throws {
+        let area = CGRect(x: CGFloat(frame.width) - 145 * scale, y: CGFloat(frame.height) - 96 * scale,
+                          width: 126 * scale, height: 64 * scale)
+        let button = try XCTUnwrap(frame.cropping(to: area))
+        let space = try XCTUnwrap(CGColorSpace(name: CGColorSpace.sRGB))
+        let context = try XCTUnwrap(CGContext(data: nil, width: button.width, height: button.height,
+                                             bitsPerComponent: 8, bytesPerRow: button.width * 4, space: space,
+                                             bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue))
+        context.draw(button, in: CGRect(x: 0, y: 0, width: CGFloat(button.width), height: CGFloat(button.height)))
+        let bytes = try XCTUnwrap(context.data?.assumingMemoryBound(to: UInt8.self))
+        var ink = 0, fill = 0
+        for i in stride(from: 0, to: button.width * button.height * 4, by: 4) where bytes[i] <= 5 {
+            let green = Int(bytes[i + 1]), blue = Int(bytes[i + 2])
+            if abs(green - 36) <= 5 && abs(blue - 64) <= 5 { ink += 1 }
+            if abs(green - 157) <= 5 && abs(blue - 212) <= 5 { fill += 1 }
+        }
+        XCTAssertGreaterThan(ink, 5, "\(name) ink \(ink)")
+        XCTAssertGreaterThan(fill, 500, "\(name) fill \(fill)")
+    }
+
     @MainActor
     private func capture<Content: View>(_ store: Store, name: String, appearance: NSAppearance.Name = .aqua,
                                         content: Content) async throws {
@@ -266,6 +279,7 @@ final class MacClientTests: XCTestCase {
         let bitmap = NSBitmapImageRep(cgImage: frame)
         XCTAssertGreaterThanOrEqual(bitmap.pixelsWide, 880, "\(name) width \(bitmap.pixelsWide)")
         if name == "06-mac-approval" || name == "08-mac-dark" {
+            try checkApprovalColors(frame, scale: window.backingScaleFactor, name: name)
             let area = CGRect(x: 22, y: 90, width: 245, height: 420)
                 .applying(CGAffineTransform(scaleX: window.backingScaleFactor, y: window.backingScaleFactor))
             let sidebar = try XCTUnwrap(frame.cropping(to: area))
