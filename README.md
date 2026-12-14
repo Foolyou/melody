@@ -8,7 +8,7 @@
 
 ## 在 Windows 本机启动
 
-准备 Node.js 24.15 或更高版本和 Git。Node.js 的加密库需要支持 `X25519MLKEM768` 和 `ML-DSA-65`。更新已部署的开发版前，请先阅读[升级与回退](docs/security.md#升级与回退)。需要运行 Codex 时，在执行设备上安装并登录 Codex，确认当前终端能运行 `codex --version`。没有 Codex 时仍能配对浏览器、管理权限、查看已同步的会话和做 Git 版本检查。
+准备 Node.js 24.15 或更高版本和 Git。Node.js 的加密库需要支持 `X25519MLKEM768` 和 `ML-DSA-65`。Windows 需要内置 Windows PowerShell 和支持[文件权限控制](docs/security.md#windows-文件权限)的本地文件系统。更新已部署的开发版前，请先阅读[升级与回退](docs/security.md#升级与回退)。需要运行 Codex 时，在执行设备上安装并登录 Codex，确认当前终端能运行 `codex --version`。没有 Codex 时仍能配对浏览器、管理权限、查看已同步的会话和做 Git 版本检查。
 
 在仓库目录执行以下命令。
 

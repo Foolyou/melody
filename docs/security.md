@@ -1,6 +1,6 @@
 # 密钥、中继与恢复
 
-对应 [安全与信任边界](https://github.com/Foolyou/melody/wiki/安全与信任边界/f03652e7e69ac0799bde7fba12ee20ea01c369fa) 和 [#18](https://github.com/Foolyou/melody/issues/18)。以下说明适用于 [开发分支 23a3e1a](https://github.com/Foolyou/melody/tree/23a3e1a)。实测范围见[加密与跨端验收](security-verification.md)。部署前先确定谁可以读到工作内容、谁负责执行、谁能恢复历史。
+对应 [安全与信任边界](https://github.com/Foolyou/melody/wiki/安全与信任边界/f03652e7e69ac0799bde7fba12ee20ea01c369fa) 和 [#18](https://github.com/Foolyou/melody/issues/18)。以下说明适用于 [开发分支 162a220](https://github.com/Foolyou/melody/tree/162a220)。实测范围见[加密与跨端验收](security-verification.md)。部署前先确定谁可以读到工作内容、谁负责执行、谁能恢复历史。
 
 ## 谁能读到什么
 
@@ -83,7 +83,7 @@ npm --prefix $app run server -- --state "$lab/rebuilt"
 
 ## 轮换存储密钥
 
-默认目录和外部路径见[数据存放与恢复](operations.md#数据存放与恢复)。默认分目录不能防止整个用户账号或磁盘失陷。Linux 密钥仅限所有者访问。Windows 请使用限制访问的目录并核对继承的 ACL。新密钥置于已有私有目录，文件本身必须不存在。
+默认目录和外部路径见[数据存放与恢复](operations.md#数据存放与恢复)。默认分目录不能防止整个用户账号或磁盘失陷。Linux 密钥仅限所有者访问。Windows 请核对[文件权限](security.md#windows-文件权限)。新密钥置于已有私有目录，文件本身必须不存在。
 
 先核对可用备份，停止相应进程。示例只轮换测试区中 Server 的存储密钥。使用外部密钥时，执行轮换的终端须保留指向旧密钥的环境变量。
 
@@ -100,6 +100,14 @@ npm --prefix $app start -- --state "$lab/trusted"
 ```
 
 轮换会在事务中重新加密当前记录。旧文件不会自动销毁，旧副本也不会随之换钥。先验证重启和读取，再按保留需求处理旧文件。设备丢失时应撤销设备并重新配对。存储换钥不能撤销设备身份或保护已经外泄的历史。
+
+## Windows 文件权限
+
+需要内置 Windows PowerShell 和支持[访问控制列表](https://learn.microsoft.com/en-us/windows/win32/secauthz/file-security-and-access-rights)的本地文件系统。创建新状态时，根目录和所需的 `server`、`manager`、`keys`、`relay` 子目录分别限制继承。生成存储密钥、恢复密钥、中继接入密钥和默认 TLS 私钥时，用[创建文件时指定的权限](https://learn.microsoft.com/en-us/dotnet/api/system.io.filestream.-ctor?view=netframework-4.8.1)仅授权当前用户，核对成功后才写入。无法设置或验证时停止。
+
+- 读取默认的旧密钥时，先核对数据库或证书。通过后保留当前用户、系统和管理员已有的允许项以及原有拒绝项，移除其他允许项并复核。密钥硬链接不予接受。原服务以其他用户运行时，请保留旧环境和备份，先核实归属。
+- 已有目录、用户预先提供的外部密钥和证书权限不自动变更。升级前请核对目录所有者、权限继承和备份位置。将恢复密钥复制到其他介质后，在新位置重新核对，尤其注意共享目录、云盘和不支持访问控制的介质。
+- 其他程序可能调整父目录的权限。可在文件属性的「安全」页分别核对数据库目录、密钥文件和备份。已发生的读取无法通过调整权限撤回。确认密钥泄露后需要更换密钥并核查曾经能访问的副本。
 
 ## 升级与回退
 

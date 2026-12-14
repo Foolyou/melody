@@ -76,7 +76,7 @@ Manager 主动连接 Server，无需对外开放控制端口。登记身份绑�
 | `relay` | 只供独立中继的 TLS 文件使用。请为中继选择独立状态目录。 |
 | Codex 本机环境 | 运行时配置、账号、原生会话和工作记录。Melody 不复制原生数据库。 |
 
-C 档将已有授权的完整聊天保存在 Server。持久化记录使用 AES-256-GCM 加密，Server 和 Manager 各自持有存储密钥。授权请求在服务端解密处理，因此 Server 必须可信。默认密钥位于状态目录的 `keys/server.key` 和 `keys/manager.key`。`server/server.key` 是本机默认 TLS 私钥。可用 `MELODY_SERVER_KEY_FILE` 和 `MELODY_MANAGER_KEY_FILE` 分别指定受保护的密钥文件路径。新库可在已存在的父目录下生成随机密钥，已有库需要原密钥。Linux 上文件只能由所有者读写。
+C 档将已有授权的完整聊天保存在 Server。持久化记录使用 AES-256-GCM 加密，Server 和 Manager 各自持有存储密钥。授权请求在服务端解密处理，因此 Server 必须可信。默认密钥位于状态目录的 `keys/server.key` 和 `keys/manager.key`。`server/server.key` 是本机默认 TLS 私钥。可用 `MELODY_SERVER_KEY_FILE` 和 `MELODY_MANAGER_KEY_FILE` 分别指定受保护的密钥文件路径。新库可在已存在的父目录下生成随机密钥，已有库需要原密钥。Linux 密钥文件仅限所有者访问。Windows 新建状态目录和密钥分别保护。升级旧实例或指定外部密钥时，请先核对[Windows 文件权限](security.md#windows-文件权限)。
 
 [密钥、中继与恢复](security.md)列出了各跳的信任要求、独立密钥、迁移和恢复命令。将状态目录连同 `keys` 整体复制到外部存储会同时暴露密文和存储密钥。请用独立密钥导出历史。
 
