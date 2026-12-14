@@ -28,16 +28,47 @@ jobs:
         with:
           node-version: 24
           package-manager-cache: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5
+        with:
+          go-version-file: native/go.mod
+          cache: false
       - run: npm run audit:privacy
       - run: npm ci --ignore-scripts --no-fund --no-audit
       - run: npm run format:check
-      - run: npm run check:tunnel
       - run: npm test
+      - run: npm run test:native
       - if: runner.os == 'Linux'
-        run: npx --no-install playwright install --with-deps chromium webkit
-      - if: runner.os == 'Linux'
-        run: npm run test:web
-      - if: runner.os == 'Windows'
-        run: npx --no-install playwright install --only-shell chromium
-      - if: runner.os == 'Windows'
-        run: npm run test:web -- --project=desktop
+        working-directory: native
+        run: |
+          test -z "$(gofmt -l .)"
+          go mod tidy -diff
+          go run golang.org/x/vuln/cmd/govulncheck@v1.11.0 ./...
+
+  ios:
+    runs-on: macos-26
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
+        with:
+          node-version: 24
+          package-manager-cache: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5
+        with:
+          go-version-file: native/go.mod
+          cache: false
+      - run: npm ci --ignore-scripts --no-fund --no-audit
+      - run: npm run build
+      - run: bash ios/Scripts/verify.sh
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: Melody-iOS
+          path: |
+            ios/build/Melody-device-unsigned.zip
+            ios/build/Melody-simulator-arm64.zip
+            ios/build/0*.png
+          if-no-files-found: error
+          retention-days: 2
+          compression-level: 0
