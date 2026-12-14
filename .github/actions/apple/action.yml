@@ -27,7 +27,7 @@ runs:
     - name: Render and verify native icons
       if: env.MODE == 'icon' || env.CHECK_SMOKE == 'true'
       shell: bash
-      run: SRCROOT="$PWD/ios" sh ios/Scripts/assets.sh
+      run: SRCROOT="$PWD/ios" sh ios/BuildScripts/assets.sh
     - name: Prepare verified Go toolchain
       if: env.MODE != 'icon' && steps.match.outputs.reuse == 'false'
       shell: bash
@@ -40,7 +40,7 @@ runs:
         (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)
       with:
         path: ~/Library/Caches/go-build/melody-*
-        key: native-v1-${{ runner.arch }}-${{ inputs.lane }}-${{ steps.match.outputs.image }}-${{ hashFiles('native/**', 'ios/Scripts/native.sh', 'ios/ci_scripts/ci_post_clone.sh') }}
+        key: native-v1-${{ runner.arch }}-${{ inputs.lane }}-${{ steps.match.outputs.image }}-${{ hashFiles('native/**', 'ios/BuildScripts/native.sh', 'ios/ci_scripts/ci_post_clone.sh') }}
     - uses: ./.github/actions/install
       if: steps.match.outputs.reuse == 'false' && (env.MODE == 'full' || (env.MODE == 'smoke' && inputs.lane == 'macos'))
     - name: Build isolated test service

@@ -43,4 +43,8 @@
 
 ## 内测分发
 
-遵循 [Xcode Cloud 与 TestFlight](ios.md#xcode-cloud-和-testflight) 的分支和签名限制。自动签名关注应用源码、工程、生产构建脚本和原生通信模块。调整目录、脚本或依赖时，先对照[十条触发规则](https://github.com/Foolyou/melody/wiki/验证与交付流程/d5bce30c944c2cc9238f3f2cf32ed0f42fc4b506#xcode-cloud-的触发范围)。`ci:plan` 给出当前差异中匹配的文件数，`test:ci` 检查新增的 Apple 文件和工程脚本引用。检查使用仓库中记录的规则，线上条件变更仍须在 App Store Connect 回读确认。手动构建可以补发同一受信任版本。交付时分别核对源码提交、Xcode Cloud 状态、两个平台内部组可用的构建号及实际设备结果。
+遵循 [Xcode Cloud 与 TestFlight](ios.md#xcode-cloud-和-testflight) 的分支和签名限制。按[七条触发规则](https://github.com/Foolyou/melody/wiki/验证与交付流程/5cabdaf6f25bfb79b4e2b44bb3989100a23eaa84#xcode-cloud-的触发范围)配置六个目录和文件名 `.gitattributes`。目录保留末尾的 `/`。工程使用 `ios/BuildScripts/` 中的脚本渲染图标、编译原生模块、检查安装包中的测试数据。独立验证命令仍在 `ios/Scripts/`。不要把整个验证目录加入签名条件。
+
+`npm run ci:plan` 给出匹配的文件数。遇到删除、改名或无法识别的文件类型时，需人工核对变更前后的目录。`npm run test:ci` 会把工程引用的脚本与纳入签名的脚本目录逐一比对。云端配置需要保存后重新打开，在 App Store Connect 回读核对。推送到受信分支后检查实际触发结果。若归档输入已经改变却未见对应提交的构建记录，先查启动条件，再从同一受信分支手动补发。交付时分别核对源码提交、Xcode Cloud 状态、两个平台内部组可用的构建号及实际设备结果。
+
+回退目录迁移时，先让原受信分支对任何文件变更启动构建，再通过 PR 一起恢复工程、构建脚本、缓存和验证路径。保留手动入口与内部测试组限制。

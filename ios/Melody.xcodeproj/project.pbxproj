@@ -119,16 +119,16 @@
 			name = "Build native transport";
 			runOnlyForDeploymentPostprocessing = 0;
 			shellPath = "/bin/sh";
-			shellScript = "sh \"$SRCROOT/Scripts/native.sh\"\n";
+			shellScript = "sh \"$SRCROOT/BuildScripts/native.sh\"\n";
 		};
 		AAAAAAAAAAAAAAAAAA100016 = {
 			isa = PBXShellScriptBuildPhase;
 			buildActionMask = 2147483647;
 			files = ();
 			inputPaths = (
-				"$(SRCROOT)/Scripts/Icon.swift",
+				"$(SRCROOT)/BuildScripts/Icon.swift",
 				"$(SRCROOT)/Melody/Assets.xcassets/MelodyMark.imageset/Note.svg",
-				"$(SRCROOT)/Scripts/assets.sh",
+				"$(SRCROOT)/BuildScripts/assets.sh",
 			);
 			outputPaths = (
 				"$(SRCROOT)/Melody/Assets.xcassets/AppIcon.appiconset/AppIcon.png",
@@ -146,7 +146,7 @@
 			name = "Render app icon";
 			runOnlyForDeploymentPostprocessing = 0;
 			shellPath = "/bin/sh";
-			shellScript = "sh \"$SRCROOT/Scripts/assets.sh\"\n";
+			shellScript = "sh \"$SRCROOT/BuildScripts/assets.sh\"\n";
 		};
 		AAAAAAAAAAAAAAAAAA100017 = {
 			isa = PBXBuildFile;
@@ -238,7 +238,7 @@
 			name = "Isolate simulator fixtures";
 			runOnlyForDeploymentPostprocessing = 0;
 			shellPath = "/bin/sh";
-			shellScript = "sh \"$SRCROOT/Scripts/fixture.sh\"\n";
+			shellScript = "sh \"$SRCROOT/BuildScripts/fixture.sh\"\n";
 		};
 		AAAAAAAAAAAAAAAAAA100027 = {
 			isa = XCBuildConfiguration;
@@ -719,16 +719,16 @@
 			name = "Build native transport";
 			runOnlyForDeploymentPostprocessing = 0;
 			shellPath = "/bin/sh";
-			shellScript = "sh \"$SRCROOT/Scripts/native.sh\"\n";
+			shellScript = "sh \"$SRCROOT/BuildScripts/native.sh\"\n";
 		};
 		BBBBBBBBBBBBBBBBBB200016 = {
 			isa = PBXShellScriptBuildPhase;
 			buildActionMask = 2147483647;
 			files = ();
 			inputPaths = (
-				"$(SRCROOT)/Scripts/Icon.swift",
+				"$(SRCROOT)/BuildScripts/Icon.swift",
 				"$(SRCROOT)/Melody/Assets.xcassets/MelodyMark.imageset/Note.svg",
-				"$(SRCROOT)/Scripts/assets.sh",
+				"$(SRCROOT)/BuildScripts/assets.sh",
 			);
 			outputPaths = (
 				"$(SRCROOT)/Melody/Assets.xcassets/AppIcon.appiconset/AppIcon.png",
@@ -746,7 +746,7 @@
 			name = "Render app icon";
 			runOnlyForDeploymentPostprocessing = 0;
 			shellPath = "/bin/sh";
-			shellScript = "sh \"$SRCROOT/Scripts/assets.sh\"\n";
+			shellScript = "sh \"$SRCROOT/BuildScripts/assets.sh\"\n";
 		};
 		BBBBBBBBBBBBBBBBBB200017 = {
 			isa = PBXBuildFile;
@@ -1033,7 +1033,7 @@
 			name = "Isolate Mac test fixtures";
 			runOnlyForDeploymentPostprocessing = 0;
 			shellPath = "/bin/sh";
-			shellScript = "sh \"$SRCROOT/Scripts/fixture.sh\"\n";
+			shellScript = "sh \"$SRCROOT/BuildScripts/fixture.sh\"\n";
 		};
 		BBBBBBBBBBBBBBBBBB200005 = {
 			isa = PBXNativeTarget;

@@ -33,10 +33,13 @@ test('Xcode Cloud filters cover application folders and Xcode build dependencies
   )
   assert.deepEqual(unknown, [], 'Review new Apple inputs and update the Xcode Cloud branch filter')
   const project = readFileSync('ios/Melody.xcodeproj/project.pbxproj', 'utf8')
-  const scripts = [...project.matchAll(/\/Scripts\/([\w.\-]+)/g)].map((m) => 'ios/Scripts/' + m[1])
-  assert.ok(scripts.length > 0)
-  for (const file of scripts)
-    assert.ok(inputs.includes(file) && signingInput(file), 'Check the release input ' + file)
+  const scripts = [
+    ...project.matchAll(/(?:\$SRCROOT|\$\(SRCROOT\))\/([\w./-]+\.(?:sh|swift|py))\b/g),
+  ].map((match) => 'ios/' + match[1])
+  const buildFiles = inputs.filter((p) => p.startsWith('ios/BuildScripts/'))
+  assert.ok(buildFiles.length > 0)
+  assert.deepEqual([...new Set(scripts)].sort(), buildFiles.sort())
+  for (const file of buildFiles) assert.ok(signingInput(file), 'Check the release input ' + file)
   for (const file of [
     note,
     'ios/MelodyMac/MacWorkspace.swift',
@@ -50,6 +53,9 @@ test('Xcode Cloud filters cover application folders and Xcode build dependencies
     'README.md',
     'ios/MelodyUITests/MobileTests.swift',
     'ios/Scripts/verify.sh',
+    'ios/Scripts/test_report.py',
+    'ios/MelodyMacTests/MacClientTests.swift',
+    'ios/BuildScriptsTest/example.sh',
     'scripts/ci/plan.mjs',
   ])
     assert.ok(!signingInput(file))
@@ -70,7 +76,7 @@ test('only known, independent paths receive narrow checks', () => {
   }
   for (const files of [
     [],
-    [note, 'ios/Scripts/Icon.swift'],
+    [note, 'ios/BuildScripts/Icon.swift'],
     [accent, 'tests/cli.test.ts'],
     ['docs/bad\n.md'],
     ['docs/image.svg'],
