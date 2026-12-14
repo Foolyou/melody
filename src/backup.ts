@@ -149,7 +149,7 @@ export async function restore(root: string, archive: string, keyFile: string, st
     '请恢复到全新的状态目录，另行指定密钥时也须使用新文件',
   )
   const { time, spaces } = await decode(archive, keyFile)
-  prepareState(root)
+  prepareState(root, 'server')
   const db = new Vault(join(root, 'server'), storageKey, true)
   try {
     new Registry(db).restore(spaces)

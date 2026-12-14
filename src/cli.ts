@@ -249,7 +249,7 @@ async function main() {
       '中继需独立的 --state 和 --relay-key-file，不接受项目、模型或执行配置',
     )
     requireThat(!existsSync(serverDir) && !existsSync(agentDir), '不能复用协调端或执行端的数据目录')
-    prepareState(root)
+    prepareState(root, 'relay')
     const access = existsSync(file) ? readKey(file, 'relay') : newKey(file, 'relay')
     const relay = await startRelay({
       access,
@@ -279,7 +279,7 @@ async function main() {
   requireSafe(values.name)
   requireThat(values.name.toLowerCase() !== hostname().toLowerCase(), '请使用设备别名')
   const managerOptions = action === 'server' ? undefined : managerConfig()
-  prepareState(root)
+  prepareState(root, action === 'manager' ? 'manager' : action === 'server' ? 'server' : 'start')
   if (managerOptions && !values.project?.length) ensureDir(managerOptions.roots.inbox!)
   let server
   if (action !== 'manager') {

@@ -17,7 +17,7 @@ function Assert-MelodyAccess($acl) {
   if (!$self) { throw 'owner access' }
 }`
 
-function secure(path: string, command: string, input?: Buffer) {
+function secure(path: string, command: string, input?: Buffer, folders: string[] = []) {
   const root = process.env.SystemRoot
   requireThat(root && isAbsolute(root), '找不到 Windows 系统目录')
   const shell = join(root, 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe')
@@ -28,7 +28,12 @@ function secure(path: string, command: string, input?: Buffer) {
       input,
       windowsHide: true,
       timeout: 15000,
-      env: { SystemRoot: root, windir: root, MELODY_PRIVATE: resolve(path) },
+      env: {
+        SystemRoot: root,
+        windir: root,
+        MELODY_PRIVATE: resolve(path),
+        MELODY_ROLES: folders.join(','),
+      },
     },
   )
   requireThat(
@@ -69,16 +74,25 @@ try {
   }
 }
 
-export function prepareState(root: string) {
-  if (process.platform !== 'win32' || existsSync(root)) return
+export function prepareState(root: string, mode: 'start' | 'manager' | 'server' | 'relay' = 'start') {
+  if (process.platform !== 'win32') return
+  const roles =
+    mode === 'start' ? ['server', 'manager', 'keys'] : mode === 'relay' ? ['relay'] : [mode, 'keys']
+  const pending = ['.', ...roles].filter((folder) => !existsSync(join(root, folder)))
+  if (!pending.length) return
   mkdirSync(dirname(resolve(root)), { recursive: true })
   secure(
     root,
     `$policy = [Security.AccessControl.DirectorySecurity]::new()
 $policy.SetAccessRuleProtection($true,$false)
 $policy.AddAccessRule([Security.AccessControl.FileSystemAccessRule]::new($owner, 'FullControl', 'ContainerInherit, ObjectInherit', 'None', 'Allow'))
-$directory = [IO.Directory]::CreateDirectory($env:MELODY_PRIVATE, $policy)
-Assert-MelodyAccess ($directory.GetAccessControl())`,
+foreach ($role in $env:MELODY_ROLES.Split(',')) {
+  $path = [IO.Path]::Combine($env:MELODY_PRIVATE,$role)
+  $directory = [IO.Directory]::CreateDirectory($path, $policy)
+  Assert-MelodyAccess ($directory.GetAccessControl())
+}`,
+    undefined,
+    pending,
   )
 }
 
