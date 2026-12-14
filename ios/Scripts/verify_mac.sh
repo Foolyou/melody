@@ -19,15 +19,22 @@ test "$(plutil -extract CFBundleIdentifier raw "$product/Contents/Info.plist")" 
 test -s "$product/Contents/Resources/Assets.car"
 test -s "$product/Contents/Resources/AppIcon.icns"
 test ! -e "$product/Contents/embedded.provisionprofile"
-codesign --verify --strict "$product"
-codesign --display --entitlements - "$product" >"$sandbox/entitlements.plist" 2>"$sandbox/entitlements.log"
-python3 - "$sandbox/entitlements.plist" <<'PY'
+codesign --verify --strict --all-architectures "$product"
+for arch in arm64 x86_64; do
+  codesign --display --arch "$arch" --entitlements - --xml "$product" 2>"$sandbox/entitlements.log" |
+    plutil -convert xml1 -o "$sandbox/$arch.plist" -
+done
+python3 - "$sandbox/arm64.plist" "$sandbox/x86_64.plist" <<'PY'
 import plistlib
 import sys
-with open(sys.argv[1], "rb") as source:
-    entitlements = plistlib.load(source)
-allowed = {"com.apple.security.app-sandbox", "com.apple.security.network.client"}
-assert {key for key, flag in entitlements.items() if flag} == allowed
+allowed = {"com.apple.security.app-sandbox": True, "com.apple.security.network.client": True}
+for path in sys.argv[1:]:
+    with open(path, "rb") as source:
+        entitlements = plistlib.load(source)
+    enabled = {key: flag for key, flag in entitlements.items() if flag}
+    if enabled != allowed:
+        print("Unexpected macOS entitlement names:", sorted(enabled.keys() ^ allowed.keys()))
+        raise SystemExit("Expected sandbox and outbound networking only")
 PY
 echo "Verified arm64 and x86_64, app icon, local signature, sandbox and outbound network entitlements"
 start_service
