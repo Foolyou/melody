@@ -39,6 +39,7 @@ export class Client {
     headers: Record<string, string> = {},
   ): Promise<{ code: number; data: unknown }> {
     return new Promise((resolve, reject) => {
+      let phase = 'connect'
       const req = request(
         this.base + path,
         {
@@ -53,6 +54,7 @@ export class Client {
           },
         },
         (res) => {
+          phase = 'receiving'
           const set = res.headers['set-cookie']?.[0]
           if (set) this.cookie = set.split(';')[0]!
           let data = ''
@@ -68,7 +70,26 @@ export class Client {
           })
         },
       )
-      req.setTimeout(5000, () => req.destroy(new Error('HTTPS timeout')))
+      req.on('socket', (socket) =>
+        socket.once('secureConnect', () => {
+          phase = 'TLS ready'
+        }),
+      )
+      req.on('finish', () => {
+        phase = 'awaiting response'
+      })
+      req.setTimeout(5000, () => {
+        const route = [
+          '/api/pair',
+          '/api/identity',
+          '/api/register',
+          '/api/upgrade',
+          '/api/packet',
+        ].includes(path)
+          ? path
+          : 'other'
+        req.destroy(new Error('HTTPS timeout · ' + route + ' · ' + phase))
+      })
       req.on('error', reject)
       req.end(body ? JSON.stringify(body) : undefined)
     })

@@ -145,13 +145,17 @@ test('Server 重启期间 Manager 独立完成任务，回传原结果且不重�
   const c = (await h.owner.action(newSession(n))).id!
   const w = (await h.owner.action(send(c, '原任务'))).id!
   await h.owner.until((v) => v.focus?.phase === 'running', c)
-  const restarting = h.restart()
-  e.complete(w, '断线期间完成')
-  await restarting
+  await h.restart(async () => {
+    assert.equal(e.jobs.length, 1)
+    assert.ok(e.live.has(w))
+    e.complete(w, '断线期间完成')
+    assert.equal(e.live.has(w), false)
+  })
   const result = await h.owner.until((v) => v.focus?.phase === 'completed', c)
   assert.equal(e.jobs.length, 1)
   assert.equal(result.focus!.messages.filter((m) => m.text === '断线期间完成').length, 1)
   assert.equal(result.focus!.current, w)
+  assert.ok(result.space.work.find((item) => item.id === w)?.confirmedResult)
 })
 
 test('同一版本的真实 Git 检查、版本不符与离线未执行分别显示，恢复后仅补缺失步骤', async (t) => {
