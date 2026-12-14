@@ -25,7 +25,7 @@ test('错误协调端、替换一次性公钥或重放挑战时不交付配对�
   let locked: unknown
   const request = async (path: string, input: unknown) => {
     const res = await h.owner.fetch(path, input)
-    if (path !== '/api/identity') {
+    if (path !== '/v3/identity') {
       requests++
       locked = input
     }
@@ -33,7 +33,7 @@ test('错误协调端、替换一次性公钥或重放挑战时不交付配对�
     return res.data
   }
   await assert.rejects(introduce('pair', '0000', request), /指纹/)
-  const previous = await request('/api/identity', { purpose: 'pair', nonce: id() })
+  const previous = await request('/v3/identity', { purpose: 'pair', nonce: id() })
   await assert.rejects(
     introduce('pair', h.server.pin, async () => previous),
     /指纹/,
@@ -48,13 +48,13 @@ test('错误协调端、替换一次性公钥或重放挑战时不交付配对�
   const form = { code, name: 'CLOVER-PHONE', publicKey: keys.publicKey }
   assert.equal(requests, 0)
   const packet = await introduce('pair', h.server.pin, request)
-  assert.equal((await h.owner.fetch('/api/pair', form)).code, 400)
+  assert.equal((await h.owner.fetch('/v3/pair', form)).code, 400)
   const result = (await packet.finish(form)) as { user: { name: string } }
   assert.equal(requests, 1)
   assert.equal(result.user.name, form.name)
   for (const marker of [form.name, code, form.publicKey])
     assert.ok(!JSON.stringify(locked).includes(marker))
-  assert.equal((await h.owner.fetch('/api/pair', locked)).code, 403)
+  assert.equal((await h.owner.fetch('/v3/pair', locked)).code, 403)
   let contacted = false
   await assert.rejects(
     startManager({
@@ -162,7 +162,7 @@ test('已接收与执行端已确认分开，查询丢失的回执不重新执�
   const m = await h.register('sample')
   await h.approve(m.id)
   const u = h.owner
-  const other = await h.browser().pair((await u.action({ type: 'pair', target: 'client' })).code!)
+  const other = await h.client().pair((await u.action({ type: 'pair', target: 'client' })).code!)
   const s = (await u.action(newSession(m.id))).id!
   const request = id()
   const query = { type: 'receipt' as const, space: u.space, request }
@@ -202,7 +202,8 @@ test('升级时取消旧网页授权和邀请码，保留会话并要求旧 Mana
       const registration = manager.get<Record<string, unknown>>('registration')!
       delete registration.certificate
       manager.put('registration', registration)
-      directory.remove('pairing:v2')
+      directory.put('pairing:v2', true)
+      directory.remove('pairing:v3')
       const registry = new Registry(directory)
       assert.ok(registry.data().users.length > 0 && registry.data().invites.length > 0)
     } finally {
@@ -212,8 +213,8 @@ test('升级时取消旧网页授权和邀请码，保留会话并要求旧 Mana
   })
   assert.ok(h.server.pin === pin)
   await assert.rejects(h.owner.view())
-  await assert.rejects(h.browser().pair(old))
-  const fresh = await h.browser().pair(h.server.issue('owner').code)
+  await assert.rejects(h.client().pair(old))
+  const fresh = await h.client().pair(h.server.issue('owner').code)
   assert.equal((await fresh.view(s)).focus?.id, s)
   const config = {
     dir: join(h.root, label),

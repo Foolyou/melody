@@ -36,7 +36,7 @@ const paths = local.map(
 )
 for (const p of paths) patterns.push(['本机标识', p])
 const files =
-  /(?:^|\/)(?:\.env(?:\..+)?|auth\.json|[^/]+\.(?:pfx|p12|crt|pem|key|key\.pub|checkpoint|wasm(?:\.gz)?|jwe|melody-backup|sqlite[\w-]*|log|mobileprovision))$/i
+  /(?:^|\/)(?:\.env(?:\..+)?|auth\.json|[^/]+\.(?:p8|pfx|p12|crt|pem|key|key\.pub|checkpoint|wasm(?:\.gz)?|jwe|melody-backup|sqlite[\w-]*|log|mobileprovision))$/i
 const git = (...args) =>
   execFileSync('git', args, {
     encoding: 'utf8',

@@ -21,6 +21,7 @@ export type Destination = z.infer<typeof admission>
 export const challenge = z.strictObject({
   ...anchor.shape,
   ...knock.shape,
+  binding: binary.length(43).optional(),
   expires: z.int().positive(),
   ephemeral: z.strictObject({
     kty: z.literal('EC'),
@@ -79,7 +80,8 @@ export async function introduce(
   verifyNative?: (peer: Anchor['coordinator'], data: Uint8Array, signature: string) => void,
 ) {
   const nonce = crypto.randomUUID()
-  const remote = proof.safeParse(await request('/api/identity', { purpose, nonce }))
+  const prefix = purpose === 'pair' ? '/v3/' : '/api/'
+  const remote = proof.safeParse(await request(prefix + 'identity', { purpose, nonce }))
   requireThat(remote.success, pinError, 403)
   const { statement: info, signatures } = remote.data
   const { coordinator, certificate, relay, expires } = info
@@ -111,7 +113,7 @@ export async function introduce(
         .encrypt(key)
       const result = z
         .strictObject({ data: z.string() })
-        .parse(await request('/api/' + purpose, { nonce, data }))
+        .parse(await request(prefix + purpose, { nonce, data }))
       const answer = z
         .strictObject({ nonce: z.literal(nonce), body: z.unknown() })
         .parse(await open(await importRoot(reply), 'enroll-response', result.data))

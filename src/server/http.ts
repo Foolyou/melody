@@ -1,6 +1,3 @@
-import { existsSync, readFileSync } from 'node:fs'
-import { createHash } from 'node:crypto'
-import { basename, extname, join } from 'node:path'
 import type { IncomingMessage, ServerResponse } from 'node:http'
 import { createServer } from 'node:https'
 import { WebSocketServer, WebSocket } from 'ws'
@@ -11,32 +8,20 @@ import { fingerprint, knock, lockbox } from '../security/admission.js'
 import { Admission } from './admission.js'
 import { tunnelKeys } from '../security/certificate.js'
 import { journal } from '../security/audit.js'
-import { pinRelay } from '../relay/keys.js'
+import { bind, pinRelay } from '../relay/keys.js'
 import { identity, publicPair } from '../security/identity.js'
 import { maxFrame } from '../security/stream.js'
-import { origin, packet, address as addressSchema } from '../relay/wire.js'
+import { packet, address as addressSchema } from '../relay/wire.js'
 import { bridge, type BridgeOptions } from './bridge.js'
 import { Exchange } from './exchange.js'
 import { acceptNode } from './nodes.js'
-import { webPublic, pairing } from '../protocol.js'
+import { devicePublic, pairing } from '../protocol.js'
 import { Vault } from '../storage.js'
 import { Registry } from './registry.js'
 import { Hub } from './hub.js'
 import { localControl } from './local.js'
 import { tlsPolicy, trackConnections } from '../tls-policy.js'
-import { offlineShell } from './shell.js'
 import { tlsFiles } from './tls.js'
-
-const cookieName = '__Host-melody'
-function session(req: IncomingMessage) {
-  return (
-    (req.headers.cookie || '')
-      .split(';')
-      .map((s) => s.trim())
-      .find((s) => s.startsWith(cookieName + '='))
-      ?.slice(cookieName.length + 1) ?? ''
-  )
-}
 
 async function read<T>(req: IncomingMessage, schema: z.ZodType<T>) {
   requireThat(
@@ -67,56 +52,8 @@ function json(res: ServerResponse, obj: unknown, code = 200) {
   res.end(JSON.stringify(obj))
 }
 
-const types: Record<string, string> = {
-  '.js': 'text/javascript',
-  '.css': 'text/css',
-  '.svg': 'image/svg+xml',
-  '.woff2': 'font/woff2',
-  '.html': 'text/html',
-  '.png': 'image/png',
-  '.wasm': 'application/wasm',
-  '.txt': 'text/plain',
-}
-function staticFile(base: string, path: string, res: ServerResponse, encoding = '') {
-  const name = path === '/' ? 'index.html' : basename(path)
-  requireThat(
-    path === '/' || path === '/mark.svg' || (/^\/assets\/[\w.-]+$/.test(path) && !name.startsWith('.')),
-    '未找到',
-    404,
-  )
-  const mime = types[extname(name)]
-  requireThat(mime, '未找到', 404)
-  let content: Buffer
-  try {
-    const file = join(base, path.startsWith('/assets/') ? 'assets' : '', name)
-    const compressed =
-      name === 'session.wasm' &&
-      encoding
-        .split(',')
-        .some((item) =>
-          /^gzip\s*(?:;\s*q=(?:1(?:\.0{1,3})?|0\.(?=\d*[1-9])\d{1,3}))?$/i.test(item.trim()),
-        ) &&
-      existsSync(file + '.gz')
-    if (name === 'session.wasm') res.setHeader('Vary', 'Accept-Encoding')
-    if (compressed) res.setHeader('Content-Encoding', 'gzip')
-    content = readFileSync(compressed ? file + '.gz' : file)
-  } catch {
-    throw new Failure('客户端尚未构建或资源不可用', 404)
-  }
-  res.writeHead(200, {
-    'Content-Type': mime,
-    'Cache-Control':
-      path.startsWith('/assets/') &&
-      !['go.js', 'pipe.js', 'secure-worker.js', 'session.wasm', 'LICENSE.txt'].includes(name)
-        ? 'private,max-age=86400,immutable'
-        : 'no-store',
-  })
-  res.end(content)
-}
-
 type Options = {
   dir: string
-  web: string
   port: number
   host: string
   cert?: string
@@ -128,12 +65,6 @@ type Options = {
 }
 
 export async function startServer(options: Options) {
-  const relay = options.relay && origin(options.relay.url)
-  const transport = join(options.web, 'assets', 'pipe.js')
-  const source =
-    relay && existsSync(transport)
-      ? " 'sha256-" + createHash('sha256').update(readFileSync(transport)).digest('base64') + "'"
-      : ''
   const tls = await tlsFiles(options.dir, options.cert, options.key, options.host)
   const db = new Vault(options.dir, options.storageKey, true)
   const security = await (async () => {
@@ -162,7 +93,6 @@ export async function startServer(options: Options) {
   })
   const hub = new Hub(registry)
   const exchange = new Exchange(registry, hub, pin, relayPin)
-  const watchers = new Map<ServerResponse, { client: string; sid: string }>()
   const failures = new Map<string, number[]>()
   const streams = new WebSocketServer({
     noServer: true,
@@ -172,73 +102,51 @@ export async function startServer(options: Options) {
   const alive = new Set<WebSocket>()
   function refresh(sid?: string) {
     exchange.changed(sid)
-    for (const [res, sub] of watchers) {
-      if (!registry.permits(sub.client, sub.sid)) {
-        res.end('event: revoked\ndata: 1\n\n')
-        watchers.delete(res)
-      } else if (!sid || sid === sub.sid) {
-        if (!res.write('data: changed\n\n')) res.end()
-      }
-    }
   }
   hub.changed = refresh
 
   async function route(req: IncomingMessage, res: ServerResponse) {
     res.setHeader('Cache-Control', 'no-store')
-    res.setHeader(
-      'Content-Security-Policy',
-      "default-src 'self'; script-src 'self' 'wasm-unsafe-eval'" +
-        source +
-        "; worker-src 'self'; frame-src 'self'; style-src 'self' 'unsafe-inline'; connect-src 'self'" +
-        (relay ? ' ' + relay.replace(/^https:/, 'wss:') : '') +
-        "; img-src 'self' data:; form-action 'self'; base-uri 'none'; frame-ancestors 'none'; object-src 'none'",
-    )
+    res.setHeader('Content-Security-Policy', "default-src 'none'; frame-ancestors 'none'")
     res.setHeader('X-Content-Type-Options', 'nosniff')
     res.setHeader('X-Frame-Options', 'DENY')
     res.setHeader('Referrer-Policy', 'no-referrer')
     res.setHeader('Permissions-Policy', 'camera=(), microphone=(), geolocation=()')
     requireThat(
-      !req.headers.origin || req.headers.origin === 'https://' + req.headers.host,
-      '来源不匹配',
+      req.headers.origin === undefined &&
+        req.headers.cookie === undefined &&
+        !Object.keys(req.headers).some((k) => k.startsWith('sec-fetch-')),
+      '仅支持原生设备协议',
       403,
     )
-    requireThat(
-      !req.headers['sec-fetch-site'] ||
-        ['none', 'same-origin'].includes(String(req.headers['sec-fetch-site'])) ||
-        (req.method === 'GET' &&
-          req.url === '/' &&
-          req.headers['sec-fetch-mode'] === 'navigate' &&
-          req.headers['sec-fetch-dest'] === 'document'),
-      '请从本机入口打开',
-      403,
-    )
-    const url = new URL(req.url ?? '/', 'https://localhost')
-    const path = url.pathname
-    if (req.method === 'GET' && path === '/offline.js') {
-      const worker = offlineShell(options.web, relay)
-      res.writeHead(200, { 'Content-Type': 'text/javascript; charset=utf-8' })
-      res.end(worker)
-      return
-    }
-    if (req.method === 'GET' && !path.startsWith('/api/'))
-      return staticFile(options.web, path, res, req.headers['accept-encoding'])
-    if (req.method === 'POST' && path === '/api/packet') {
+    const path = req.url ?? ''
+    requireThat(req.method === 'POST', '未找到', 404)
+    if (path === '/v3/packet') {
       const parcel = await read(req, packet)
-      const user = registry.resolve(session(req))
+      const credential = req.headers['x-melody-session']
+      requireThat(
+        typeof credential === 'string' && packet.shape.route.safeParse(credential).success,
+        '需要重新配对',
+        401,
+      )
+      const user = registry.resolve(credential)
       requireThat(registry.device(parcel.route).user.id === user.id, '设备身份已变更', 401)
       return json(res, { data: await exchange.answer(parcel) })
     }
-    if (
-      req.method === 'POST' &&
-      ['/api/identity', '/api/pair', '/api/register', '/api/upgrade'].includes(path)
-    ) {
+    if (['/v3/identity', '/v3/pair', '/api/identity', '/api/register', '/api/upgrade'].includes(path)) {
       const source = req.socket.remoteAddress || 'local'
       const recent = (failures.get(source) ?? []).filter((t) => t > Date.now() - 60000)
       requireThat(recent.length < 8, '配对尝试过多，请稍后重试', 429)
       failures.set(source, [...recent, Date.now()])
       try {
-        if (path === '/api/identity') {
-          const result = await admission.identify(await read(req, knock))
+        if (path === '/api/identity' || path === '/v3/identity') {
+          const hello = await read(req, knock)
+          const native = path === '/v3/identity'
+          requireThat(native === (hello.purpose === 'pair'), '客户端版本不匹配', 400)
+          const result = await admission.identify(
+            hello,
+            native ? bind(req.socket as import('node:tls').TLSSocket) : undefined,
+          )
           return json(res, result)
         }
         const purpose =
@@ -265,33 +173,19 @@ export async function startServer(options: Options) {
           refresh(result.space)
           return json(res, await request.respond({ ...result, coordinator: signing.publicKeys }))
         }
-        const input = pairing.extend({ publicKey: webPublic }).parse(request.body)
+        const input = pairing.extend({ publicKey: devicePublic }).parse(request.body)
         requireSafe(input.name)
         const { user, token, seed, route } = registry.addClient(input.name, input.code, input.publicKey)
         failures.delete(source)
         audit('pair', 'accepted', user.id)
-        res.setHeader(
-          'Set-Cookie',
-          cookieName + '=' + token + '; Path=/; Secure; HttpOnly; SameSite=Strict; Max-Age=2592000',
-        )
         if (user.owner) hub.refreshSigners()
         refresh()
-        return json(res, await request.respond({ user, seed, route }))
+        return json(res, await request.respond({ user, seed, route, token }))
       } catch (error) {
         audit('pair', 'denied')
         if (error instanceof z.ZodError) throw new Failure('配对内容不匹配')
         throw error
       }
-    }
-    const me = registry.resolve(session(req))
-    const sid = url.searchParams.get('space') || undefined
-    if (req.method === 'GET' && path === '/api/events') {
-      requireThat(sid && registry.permits(me.id, sid), '需要指定空间', 403)
-      res.writeHead(200, { 'Content-Type': 'text/event-stream', 'X-Accel-Buffering': 'no' })
-      watchers.set(res, { client: me.id, sid })
-      res.on('close', () => watchers.delete(res))
-      res.write('retry: 2500\ndata: ready\n\n')
-      return
     }
     throw new Failure('未找到', 404)
   }
@@ -363,10 +257,6 @@ export async function startServer(options: Options) {
     admission.expire()
     for (const [addr, attempts] of failures)
       if (attempts.at(-1)! < Date.now() - 60000) failures.delete(addr)
-    for (const [res, v] of watchers) {
-      if (!registry.permits(v.client, v.sid)) res.end('event: revoked\ndata: 1\n\n')
-      else res.write(': keepalive\n\n')
-    }
   }, 12000)
   timer.unref()
   try {
@@ -414,7 +304,6 @@ export async function startServer(options: Options) {
       exchange.close()
       shutdownBridge?.()
       clearInterval(timer)
-      for (const res of watchers.keys()) res.end()
       const stopped = new Promise<void>((resolve) => streams.close(() => resolve()))
       for (const ws of streams.clients) ws.terminate()
       const done = new Promise<void>((resolve) => server.close(() => resolve()))

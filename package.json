@@ -7,11 +7,10 @@
     "node": ">=24.15"
   },
   "scripts": {
-    "format:check": "prettier --check src tests web e2e scripts secureweb/*.js *.config.ts package.json tsconfig*.json",
-    "build": "npm run check && npm run build:node && vite build && node scripts/tunnel.mjs",
-    "build:node": "tsc -p tsconfig.node.json",
+    "format:check": "prettier --check src tests scripts package.json tsconfig.json",
+    "build": "npm run check && npm run build:node",
+    "build:node": "tsc -p tsconfig.json",
     "check": "tsc -p tsconfig.json --noEmit",
-    "check:tunnel": "node scripts/tunnel.mjs --check",
     "start": "node dist/src/cli.js start",
     "stop": "node dist/src/cli.js stop",
     "relay": "node dist/src/cli.js relay",
@@ -26,29 +25,21 @@
     "restore": "node dist/src/cli.js restore",
     "rotate": "node dist/src/cli.js rotate",
     "test": "npm run build && node --test --test-concurrency=2 dist/tests/*.test.js",
-    "test:web": "playwright test",
+    "test:native": "cd native && go mod verify && go vet ./... && go test ./...",
     "audit:privacy": "node scripts/privacy.mjs",
-    "verify": "npm run audit:privacy && npm run check:tunnel && npm test && npm run test:web"
+    "verify": "npm run audit:privacy && npm run format:check && npm test && npm run test:native"
   },
   "dependencies": {
     "canonicalize": "5.1.0",
     "jose": "6.3.1",
-    "lucide-react": "1.91.0",
-    "react": "19.3.1",
-    "react-dom": "19.3.1",
-    "react-markdown": "10.1.0",
     "selfsigned": "5.5.0",
     "ws": "8.23.2",
     "zod": "4.6.7"
   },
   "devDependencies": {
-    "@playwright/test": "1.66.0",
     "@types/node": "24.19.5",
-    "@types/react": "19.3.3",
-    "@types/react-dom": "19.3.0",
     "@types/ws": "8.18.2",
     "prettier": "3.10.2",
-    "typescript": "6.0.3",
-    "vite": "8.4.2"
+    "typescript": "6.0.3"
   }
 }

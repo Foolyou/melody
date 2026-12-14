@@ -39,13 +39,13 @@ test('仅通过中继传递密文，伪造失败，断线重连后不重复审�
   try {
     const u = h.owner
     await u.until(() => relay.connected())
-    assert.equal((await gateway.fetch('/api/pair', {})).code, 404)
+    assert.equal((await gateway.fetch('/v3/pair', {})).code, 404)
     assert.equal((await gateway.fetch('/')).code, 404)
     const m = await h.register('观察设备', { relay: config })
     await h.approve(m.id)
     const bot = (await u.action({ ...newBot(samples[0]!, m.id), memory: samples[1]! })).id!
     const s = (await u.action(newSession(m.id, bot))).id!
-    const peer = await h.browser().pair((await u.action({ type: 'pair', target: 'client' })).code!)
+    const peer = await h.client().pair((await u.action({ type: 'pair', target: 'client' })).code!)
     const device = peer.device!
     assert.equal(device.profile.relay?.url, url)
     assert.equal((await gateway.fetch('/exchange', {})).code, 404)

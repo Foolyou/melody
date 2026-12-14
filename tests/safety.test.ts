@@ -272,7 +272,7 @@ test('只有管理端可预览候选历史，普通终端只同步已选对话�
   const h = await harness(() => e, { native: true })
   t.after(() => h.close())
   const u = h.owner
-  const phone = await h.browser().pair((await u.action({ type: 'pair', target: 'client' })).code!)
+  const phone = await h.client().pair((await u.action({ type: 'pair', target: 'client' })).code!)
   const m = await h.register('测试端')
   assert.equal((await phone.view()).space.machines.length, 0)
   await h.approve(m.id, false, true)
@@ -315,7 +315,7 @@ test('刷新原生历史保留手动归属、已读记录和同一会话，拒�
   const h = await harness(() => e, { native: true })
   t.after(() => h.close())
   const u = h.owner
-  const phone = await h.browser().pair((await u.action({ type: 'pair', target: 'client' })).code!)
+  const phone = await h.client().pair((await u.action({ type: 'pair', target: 'client' })).code!)
   const m = await h.register('测试机')
   await h.approve(m.id, false, true)
   await u.action(newBot('默认项目', m.id))
@@ -426,8 +426,8 @@ test('跨空间撤销管理端或退出配对时，已送达但尚未调用模�
   for (const mode of ['撤销', '退出']) {
     const client =
       mode === '撤销'
-        ? await h.browser().pair(h.server.issue('owner').code)
-        : await h.browser().pair((await u.action({ type: 'pair', target: 'client' })).code!)
+        ? await h.client().pair(h.server.issue('owner').code)
+        : await h.client().pair((await u.action({ type: 'pair', target: 'client' })).code!)
     const c = (await client.action(newSession(m.id))).id!
     const count = settled
     await client.action(send(c, '准备并等待'))
@@ -468,7 +468,7 @@ test('首次查找签名绑定项目与会话，撤权或匹配变化不产生�
   t.after(() => h.close())
   const u = h.owner
   const m = await h.register('样本终端')
-  const phone = await h.browser().pair((await u.action({ type: 'pair', target: 'client' })).code!)
+  const phone = await h.client().pair((await u.action({ type: 'pair', target: 'client' })).code!)
   const scan = { type: 'discover' as const, draft: id(), node: m.id, project: 'garden' }
   await h.approve(m.id, false, false)
   await assert.rejects(u.action(scan), /403/)

@@ -5,7 +5,7 @@ import { canonical, statement, type Proof, type Signer } from './intent.js'
 export const digest = (value: unknown) =>
   createHash('sha384').update(canonical(value)).digest('base64url')
 
-export function browserPublicKey(publicKey: string) {
+export function devicePublicKey(publicKey: string) {
   try {
     const key = createPublicKey({
       key: Buffer.from(publicKey, 'base64url'),
@@ -33,7 +33,7 @@ export function verifyIdentity(proof: Proof, space: string, signer: Signer | und
     verify(
       'sha384',
       Buffer.from(statement(space, proof)),
-      { key: browserPublicKey(signer.publicKey), dsaEncoding: 'ieee-p1363' },
+      { key: devicePublicKey(signer.publicKey), dsaEncoding: 'ieee-p1363' },
       Buffer.from(proof.signature, 'base64url'),
     ),
     '设备签名校验失败',

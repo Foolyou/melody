@@ -10,7 +10,7 @@ import type { TLSSocket } from 'node:tls'
 import { existsSync, lstatSync, readFileSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { writePrivate, protectManagedKey } from '../private-files.js'
-import { browserPublicKey } from '../security/verify.js'
+import { devicePublicKey } from '../security/verify.js'
 import { fingerprint, formatPin, type RelayProfile } from '../security/admission.js'
 import { journal } from '../security/audit.js'
 import { requireThat } from '../errors.js'
@@ -34,7 +34,7 @@ function decode(raw: Buffer, role: Purpose) {
     requireThat(raw.subarray(0, header.length).equals(header), err)
     const key = createPrivateKey({ key: raw.subarray(header.length), format: 'der', type: 'pkcs8' })
     const publicKey = createPublicKey(key).export({ format: 'der', type: 'spki' }).toString('base64url')
-    browserPublicKey(publicKey)
+    devicePublicKey(publicKey)
     return {
       publicKey,
       prove: (payload: Uint8Array) =>
@@ -72,7 +72,7 @@ export function readAuthority(path: string, role: Purpose) {
     requireThat(false, err)
   }
   requireThat(data?.version === 2 && data.role === role && typeof data.publicKey === 'string', err)
-  browserPublicKey(data.publicKey)
+  devicePublicKey(data.publicKey)
   return data.publicKey as string
 }
 export function loadSigning(path: string, role: Purpose) {
@@ -119,7 +119,7 @@ export function checkConnector(
       verify(
         'sha384',
         challengeFor('coordinator', hello, nonce, channel),
-        { key: browserPublicKey(authority), dsaEncoding: 'ieee-p1363' },
+        { key: devicePublicKey(authority), dsaEncoding: 'ieee-p1363' },
         Buffer.from(signature, 'base64url'),
       ),
     '连接签名不匹配',
@@ -127,7 +127,7 @@ export function checkConnector(
   )
 }
 export function profile(options: Relay): RelayProfile {
-  browserPublicKey(options.publicKey)
+  devicePublicKey(options.publicKey)
   return { url: origin(options.url), publicKey: options.publicKey }
 }
 export async function pinRelay(db: Vault, options?: Relay) {

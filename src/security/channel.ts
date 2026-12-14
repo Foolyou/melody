@@ -8,7 +8,7 @@ const utf8 = new TextEncoder()
 const bytes = (data: string) => new Uint8Array(base64url.decode(data))
 const version = 'melody-v1'
 export type Channel =
-  'enroll-response' | 'web-request' | 'web-response' | 'node-request' | 'node-response'
+  'enroll-response' | 'client-v3-request' | 'client-v3-response' | 'node-request' | 'node-response'
 export type Parcel = { route: string; data: string }
 export type Device = { id: string; signing: CryptoKey; route: string; root: CryptoKey; profile: Anchor }
 
@@ -102,14 +102,14 @@ export async function pack(device: Device, call: Call, s?: Summary | Space) {
   const proof = await authorize(device, call, s)
   const parcel: Parcel = {
     route: device.route,
-    data: await seal(device.root, 'web-request', { call, proof }),
+    data: await seal(device.root, 'client-v3-request', { call, proof }),
   }
   return { parcel, nonce: proof.nonce }
 }
 
 export type ResponsePacket = { nonce: string; code: number; value: unknown }
 export async function unpack(device: Device, nonce: string, data: string) {
-  const result = (await open(device.root, 'web-response', data)) as ResponsePacket
+  const result = (await open(device.root, 'client-v3-response', data)) as ResponsePacket
   if (result.nonce !== nonce || !Number.isInteger(result.code)) throw new Error('回复与原请求不符')
   return result
 }

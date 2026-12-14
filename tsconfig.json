@@ -1,10 +1,11 @@
 {
   "compilerOptions": {
     "target": "ES2023",
-    "lib": ["ES2023", "DOM", "DOM.Iterable"],
+    "lib": ["ES2023"],
     "module": "NodeNext",
     "moduleResolution": "NodeNext",
-    "jsx": "react-jsx",
+    "rootDir": ".",
+    "outDir": "dist",
     "strict": true,
     "noUncheckedIndexedAccess": true,
     "noFallthroughCasesInSwitch": true,
@@ -12,8 +13,8 @@
     "noUnusedLocals": true,
     "verbatimModuleSyntax": true,
     "forceConsistentCasingInFileNames": true,
-    "types": ["node", "vite/client"],
+    "types": ["node"],
     "skipLibCheck": true
   },
-  "include": ["src", "tests", "web", "e2e", "*.config.ts"]
+  "include": ["src", "tests"]
 }

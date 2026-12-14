@@ -3,7 +3,7 @@ import { canonical } from '../security/intent.js'
 import { confirmSignature } from '../security/admission.js'
 import { requireThat } from '../errors.js'
 
-export const role = z.enum(['sync', 'link', 'browser'])
+export const role = z.enum(['sync', 'link'])
 export type Role = z.infer<typeof role>
 const sig = z.string().regex(/^[\w-]{128}$/)
 export const greeting = z.strictObject({ version: z.literal(2), role, random: z.uuid() })

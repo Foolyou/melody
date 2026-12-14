@@ -12,8 +12,24 @@ test('配对码单次使用，非管理端受限，跨 Space 与撤销直接请�
   t.after(() => h.close())
   const u = h.owner
   const a = u.space
-  const anon = h.browser()
-  assert.equal((await anon.fetch('/api/state')).code, 401)
+  const anon = h.client()
+  for (const path of [
+    '/',
+    '/index.html',
+    '/offline.js',
+    '/mark.svg',
+    '/assets/session.wasm',
+    '/assets/pipe.js',
+    '/api/events',
+    '/api/state',
+  ]) {
+    assert.equal((await anon.fetch(path)).code, 404)
+  }
+  for (const path of ['/api/packet', '/api/pair']) assert.equal((await anon.fetch(path, {})).code, 404)
+  assert.equal((await anon.fetch('/api/identity', { purpose: 'pair', nonce: randomUUID() })).code, 400)
+  for (const origin of ['null', h.url, 'https://example.invalid'])
+    assert.equal((await anon.fetch('/v3/identity', {}, { origin })).code, 403)
+  assert.equal((await anon.fetch('/v3/packet', {}, { cookie: 'old' })).code, 403)
   const navigate = {
     'sec-fetch-site': 'cross-site',
     'sec-fetch-mode': 'navigate',
@@ -23,7 +39,7 @@ test('配对码单次使用，非管理端受限，跨 Space 与撤销直接请�
   assert.equal((await u.fetch('/api/action', {}, navigate)).code, 403)
   const invitation = await u.action({ type: 'pair', target: 'client' })
   const member = await anon.pair(invitation.code!)
-  await assert.rejects(h.browser().pair(invitation.code!), /403/)
+  await assert.rejects(h.client().pair(invitation.code!), /403/)
   assert.equal((await member.view()).me.owner, false)
   await assert.rejects(member.action({ type: 'pair', target: 'node' }), /403/)
   assert.equal((await member.fetch('/api/action', {}, { origin: 'https://example.invalid' })).code, 403)
@@ -108,15 +124,15 @@ test('手机追加指令、输入、拒绝和中止均作用于同一任务，�
   const u = h.owner
   const m = await h.register('研发机')
   await h.approve(m.id)
-  const phone = await h.browser().pair((await u.action({ type: 'pair', target: 'client' })).code!)
+  const phone = await h.client().pair((await u.action({ type: 'pair', target: 'client' })).code!)
   const c = (await u.action(newSession(m.id))).id!
   const key = randomUUID()
   const w = (await u.action(send(c, '检查版本'), key)).id!
   assert.equal((await u.action(send(c, '检查版本'), key)).id, w)
   await assert.rejects(u.action(send(c, '其他任务'), key), /409/)
   await phone.until((v) => v.focus?.phase === 'running', c)
-  await phone.action({ type: 'steer', run: w, text: '补充浏览器测试' })
-  await u.until((v) => v.focus?.messages.at(-1)?.text === '补充浏览器测试', c)
+  await phone.action({ type: 'steer', run: w, text: '补充客户端测试' })
+  await u.until((v) => v.focus?.messages.at(-1)?.text === '补充客户端测试', c)
   e.ask(w, true)
   const input = await phone.until((v) => v.focus?.phase === 'input', c)
   await phone.action({
@@ -160,7 +176,7 @@ test('节点离线时历史可查且副本加密，恢复后去重并复核授�
   await u.until((v) => v.focus?.phase === 'completed', c)
   n.close()
   await u.until((v) => !v.space.machines[0]!.online)
-  const member = await h.browser().pair((await u.action({ type: 'pair', target: 'client' })).code!)
+  const member = await h.client().pair((await u.action({ type: 'pair', target: 'client' })).code!)
   assert.equal((await member.view(c)).focus?.messages.at(-1)?.text, 'violet-frozen-sample')
   const key = randomUUID()
   const msg = send(c, 'pending-message')

@@ -35,7 +35,7 @@ export class Admission {
   expire(now = Date.now()) {
     for (const [id, entry] of this.waiting) if (now >= entry.expires) this.waiting.delete(id)
   }
-  async identify(input: z.infer<typeof knock>) {
+  async identify(input: z.infer<typeof knock>, channel?: string) {
     this.expire()
     requireThat(
       this.waiting.size + this.processing < 128 && !this.waiting.has(input.nonce),
@@ -49,6 +49,7 @@ export class Admission {
       const statement = challenge.parse({
         ...this.profile,
         ...input,
+        binding: channel,
         expires,
         ephemeral: await exportJWK(keys.publicKey),
       })

@@ -133,7 +133,7 @@ export class Exchange {
     const root = await importRoot(seed)
     let request: Request
     try {
-      request = body.parse(await open(root, 'web-request', parcel.data))
+      request = body.parse(await open(root, 'client-v3-request', parcel.data))
     } catch {
       journal(this.registry.db)('packet', 'denied')
       throw new Failure('无法校验加密请求，请核对配对或客户端版本', 400)
@@ -150,6 +150,6 @@ export class Exchange {
     }
     requireThat(!this.closed, '协调端已停止', 503)
     if (request.call.type !== 'logout') this.registry.device(parcel.route)
-    return seal(root, 'web-response', { nonce: request.proof.nonce, ...result })
+    return seal(root, 'client-v3-response', { nonce: request.proof.nonce, ...result })
   }
 }

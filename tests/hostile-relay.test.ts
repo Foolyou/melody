@@ -261,7 +261,7 @@ test('经中继拒绝跨设备替换、跨空间访问、迟到决定及撤权�
   await h.approve(node.id)
   const session = (await u.action(newSession(node.id))).id!
   const otherSpace = (await u.action({ type: 'newSpace', name: '橡树', strict: false })).id!
-  const member = async () => h.browser().pair((await u.action({ type: 'pair', target: 'client' })).code!)
+  const member = async () => h.client().pair((await u.action({ type: 'pair', target: 'client' })).code!)
   const peer = await member()
   const device = peer.device!
   const through = (packet: import('../src/security/channel.js').Parcel) =>
@@ -280,7 +280,7 @@ test('经中继拒绝跨设备替换、跨空间访问、迟到决定及撤权�
   const proof = await authorize(device, call, view.space, Date.now() - 45000)
   const expired = await through({
     route: device.route,
-    data: await seal(device.root, 'web-request', { call, proof }),
+    data: await seal(device.root, 'client-v3-request', { call, proof }),
   })
   assert.equal((await unpack(device, proof.nonce, expired.data.data)).code, 409)
   await u.action({ type: 'revokeClient', client: device.id })

@@ -39,7 +39,7 @@ test('丢失接收确认、重复启动包、回复后丢线和事件重投都�
   })
   const info = await worker.inventory()
   const signer = await clientKeys()
-  const user = registry.addClient('浏览器', registry.issue('owner').code, signer.publicKey).user
+  const user = registry.addClient('客户端', registry.issue('owner').code, signer.publicKey).user
   const space = registry.data().spaces[0]!
   const node = registry.addNode(
     '工作设备',

@@ -34,7 +34,6 @@ test('真实握手只接受 TLS 1.3，强制混合时拒绝仅传统密钥协商
     const server = await startServer({
       host: '127.0.0.1',
       dir: dir.path,
-      web: dir.path,
       port: 0,
       requirePQ,
     })
@@ -50,14 +49,14 @@ test('真实握手只接受 TLS 1.3，强制混合时拒绝仅传统密钥协商
   }
 })
 
-test('浏览器预连接尚未完成 TLS 握手时，协调端和中继都能及时停止', async () => {
+test('客户端预连接尚未完成 TLS 握手时，协调端和中继都能及时停止', async () => {
   using tmp = mkdtempDisposableSync(join(tmpdir(), 'melody-shutdown-'))
   const host = '127.0.0.1'
   for (const role of ['server', 'relay']) {
     const options = { host, port: 0, dir: join(tmp.path, role) }
     const service =
       role === 'server'
-        ? await startServer({ ...options, web: tmp.path })
+        ? await startServer(options)
         : await startRelay({ ...options, authority: generateProofKey('connector').publicKey })
     const peer = openSocket({ host, port: service.port })
     peer.on('error', () => {})

@@ -9,7 +9,6 @@ import { Writable } from 'node:stream'
 import { homedir, hostname } from 'node:os'
 import { existsSync, readFileSync } from 'node:fs'
 import { basename, join, resolve } from 'node:path'
-import { fileURLToPath } from 'node:url'
 import { startRelay } from './relay/http.js'
 import { ensureDir, keyDirectory, Vault } from './storage.js'
 import { messageOf, requireThat } from './errors.js'
@@ -66,7 +65,6 @@ const action = positionals[0] ?? 'start'
 const root = resolve(values.state || join(homedir(), '.melody'))
 const serverDir = join(root, 'server')
 const agentDir = join(root, 'manager')
-const web = fileURLToPath(new URL('../web/', import.meta.url))
 const showCode = (code: string) => {
   if (process.stdout.isTTY)
     process.stdout.write('管理端配对码（十分钟内有效，仅限一次）  ' + code + '\n')
@@ -361,7 +359,6 @@ async function main() {
   if (action !== 'manager') {
     server = await startServer({
       dir: serverDir,
-      web,
       host,
       port,
       cert: values.cert,
@@ -379,10 +376,8 @@ async function main() {
       onLocalStop: stop,
     })
     tasks.push(() => server!.close())
-    console.log(
-      values['require-pq'] ? 'TLS 1.3 · 强制混合密钥协商' : 'TLS 1.3 · 优先混合密钥协商，兼容传统浏览器',
-    )
-    console.log('Melody 已启动 · HTTPS 端口 ' + server.port)
+    console.log(values['require-pq'] ? 'TLS 1.3 · 强制混合密钥协商' : 'TLS 1.3 · 优先混合密钥协商')
+    console.log('Melody 已启动 · iOS 接口 · HTTPS 端口 ' + server.port)
     if (!values.cert) console.log('Server 证书文件  ' + basename(server.certFile))
     console.log('证书 SHA-256  ' + server.fingerprint)
     console.log('协调端指纹  ' + server.pin)

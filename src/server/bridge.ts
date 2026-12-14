@@ -19,7 +19,7 @@ import type { acceptNode } from './nodes.js'
 import { requireThat } from '../errors.js'
 import type { journal } from '../security/audit.js'
 
-const web = z.strictObject({ id: z.uuid(), packet })
+const clientMessage = z.strictObject({ id: z.uuid(), packet })
 const node = z.strictObject({ node: address })
 export type BridgeOptions = Relay & { connector: ProofKey; status?: (message: string) => void }
 export function bridge(
@@ -76,7 +76,7 @@ export function bridge(
           if (msg.type === 'attach') {
             requireThat(!links.has(id) && links.size < 96, '通道过多或重复')
             let manager: ReturnType<typeof acceptNode> | undefined
-            let browser = false
+            let isClient = false
             let pending = 0
             const timeout = setTimeout(() => link.close(), 20000)
             const link = tunnel(
@@ -100,12 +100,12 @@ export function bridge(
                   return
                 }
                 const data = JSON.parse(text)
-                if (!browser && data.node) {
+                if (!isClient && data.node) {
                   manager = attach(node.parse(data).node, { write: link.send, end: link.close })
                   return
                 }
-                browser = true
-                const request = web.parse(data)
+                isClient = true
+                const request = clientMessage.parse(data)
                 requireThat(requests < 128 && pending < 16, '请求过多')
                 requests++
                 pending++

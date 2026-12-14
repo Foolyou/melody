@@ -3,7 +3,7 @@ import { z } from 'zod'
 import { hash, type Vault } from '../storage.js'
 import { requireThat } from '../errors.js'
 import { canonical } from './intent.js'
-import { browserPublicKey } from './verify.js'
+import { devicePublicKey } from './verify.js'
 
 const category = z.enum([
   'pair',
@@ -81,7 +81,7 @@ export function verifyJournal(
   return db.atomic(() => {
     const issuer = db.get<Issuer>(identity)
     requireThat(issuer, failure)
-    const key = browserPublicKey(issuer.publicKey)
+    const key = devicePublicKey(issuer.publicKey)
     let cursor = genesis(issuer.publicKey)
     const expected = checkpoint.parse(db.get(marker))
     const entries = db.list(prefix)

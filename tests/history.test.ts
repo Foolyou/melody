@@ -28,7 +28,7 @@ test('早期整库记录按会话迁移，打开列表不读取正文，更新�
   try {
     const registry = new Registry(db)
     const owner = registry.addClient(
-      '浏览器',
+      '客户端',
       registry.issue('owner').code,
       (await clientKeys()).publicKey,
     ).user

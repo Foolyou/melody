@@ -1,4 +1,4 @@
-import { browserPublicKey, verificationCode } from '../security/verify.js'
+import { devicePublicKey, verificationCode } from '../security/verify.js'
 import { verifyPair, type Pair } from '../security/identity.js'
 import { canonical, type Signer } from '../security/intent.js'
 import { randomInt } from 'node:crypto'
@@ -61,10 +61,12 @@ export class Registry {
 
   beginVerifiedPairing() {
     return this.db.atomic(() => {
-      if (this.db.get('pairing:v2')) return false
+      if (this.db.get('pairing:v3')) return false
       const previous = this.data()
+      for (const entry of previous.users) this.revokeClient(entry.user.id)
       this.store({ ...previous, users: [], invites: [] })
-      this.db.put('pairing:v2', true)
+      this.db.remove('pairing:v2')
+      this.db.put('pairing:v3', true)
       return !!(previous.users.length || previous.invites.length || previous.keys.length)
     })
   }
@@ -148,7 +150,7 @@ export class Registry {
   }
 
   addClient(name: string, code: string, publicKey: string) {
-    browserPublicKey(publicKey)
+    devicePublicKey(publicKey)
     return this.db.atomic(() => {
       const d = this.data()
       const grant = this.consume(d, code, 'client')

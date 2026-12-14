@@ -21,7 +21,7 @@ import type { Vault } from '../src/storage.js'
 export class Client {
   private base: string
   private cert: Buffer
-  private cookie = ''
+  private credential = ''
   space = ''
   device?: Device
   constructor(
@@ -49,14 +49,13 @@ export class Client {
           headers: {
             'content-type': 'application/json',
             'x-melody': '1',
-            cookie: this.cookie,
+            ...(this.credential && path === '/v3/packet' ? { 'x-melody-session': this.credential } : {}),
             ...headers,
           },
         },
         (res) => {
           phase = 'receiving'
-          const set = res.headers['set-cookie']?.[0]
-          if (set) this.cookie = set.split(';')[0]!
+          if (res.headers['set-cookie']) reject(new Error('Unexpected browser credential'))
           let data = ''
           res.on('data', (part) => {
             data += String(part)
@@ -80,11 +79,12 @@ export class Client {
       })
       req.setTimeout(5000, () => {
         const route = [
-          '/api/pair',
+          '/v3/pair',
           '/api/identity',
+          '/v3/identity',
           '/api/register',
           '/api/upgrade',
-          '/api/packet',
+          '/v3/packet',
         ].includes(path)
           ? path
           : 'other'
@@ -102,11 +102,12 @@ export class Client {
     })
     return { data: await hello.finish(body), profile: hello.profile }
   }
-  async pair(code: string, name = '浏览器', confirm = true) {
+  async pair(code: string, name = '客户端', confirm = true) {
     const keys = await clientKeys()
     const result = await this.enroll('pair', { code, name, publicKey: keys.publicKey })
-    const enrollment = result.data as { user: View['me']; seed: string; route: string }
+    const enrollment = result.data as { user: View['me']; token: string; seed: string; route: string }
     const { user, seed, route } = enrollment
+    this.credential = enrollment.token
     this.device = {
       id: user.id,
       signing: keys.signing,
@@ -126,7 +127,7 @@ export class Client {
   async submit(call: Call, scope?: View['space']) {
     if (!this.device) throw new Error('No device identity')
     const { parcel, nonce } = await pack(this.device, call, scope)
-    const res = await this.fetch('/api/packet', parcel)
+    const res = await this.fetch('/v3/packet', parcel)
     if (res.code !== 200) return res
     const envelope = await unpack(this.device, nonce, (res.data as { data: string }).data)
     return { code: envelope.code, data: envelope.value }
@@ -180,14 +181,13 @@ export async function harness(
   const config = {
     host: options.listen || '127.0.0.1',
     port: options.port || 0,
-    web: join(process.cwd(), 'dist/web'),
     dir: join(root, 'server'),
     relay: options.relay,
     requirePQ: options.requirePQ,
   }
   let server = await startServer(config)
   const url = 'https://' + config.host + ':' + server.port
-  const browser = () =>
+  const client = () =>
     new Client(url, server.cert, server.pin, async (user) => {
       const scope = owner.space
       owner.space = user.space
@@ -197,7 +197,7 @@ export async function harness(
         owner.space = scope
       }
     })
-  const owner: Client = await browser().pair(server.issue('owner').code, '管理端')
+  const owner: Client = await client().pair(server.issue('owner').code, '管理端')
   const managers = new Set<ReturnType<typeof startManager> extends Promise<infer T> ? T : never>()
   const register = async (
     name: string,
@@ -242,7 +242,7 @@ export async function harness(
     config,
     url,
     owner,
-    browser,
+    client,
     register,
     approve,
     get server() {

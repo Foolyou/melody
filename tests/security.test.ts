@@ -15,18 +15,18 @@ test('端到端密文按用途和设备隔离，篡改及跨方向替换失败',
   const key = await importRoot(ticket())
   assert.equal(key.extractable, false)
   const value = { sample: 'synthetic-garden' }
-  const body = await seal(key, 'web-response', value)
+  const body = await seal(key, 'client-v3-response', value)
   assert.ok(!body.includes(value.sample))
-  assert.deepEqual(await open(key, 'web-response', body), value)
-  await assert.rejects(open(key, 'web-request', body))
+  assert.deepEqual(await open(key, 'client-v3-response', body), value)
+  await assert.rejects(open(key, 'client-v3-request', body))
   await assert.rejects(open(key, 'node-response', body))
-  await assert.rejects(open(await importRoot(ticket()), 'web-response', body))
+  await assert.rejects(open(await importRoot(ticket()), 'client-v3-response', body))
   const altered = body.split('.')
   altered[3] = (altered[3]!.startsWith('a') ? 'b' : 'a') + altered[3]!.slice(1)
-  await assert.rejects(open(key, 'web-response', altered.join('.')))
+  await assert.rejects(open(key, 'client-v3-response', altered.join('.')))
   const header = JSON.parse(Buffer.from(altered[0]!, 'base64url').toString())
   const legacy = Buffer.from(JSON.stringify({ ...header, typ: 'legacy' })).toString('base64url')
-  await assert.rejects(open(key, 'web-response', legacy + body.slice(body.indexOf('.'))))
+  await assert.rejects(open(key, 'client-v3-response', legacy + body.slice(body.indexOf('.'))))
 })
 
 test('执行链路独立校验两份签名、双方随机挑战、方向与严格顺序', () => {
@@ -64,12 +64,12 @@ test('执行链路独立校验两份签名、双方随机挑战、方向与严�
   assert.deepEqual(receiver.accept(second), { n: 2 })
 })
 
-test('普通浏览器核对指纹前无法读取内容，Cookie、密钥或签名任一不匹配均拒绝', async (t) => {
+test('普通客户端核对指纹前无法读取内容，通行凭据、密钥或签名任一不匹配均拒绝', async (t) => {
   const h = await harness(() => new Controlled())
   t.after(() => h.close())
   const u = h.owner
   const other = await h
-    .browser()
+    .client()
     .pair((await u.action({ type: 'pair', target: 'client' })).code!, '待确认', false)
   const state: Call = { type: 'state', space: u.space, session: '' }
   const first = await other.submit(state)
@@ -90,11 +90,11 @@ test('普通浏览器核对指纹前无法读取内容，Cookie、密钥或签�
   assert.equal((await other.submit(state)).code, 200)
   const device = other.device!
   const { parcel, nonce } = await pack(device, state)
-  assert.equal((await u.fetch('/api/packet', parcel)).code, 401)
+  assert.equal((await u.fetch('/v3/packet', parcel)).code, 401)
   assert.equal((await other.fetch('/api/state')).code, 404)
   assert.equal((await other.fetch('/api/action', submit.input)).code, 404)
   const read = async () => {
-    const r = await other.fetch('/api/packet', parcel)
+    const r = await other.fetch('/v3/packet', parcel)
     assert.equal(r.code, 200)
     return (r.data as { data: string }).data
   }
@@ -105,16 +105,16 @@ test('普通浏览器核对指纹前无法读取内容，Cookie、密钥或签�
   await h.restart()
   assert.equal((await unpack(device, nonce, await read())).code, 409)
   const bad = await pack({ ...device, signing: (await clientKeys()).signing }, state)
-  const denied = await other.fetch('/api/packet', bad.parcel)
+  const denied = await other.fetch('/v3/packet', bad.parcel)
   assert.equal((await unpack(device, bad.nonce, (denied.data as { data: string }).data)).code, 403)
   const proof = await authorize(device, state, undefined, Date.now() - 150000)
-  const stale = await other.fetch('/api/packet', {
+  const stale = await other.fetch('/v3/packet', {
     route: device.route,
-    data: await seal(device.root, 'web-request', { call: state, proof }),
+    data: await seal(device.root, 'client-v3-request', { call: state, proof }),
   })
   assert.equal((await unpack(device, proof.nonce, (stale.data as { data: string }).data)).code, 409)
   await u.action({ type: 'revokeClient', client: member.id })
-  assert.equal((await other.fetch('/api/packet', parcel)).code, 401)
+  assert.equal((await other.fetch('/v3/packet', parcel)).code, 401)
 })
 
 test('审批签名只覆盖屏幕上的操作，变更后需重新核对', async (t) => {
@@ -143,9 +143,12 @@ test('审批签名只覆盖屏幕上的操作，变更后需重新核对', async
   input.action.accept = false
   const bad = {
     route: u.device!.route,
-    data: await seal(u.device!.root, 'web-request', { call: { type: 'action', input }, proof: signed }),
+    data: await seal(u.device!.root, 'client-v3-request', {
+      call: { type: 'action', input },
+      proof: signed,
+    }),
   }
-  const res = await u.fetch('/api/packet', bad)
+  const res = await u.fetch('/v3/packet', bad)
   assert.equal((await unpack(u.device!, signed.nonce, (res.data as { data: string }).data)).code, 403)
   assert.equal(runtime.controls.length, 0)
   await u.action(input.action)

@@ -3,7 +3,7 @@ import { randomUUID } from 'node:crypto'
 import { WebSocketServer, WebSocket } from 'ws'
 import { tlsPolicy, trackConnections } from '../tls-policy.js'
 import { tlsFiles } from '../server/tls.js'
-import { browserPublicKey } from '../security/verify.js'
+import { devicePublicKey } from '../security/verify.js'
 import { requireThat } from '../errors.js'
 import { outbound, chunk, deliver, transmit, forward } from './wire.js'
 import { bind, checkConnector, present, relayIdentity } from './keys.js'
@@ -19,7 +19,7 @@ type Options = {
   requirePQ?: boolean
 }
 export async function startRelay(options: Options) {
-  browserPublicKey(options.authority)
+  devicePublicKey(options.authority)
   const tls = await tlsFiles(options.dir, options.cert, options.key, options.host)
   const identity = relayIdentity(options.dir)
   requireThat(options.authority !== identity.publicKey, '请分开保管中继和连接身份')
@@ -89,20 +89,20 @@ export async function startRelay(options: Options) {
   )
   const disconnect = trackConnections(server)
   server.on('upgrade', (req, socket, head) => {
-    const web = req.headers.origin === 'null'
     const sync = req.url === '/v2/sync'
     if (
       (!sync && req.url !== '/v2/link') ||
       req.headers.authorization ||
       req.headers.cookie ||
       req.headers.referer ||
-      (req.headers.origin !== undefined && (!web || sync)) ||
+      req.headers.origin !== undefined ||
+      req.headers['sec-fetch-mode'] !== undefined ||
       clients.clients.size >= 144
     )
       return socket.destroy()
     let channel: string
     try {
-      channel = web ? '' : bind(req.socket as import('node:tls').TLSSocket)
+      channel = bind(req.socket as import('node:tls').TLSSocket)
     } catch {
       return socket.destroy()
     }
@@ -119,7 +119,7 @@ export async function startRelay(options: Options) {
         try {
           requireThat(!binary && raw.toString().length < 512, '握手无效')
           const hello = greeting.parse(JSON.parse(raw.toString()))
-          requireThat(hello.role === (sync ? 'sync' : web ? 'browser' : 'link'), '角色不匹配')
+          requireThat(hello.role === (sync ? 'sync' : 'link'), '角色不匹配')
           const proof = present(identity, hello, channel)
           ws.once('message', (raw, binary) => {
             try {

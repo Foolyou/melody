@@ -11,7 +11,7 @@ import { coordinator } from './admission.js'
 import { requireThat } from '../errors.js'
 import type { Vault } from '../storage.js'
 import { canonical } from './intent.js'
-import { browserPublicKey } from './verify.js'
+import { devicePublicKey } from './verify.js'
 
 const binary = z.string().regex(/^[A-Za-z0-9_-]+$/)
 export const publicPair = coordinator
@@ -26,7 +26,7 @@ const encode = (key: KeyObject) => key.export({ format: 'der', type: 'pkcs8' }).
 const publish = (key: KeyObject) => key.export({ format: 'der', type: 'spki' }).toString('base64url')
 
 export function verifyPair(pair: Pair): Keys {
-  const ec = browserPublicKey(pair.ec)
+  const ec = devicePublicKey(pair.ec)
   const pq = createPublicKey({ key: Buffer.from(pair.pq, 'base64url'), type: 'spki', format: 'der' })
   requireThat(pq.asymmetricKeyType === 'ml-dsa-65' && publish(pq) === pair.pq, '设备公钥不匹配', 403)
   return { ec, pq }

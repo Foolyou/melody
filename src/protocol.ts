@@ -61,7 +61,7 @@ const bot = z.strictObject({
 }) satisfies z.ZodType<Bot>
 
 const encoded = z.string().regex(/^[A-Za-z0-9_-]+$/)
-export const webPublic = encoded.max(240)
+export const devicePublic = encoded.max(240)
 export const proof = z.strictObject({
   client: key,
   nonce: z.uuid(),
@@ -282,7 +282,7 @@ export const toManager = z.discriminatedUnion('type', [
     busy: bool,
     tags: list,
     bots: z.array(bot),
-    signers: z.array(z.strictObject({ id: key, publicKey: webPublic, expires: z.int().positive() })),
+    signers: z.array(z.strictObject({ id: key, publicKey: devicePublic, expires: z.int().positive() })),
     withdrawn: z.array(key),
     grants: z.array(bot.pick({ id: true, project: true, partners: true, requires: true })),
   }),
