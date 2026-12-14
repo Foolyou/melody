@@ -30,6 +30,8 @@ if sys.argv[3:] == ["MelodyMac"]:
     for page, color, count in sorted(set(re.findall(r"(06-mac-approval|08-mac-dark) (ink|fill) (\d{1,6})\b", evidence))):
         print("Mac approval pixels:", page, color, count)
 else:
+    for status in sorted(set(re.findall(r"Session name mismatch (empty|partial|different|late)\b", evidence))):
+        print("Session name mismatch:", status)
     for page, color, count in sorted(set(re.findall(r"(01-pairing|09-ios-dark) (background|ink|fill) (\d{1,7})\b", evidence))):
         print("iOS pairing pixels:", page, color, count)
 checkpoints = {"pair", "inbox", "pending", "session", "approval", "approve", "confirm", "composer", "steer",

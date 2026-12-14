@@ -173,10 +173,21 @@ final class MobileTests: XCTestCase {
         tap(app.buttons["新建会话"], "new session", scroll: false)
         let name = app.textFields["session-name"]
         tap(name, "name")
-        name.typeText("Offline Notes")
-        XCTAssertEqual(name.value as? String, "Offline Notes")
+        let title = "Offline Notes"
+        name.typeText(title)
+        let entered = XCTNSPredicateExpectation(predicate: NSPredicate(format: "value == %@", title), object: name)
+        guard XCTWaiter.wait(for: [entered], timeout: 10) == .completed, name.value as? String == title else {
+            let observed = name.value as? String ?? ""
+            let status: String
+            if observed.isEmpty { status = "empty" }
+            else if observed == title { status = "late" }
+            else if title.hasPrefix(observed) { status = "partial" }
+            else { status = "different" }
+            XCTFail("Session name mismatch " + status)
+            return
+        }
         tap(app.buttons["commit"], "create session")
-        expect(app.navigationBars["Offline Notes"], "created")
+        expect(app.navigationBars[title], "created")
         let chat = app.descendants(matching: .any).matching(identifier: "composer").firstMatch
         tap(chat, "message")
         chat.typeText("Check release")
