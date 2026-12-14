@@ -121,6 +121,7 @@ export async function startServer(options: Options) {
   })
   const alive = new Set<WebSocket>()
   function refresh(sid?: string) {
+    exchange.changed(sid)
     for (const [res, sub] of watchers) {
       if (!registry.permits(sub.client, sub.sid)) {
         res.end('event: revoked\ndata: 1\n\n')
@@ -327,6 +328,7 @@ export async function startServer(options: Options) {
     issue: (type: 'owner' | 'node', space?: string) => registry.issue(type, space),
     initial: () => registry.data().spaces[0]!,
     async close() {
+      exchange.close()
       shutdownBridge?.()
       clearInterval(timer)
       for (const res of watchers.keys()) res.end()

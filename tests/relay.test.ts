@@ -47,6 +47,14 @@ test('仅通过中继传递密文，伪造失败，断线重连后不重复审�
     const device = peer.device!
     assert.equal(device.relay, url)
     const view = await peer.view(s)
+    const observe = async (revision: string, space = u.space) => {
+      const watch = await pack(device, { type: 'watch', space, revision })
+      const res = await gateway.fetch('/exchange', watch.parcel)
+      if (res.code !== 200) return { code: res.code, value: undefined }
+      return unpack(device, watch.nonce, (res.data as { data: string }).data)
+    }
+    assert.equal((await observe(view.revision!, id())).code, 403)
+    const notified = observe(view.revision!)
     const { parcel, nonce } = await pack(
       device,
       { type: 'action', input: { space: u.space, request: id(), action: send(s, samples[2]!) } },
@@ -59,6 +67,8 @@ test('仅通过中继传递密文，伪造失败，断线重连后不重复审�
     const response = await request()
     const opened = await unpack(device, nonce, (response.data as { data: string }).data)
     assert.equal(opened.code, 200)
+    assert.deepEqual((await notified).value, { changed: true })
+    assert.deepEqual((await observe(view.revision!)).value, { changed: true })
     const run = (opened.value as { id: string }).id
     await u.until((v) => v.focus?.phase === 'running', s)
     assert.equal(engine.jobs.length, 1)
@@ -94,10 +104,12 @@ test('仅通过中继传递密文，伪造失败，断线重连后不重复审�
     assert.equal(engine.jobs.length, 1)
     engine.complete(run, '全部完成')
     await u.until((v) => v.focus?.phase === 'completed', s)
+    const interrupted = observe((await peer.view(s)).revision!)
     await u.action({ type: 'revokeClient', client: device.id })
+    assert.equal((await interrupted).code, 403)
     assert.equal((await request()).code, 403)
     assert.ok(transmitted.length > 15)
-    for (const marker of [...samples, device.id, u.space, s, m.id, run])
+    for (const marker of [...samples, device.id, u.space, s, m.id, run, view.revision!])
       assert.equal(
         transmitted.some((x) => x.includes(marker)),
         false,

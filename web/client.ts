@@ -21,6 +21,7 @@ export function useMelody() {
   const displayed = useRef({ space: '', focus: '' })
   const target = useRef(displayed.current)
   const stream = useRef('')
+  const revision = useRef('')
   const tick = useRef(0)
   const account = useRef('')
   const viewAvailable = useRef(false)
@@ -34,6 +35,7 @@ export function useMelody() {
     localStorage.removeItem('melody-transport')
     setRemote(false)
     account.current = ''
+    revision.current = ''
     displayed.current = { space: '', focus: '' }
     target.current = displayed.current
     stream.current = ''
@@ -89,6 +91,7 @@ export function useMelody() {
         return
       }
       account.current = data.me.id
+      revision.current = data.revision ?? ''
       displayed.current = { space: data.space.id, focus: here.focus }
       target.current = displayed.current
       setLinked(remote || stream.current === data.space.id)
@@ -140,21 +143,58 @@ export function useMelody() {
   useEffect(() => {
     if (!space) return
     if (remote) {
+      let closed = false
+      let timer: number | undefined
       let running = false
-      const poll = () => {
-        if (document.hidden || running) return
+      const listen = async () => {
+        if (closed || document.hidden || running) return
         running = true
-        void refresh().finally(() => {
+        const device = active.current
+        const since = revision.current
+        let delay = 90
+        try {
+          if (!device || !since) {
+            await refresh()
+            delay = 2500
+          } else {
+            const response = await exchange<{ changed: boolean }>(
+              device,
+              { type: 'watch', space, revision: since },
+              undefined,
+              true,
+            )
+            if (closed || document.hidden) return
+            if (response.changed && revision.current === since) {
+              await refresh()
+              if (revision.current === since) delay = 2500
+            } else setLinked(true)
+          }
+        } catch (err) {
+          if (closed) return
+          onError(err)
+          revision.current = ''
+          delay = 2500
+        } finally {
           running = false
-        })
+          if (!closed && !document.hidden) {
+            clearTimeout(timer)
+            timer = window.setTimeout(listen, delay)
+          }
+        }
       }
-      const interval = window.setInterval(poll, 2500)
-      window.addEventListener('online', poll)
-      document.addEventListener('visibilitychange', poll)
+      const wake = () => {
+        if (document.hidden) return
+        clearTimeout(timer)
+        void refresh().then(listen)
+      }
+      void listen()
+      window.addEventListener('online', wake)
+      document.addEventListener('visibilitychange', wake)
       return () => {
-        clearInterval(interval)
-        window.removeEventListener('online', poll)
-        document.removeEventListener('visibilitychange', poll)
+        closed = true
+        clearTimeout(timer)
+        window.removeEventListener('online', wake)
+        document.removeEventListener('visibilitychange', wake)
       }
     }
     const events = new EventSource('/api/events?space=' + encodeURIComponent(space))
@@ -206,7 +246,7 @@ export function useMelody() {
       document.removeEventListener('visibilitychange', wake)
       window.removeEventListener('online', wake)
     }
-  }, [space, refresh, forget, remote])
+  }, [space, refresh, forget, remote, onError])
 
   const identity = view?.me.id
   const action: Operation = useCallback(
@@ -234,7 +274,10 @@ export function useMelody() {
         if (current()) return data
       } catch (err) {
         if (err instanceof Problem && err.status < 500) pending.current.delete(content)
-        if (current()) onError(err)
+        if (current()) {
+          onError(err)
+          if (err instanceof Problem && err.status === 409) void refresh()
+        }
       }
     },
     [space, identity, refresh, onError, remote, view?.space],

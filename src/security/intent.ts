@@ -12,7 +12,10 @@ export type Proof = {
 }
 
 export type Signer = { id: string; publicKey: string; expires: number }
-export type ReadRequest = { type: 'state'; space: string; session: string } | { type: 'logout' }
+export type ReadRequest =
+  | { type: 'state'; space: string; session: string }
+  | { type: 'watch'; space: string; revision: string }
+  | { type: 'logout' }
 export type Call = ReadRequest | { type: 'action'; input: Envelope }
 
 export function canonical(value: unknown) {
@@ -106,4 +109,4 @@ export function grantForJob(job: Assignment) {
 }
 
 export const callSpace = (call: Call) =>
-  call.type === 'action' ? call.input.space : call.type === 'state' ? call.space : ''
+  call.type === 'action' ? call.input.space : call.type === 'logout' ? '' : call.space

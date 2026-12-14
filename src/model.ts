@@ -174,6 +174,7 @@ export type Summary = Omit<Space, 'sessions' | 'work'> & {
   work: PublicWork[]
 }
 export type View = {
+  revision?: string
   me: ClientInfo
   spaces: { id: string; name: string }[]
   clients: ClientInfo[]

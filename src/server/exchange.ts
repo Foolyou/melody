@@ -1,4 +1,5 @@
 import { z } from 'zod'
+import { id } from '../storage.js'
 import { Failure, requireThat } from '../errors.js'
 import { envelope, proof } from '../protocol.js'
 import { importRoot, open, seal, type Parcel } from '../security/channel.js'
@@ -10,6 +11,7 @@ import type { Registry } from './registry.js'
 const call = z.discriminatedUnion('type', [
   z.strictObject({ type: z.literal('action'), input: envelope }),
   z.strictObject({ type: z.literal('state'), space: z.string().max(100), session: z.string().max(100) }),
+  z.strictObject({ type: z.literal('watch'), space: z.uuid(), revision: z.uuid() }),
   z.strictObject({ type: z.literal('logout') }),
 ])
 const body = z.strictObject({ call, proof })
@@ -21,6 +23,50 @@ export class Exchange {
     private registry: Registry,
     private hub: Hub,
   ) {}
+
+  private revisions = new Map<string, string>()
+  private watching = new Set<{ actor: string; space: string; wake: () => void }>()
+  private closed = false
+  private revision(space: string) {
+    let current = this.revisions.get(space)
+    if (!current) {
+      current = id()
+      this.revisions.set(space, current)
+    }
+    return current
+  }
+
+  changed(space?: string) {
+    if (space) this.revisions.delete(space)
+    else this.revisions.clear()
+    for (const waiter of this.watching) if (!space || waiter.space === space) waiter.wake()
+  }
+
+  close() {
+    this.closed = true
+    this.changed()
+  }
+
+  private async watch(actor: string, space: string, revision: string) {
+    requireThat(this.registry.permits(actor, space), '空间不可用或未授权', 403)
+    if (this.revision(space) !== revision) return true
+    requireThat(
+      this.watching.size < 128 && [...this.watching].filter((w) => w.actor === actor).length < 12,
+      '等待连接过多',
+      429,
+    )
+    await new Promise<void>((resolve) => {
+      const wake = () => {
+        clearTimeout(timer)
+        this.watching.delete(waiter)
+        resolve()
+      }
+      const waiter = { actor, space, wake }
+      const timer = setTimeout(wake, 8000)
+      this.watching.add(waiter)
+    })
+    return this.revision(space) !== revision
+  }
 
   private useOnce(actor: string, proof: Request['proof']) {
     const db = this.registry.db
@@ -34,7 +80,8 @@ export class Exchange {
     })
   }
 
-  private respond(route: string, { call, proof }: Request) {
+  private async respond(route: string, { call, proof }: Request) {
+    requireThat(!this.closed, '协调端已停止', 503)
     const { user, publicKey, expires } = this.registry.device(route)
     verifyIdentity(proof, callSpace(call), { id: user.id, publicKey, expires })
     requireThat(digest(call) === proof.content, '签名与内容不匹配', 403)
@@ -47,11 +94,12 @@ export class Exchange {
       requireThat(call.type === 'state', '请先在管理端核对设备指纹', 403)
       return { code: 202, value: { fingerprint: user.fingerprint } }
     }
-    if (call.type === 'state')
-      return {
-        code: 200,
-        value: this.registry.view(user, call.space || undefined, call.session || undefined),
-      }
+    if (call.type === 'watch')
+      return { code: 200, value: { changed: await this.watch(user.id, call.space, call.revision) } }
+    if (call.type === 'state') {
+      const value = this.registry.view(user, call.space || undefined, call.session || undefined)
+      return { code: 200, value: { ...value, revision: this.revision(value.space.id) } }
+    }
     return { code: 200, value: this.hub.action(user, call.input, proof) }
   }
 
@@ -66,13 +114,15 @@ export class Exchange {
     }
     let result
     try {
-      result = this.respond(parcel.route, request)
+      result = await this.respond(parcel.route, request)
     } catch (err) {
       result =
         err instanceof Failure
           ? { code: err.status, value: { error: err.message } }
           : { code: 500, value: { error: '操作未完成' } }
     }
+    requireThat(!this.closed, '协调端已停止', 503)
+    if (request.call.type !== 'logout') this.registry.device(parcel.route)
     return seal(root, 'web-response', { nonce: request.proof.nonce, ...result })
   }
 }
