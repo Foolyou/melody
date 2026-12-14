@@ -565,29 +565,22 @@
 		AAAAAAAAAAAAAAAAAA100044 = {
 			isa = PBXFileReference;
 			lastKnownFileType = text.script.sh;
-			path = cc.sh;
-			sourceTree = "<group>";
-		};
-		AAAAAAAAAAAAAAAAAA100045 = {
-			isa = PBXFileReference;
-			lastKnownFileType = text.script.sh;
 			path = fixture.sh;
 			sourceTree = "<group>";
 		};
-		AAAAAAAAAAAAAAAAAA100046 = {
+		AAAAAAAAAAAAAAAAAA100045 = {
 			isa = PBXFileReference;
 			lastKnownFileType = sourcecode.swift;
 			path = Icon.swift;
 			sourceTree = "<group>";
 		};
-		AAAAAAAAAAAAAAAAAA100047 = {
+		AAAAAAAAAAAAAAAAAA100046 = {
 			isa = PBXGroup;
 			children = (
 				AAAAAAAAAAAAAAAAAA100042,
 				AAAAAAAAAAAAAAAAAA100043,
 				AAAAAAAAAAAAAAAAAA100044,
 				AAAAAAAAAAAAAAAAAA100045,
-				AAAAAAAAAAAAAAAAAA100046,
 			);
 			path = Scripts;
 			sourceTree = "<group>";
@@ -608,12 +601,12 @@
 				AAAAAAAAAAAAAAAAAA100014,
 				AAAAAAAAAAAAAAAAAA10002C,
 				AAAAAAAAAAAAAAAAAA100038,
-				AAAAAAAAAAAAAAAAAA100047,
+				AAAAAAAAAAAAAAAAAA100046,
 				AAAAAAAAAAAAAAAAAA100002,
 			);
 			sourceTree = "<group>";
 		};
-		AAAAAAAAAAAAAAAAAA100048 = {
+		AAAAAAAAAAAAAAAAAA100047 = {
 			isa = XCBuildConfiguration;
 			name = Debug;
 			buildSettings = {
@@ -638,7 +631,7 @@
 				ONLY_ACTIVE_ARCH = YES;
 			};
 		};
-		AAAAAAAAAAAAAAAAAA100049 = {
+		AAAAAAAAAAAAAAAAAA100048 = {
 			isa = XCBuildConfiguration;
 			name = Release;
 			buildSettings = {
@@ -662,11 +655,11 @@
 				VALIDATE_PRODUCT = YES;
 			};
 		};
-		AAAAAAAAAAAAAAAAAA10004A = {
+		AAAAAAAAAAAAAAAAAA100049 = {
 			isa = XCConfigurationList;
 			buildConfigurations = (
+				AAAAAAAAAAAAAAAAAA100047,
 				AAAAAAAAAAAAAAAAAA100048,
-				AAAAAAAAAAAAAAAAAA100049,
 			);
 			defaultConfigurationIsVisible = 0;
 			defaultConfigurationName = Release;
@@ -691,7 +684,7 @@
 					};
 				};
 			};
-			buildConfigurationList = AAAAAAAAAAAAAAAAAA10004A;
+			buildConfigurationList = AAAAAAAAAAAAAAAAAA100049;
 			compatibilityVersion = "Xcode 15.0";
 			developmentRegion = "zh-Hans";
 			hasScannedForEncodings = 0;

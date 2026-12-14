@@ -9,7 +9,7 @@ for line in lines:
     if re.search(r"(?:password|secret|token|cookie|authorization|signature|environment|launchArguments|setenv)\b", line, re.I):
         continue
     if re.search(r"(?:warning|error):", line, re.I) or (
-        not warnings_only and re.search(r"(?:fatal|undefined symbols|test case|failed|ld:|clang:|cannot|go:|panic|\.go:\d+)", line, re.I)
+        not warnings_only and re.search(r"(?:fatal|undefined symbols|test case|failed|ld:|clang:|[a-z]+: (?:error|note)|linking in object|unexpected|encountered|\.swift:[0-9]+:|cannot|go:|panic|\.go:\d+)", line, re.I)
     ):
         line = re.sub(r"[\w./-]*/(?:Users|private|opt|Applications)/\S*/", "", line)
         line = re.sub(r"\b[A-Fa-f0-9-]{24,}\b|\b\d{10,}\b|\b[\w-]{50,}\b", "[redacted]", line)

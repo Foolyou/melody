@@ -39,16 +39,16 @@ echo "Checking native iOS target"
 xcodebuild -version
 go version
 plutil -lint ios/Melody.xcodeproj/project.pbxproj
+runtime="$(xcrun simctl list runtimes available -j | python3 -c 'import json, sys; print(max([r for r in json.load(sys.stdin)["runtimes"] if r.get("isAvailable") and ".iOS-" in r["identifier"]], key=lambda r: tuple(map(int,r["version"].split("."))))["identifier"])')"
+echo "Using $runtime"
+udid="$(xcrun simctl create MelodyPhone com.apple.CoreSimulator.SimDeviceType.iPhone-17 "$runtime")"
+xcrun simctl boot "$udid"
+
 run_xcode build -configuration Release -destination 'generic/platform=iOS' -derivedDataPath "$sandbox/Device" CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO
 device="$sandbox/Device/Build/Products/Release-iphoneos/Melody.app"
 test -s "$device/Melody"
 test ! -e "$device/embedded.mobileprovision"
 echo "Device target compiled without a signing identity"
-
-runtime="$(xcrun simctl list runtimes available -j | python3 -c 'import json, sys; print(max([r for r in json.load(sys.stdin)["runtimes"] if r.get("isAvailable") and ".iOS-" in r["identifier"]], key=lambda r: tuple(map(int,r["version"].split("."))))["identifier"])')"
-echo "Using $runtime"
-udid="$(xcrun simctl create MelodyPhone com.apple.CoreSimulator.SimDeviceType.iPhone-17 "$runtime")"
-xcrun simctl boot "$udid"
 xcrun simctl bootstatus "$udid" -b >/dev/null
 
 echo "Testing native iOS app against an isolated service"
@@ -76,6 +76,7 @@ for product in "$device" "$sim"; do
   test "$(plutil -extract CFBundleIdentifier raw "$product/Info.plist")" = app.melody.ios
   python3 ios/Scripts/release.py "$product" "$fixture"
   lipo -verify_arch arm64 "$product/Melody"
+  xcrun vtool -show-build "$product/Melody" | grep platform
 done
 xcrun simctl install "$udid" "$sim"
 xcrun simctl launch --terminate-running-process "$udid" app.melody.ios >/dev/null

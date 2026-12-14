@@ -28,7 +28,7 @@ xcrun simctl launch booted app.melody.ios
 
 ## 真机开发签名
 
-1. 在 Apple 芯片 Mac 安装带 iOS SDK 的 Xcode 26 和 Go 1.27.5。首次编译需取得 `native/go.sum` 固定的模块。工程通过构建阶段按目标平台编译静态库和应用图标。若从压缩包还原源码，确认 `ios/Scripts/cc.sh` 可执行。
+1. 在 Apple 芯片 Mac 安装带 iOS SDK 的 Xcode 26 和 Go 1.27.5。首次编译需取得 `native/go.sum` 固定的模块。工程通过构建阶段按目标平台编译静态库和应用图标。真机和模拟器分别选择 SDK、最低版本和平台专用的 Go 构建缓存。
 2. 打开 `ios/Melody.xcodeproj`，选择 Melody 方案及应用目标。在 Signing & Capabilities 中启用自动签名，使用自己的开发团队和可用的独立 Bundle Identifier。仅在本地配置。修改身份会影响钥匙串访问，可能需要重新配对。
 3. 在 Xcode 选择接入的 iPhone。按系统提示完成配对与开发者模式设置，然后运行应用。首次连接时允许本地网络访问。使用手机可直达的 HTTPS 地址，证书须覆盖这个地址。不要把手机的回环地址当作电脑。
 4. 从可信终端核对协调端指纹和限时配对码。不要在中继、网页或第三方的输入框填写这些信息。参照[首次配对与会话操作](../README.md#从手机接着做)。

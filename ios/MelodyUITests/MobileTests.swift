@@ -8,14 +8,18 @@ final class MobileTests: XCTestCase {
         app.launchArguments = ["-AppleLanguages", "(zh-Hans)", "-AppleLocale", "zh_CN"]
         app.launch()
         func artifact(_ label: String) {
-            let image = XCTAttachment(screenshot: XCUIScreen.main.screenshot())
+            let image = XCTAttachment(data: XCUIScreen.main.screenshot().pngRepresentation, uniformTypeIdentifier: "public.png")
             image.name = label
             image.lifetime = .keepAlways
             add(image)
         }
         func tap(_ element: XCUIElement, _ label: String) {
-            XCTAssertTrue(element.waitForExistence(timeout: 15), "Missing " + label)
-            if !element.isHittable { app.swipeUp() }
+            if !element.waitForExistence(timeout: 4) && label == "relay" { app.swipeUp() }
+            XCTAssertTrue(element.waitForExistence(timeout: 18), "Missing " + label)
+            for _ in 0..<3 where !element.isHittable { app.swipeUp() }
+            let enabled = NSPredicate(format: "enabled == true")
+            let available = XCTNSPredicateExpectation(predicate: enabled, object: element)
+            XCTAssertEqual(XCTWaiter.wait(for: [available], timeout: 12), .completed, "Disabled " + label)
             element.tap()
         }
         let pair = app.buttons["pair"]
@@ -33,12 +37,12 @@ final class MobileTests: XCTestCase {
         artifact("03-pending")
         let pending = app.buttons.matching(NSPredicate(format: "label CONTAINS %@", "地图搜索体验")).firstMatch
         tap(pending, "session")
-        tapAfterLoading(app, id: "approve")
+        XCTAssertTrue(app.buttons["approve"].waitForExistence(timeout: 15))
         artifact("04-approval")
         tap(app.buttons["approve"], "approve")
         let confirm = app.buttons["确认执行"]
         tap(confirm, "confirm")
-        let field = app.descendants(matching: .any)["composer"]
+        let field = app.descendants(matching: .any).matching(identifier: "composer").firstMatch
         tap(field, "composer")
         field.typeText("Verify offline search")
         tap(app.buttons["send"], "steer")
@@ -60,15 +64,10 @@ final class MobileTests: XCTestCase {
         name.typeText("Offline Notes")
         tap(app.buttons["commit"], "create session")
         XCTAssertTrue(app.navigationBars["Offline Notes"].waitForExistence(timeout: 15))
-        let chat = app.descendants(matching: .any)["composer"]
+        let chat = app.descendants(matching: .any).matching(identifier: "composer").firstMatch
         tap(chat,"message")
         chat.typeText("Check release")
         tap(app.buttons["send"],"send")
         XCTAssertTrue(app.staticTexts["Check release"].waitForExistence(timeout: 15))
-    }
-
-    @MainActor
-    private func tapAfterLoading(_ app: XCUIApplication, id: String) {
-        XCTAssertTrue(app.buttons[id].waitForExistence(timeout: 15))
     }
 }
