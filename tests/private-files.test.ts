@@ -1,6 +1,6 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { execFileSync } from 'node:child_process'
+import { spawnSync } from 'node:child_process'
 import {
   chmodSync,
   statSync,
@@ -20,37 +20,51 @@ import { tlsFiles } from '../src/server/tls.js'
 if (process.platform === 'win32') {
   const inspect = (path: string, command: string) => {
     const sys = process.env.SystemRoot!
-    return execFileSync(
+    const result = spawnSync(
       join(sys, 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe'),
       [
+        '-NoLogo',
         '-NoProfile',
         '-NonInteractive',
         '-Command',
         `$ErrorActionPreference='Stop'
-   $item=Get-Item -LiteralPath $env:FIXTURE
-   $policy=$item.GetAccessControl()
+   if ([IO.Directory]::Exists($env:FIXTURE)) {
+     $policy = [IO.Directory]::GetAccessControl($env:FIXTURE)
+   } else {
+     $policy = [IO.File]::GetAccessControl($env:FIXTURE)
+   }
    $user=[Security.Principal.WindowsIdentity]::GetCurrent().User
    $sample=[Security.Principal.SecurityIdentifier]::new('S-1-0-0')
    ` + command,
       ],
       {
         encoding: 'utf8',
+        stdio: ['ignore', 'pipe', 'pipe'],
         windowsHide: true,
         env: { windir: sys, SystemRoot: sys, FIXTURE: path },
         timeout: 14000,
       },
-    ).trim()
+    )
+    assert.equal(result.status, 0, 'Windows 文件权限读取失败 · ' + (result.error?.name ?? '访问控制'))
+    return result.stdout.trim()
   }
-  const acl = (path: string) => inspect(path, '$policy.Sddl')
+  const acl = (path: string) =>
+    inspect(
+      path,
+      '[Console]::WriteLine($policy.GetSecurityDescriptorSddlForm([Security.AccessControl.AccessControlSections]::Access))',
+    )
   const check = (path: string) =>
     assert.equal(
       inspect(
         path,
         `
   $rules=$policy.GetAccessRules($true,$true,[Security.Principal.SecurityIdentifier])
-  $other=@($rules | Where-Object { $_.AccessControlType -eq 'Allow' -and $_.IdentityReference.Value -notin @($user.Value,'S-1-5-18','S-1-5-32-544') })
-  $self=@($rules | Where-Object { $_.AccessControlType -eq 'Allow' -and $_.IdentityReference.Value -eq $user.Value })
-  $policy.AreAccessRulesProtected -and $other.Count -eq 0 -and $self.Count -gt 0
+  $grants = [Collections.Generic.HashSet[string]]::new()
+  foreach ($rule in $rules) {
+    if ($rule.AccessControlType -eq 'Allow') { [void]$grants.Add($rule.IdentityReference.Value) }
+  }
+  $trusted = [string[]]@($user.Value,'S-1-5-18','S-1-5-32-544')
+  [Console]::WriteLine([bool]($policy.AreAccessRulesProtected -and $grants.Contains($user.Value) -and $grants.IsSubsetOf($trusted)))
  `,
       ),
       'True',
@@ -118,16 +132,19 @@ if (process.platform === 'win32') {
       `
    $policy.AddAccessRule([Security.AccessControl.FileSystemAccessRule]::new($sample,'Read','Allow'))
    $policy.AddAccessRule([Security.AccessControl.FileSystemAccessRule]::new($sample,'WriteData','Deny'))
-   $item.SetAccessControl($policy)
+   [IO.File]::SetAccessControl($env:FIXTURE, $policy)
   `,
     )
     const denied = (file: string) =>
       inspect(
         file,
         `
-   $policy.GetAccessRules($true,$true,[Security.Principal.SecurityIdentifier]) |
-    Where-Object { $_.AccessControlType -eq 'Deny' } |
-    ForEach-Object { $_.IdentityReference.Value+' '+[int]$_.FileSystemRights } | Sort-Object
+   $entries=[Collections.Generic.List[string]]::new()
+   foreach ($rule in $policy.GetAccessRules($true,$true,[Security.Principal.SecurityIdentifier])) {
+     if($rule.AccessControlType -eq 'Deny') { $entries.Add($rule.IdentityReference.Value+' '+[int]$rule.FileSystemRights) }
+   }
+   $entries.Sort()
+   [Console]::WriteLine($entries -join ',')
   `,
       )
     const before = denied(legacy)
