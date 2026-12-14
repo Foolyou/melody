@@ -8,8 +8,11 @@
 | --- | --- |
 | `npm start` | 同时运行 Server 与本机 Manager。本机 Manager 首次登记到初始工作空间，等候管理端确认。 |
 | `npm run server` | 单独启动 HTTPS 和 WSS 服务。独立启动的其他 Manager 不随该进程停止。 |
-| `npm run manager` | 将这台设备登记到所选 Space。需要 `--url`。首次运行会从终端读取工作设备配对码。 |
-| `npm run relay` | 在独立目录启动可选中继，只转发密文。需要 `--state` 和 `--relay-key-file`。 |
+| `npm run manager` | 将这台设备登记到所选 Space。需要 `--url`。首次登记或升级时还需 `--coordinator-pin`。核验后从终端读取新设备配对码。 |
+| `npm run relay:keys` | 在可信端生成独立的连接签名密钥。只把配套的公开文件交给中继。 |
+| `npm run relay` | 在独立目录启动中继，需要 `--state` 和 `--relay-authority` 指定的连接端公钥。 |
+| `npm run relay:pin` | 离线核对中继身份和地址绑定。更换中继的步骤见[密文中继](security.md#试用密文中继)。 |
+| `npm run audit:security` | 在 Server 或 Manager 所在设备核验安全事件签名和完整性，支持独立检查点。 |
 | `npm run backup`、`npm run inspect`、`npm run restore` | 离线导出、检查和恢复 C 档历史。恢复后需重新配对授权。 |
 | `npm run rotate` | 停机后单独轮换 Server 或 Manager 的存储密钥。详见[密钥、中继与恢复](security.md)。 |
 | `npm run pair` | 在 Server 所在电脑的交互终端签发一个新的管理端配对码。使用与启动 Server 时相同的 `--state` 和存储密钥。 |
@@ -31,12 +34,14 @@ npm start -- --project garden=./garden --project books=./books
 ### 接入 Linux Node
 
 1. 在 Windows 用 `npm run server -- --listen <局域网地址>` 或相同参数的 `npm start` 启动。Server 默认只监听回环地址，默认端口为 7443。选择实际可达的地址，必要时用 `--port` 更改端口。
-2. 在 Linux 获取同一版本，执行 `npm ci --ignore-scripts` 和 `npm run build`。若使用自签名证书，经可信通道把终端提示的 **公开证书** 文件传到 Linux，核对指纹。不要传输 Server 私钥、数据库、存储密钥或 Codex 登录文件。
-3. 管理端切换至目标 Space，在「设备」中点「接入设备」并生成配对码。Linux 用实际服务地址替换示例域名，证书必须覆盖这个地址。
+2. 在 Linux 获取同一版本，执行 `npm ci --ignore-scripts` 和 `npm run build:node`。若使用自签名证书，经可信通道把终端提示的 **公开证书** 文件传到 Linux，核对指纹。不要传输 Server 私钥、数据库、存储密钥或 Codex 登录文件。
+3. 管理端切换至目标 Space，在「设备」中点「接入设备」，通过可信渠道取得协调端指纹和配对码。Linux 用实际服务地址替换示例域名，证书必须覆盖这个地址。
 4. 在 Linux 运行下面的命令，按提示输入配对码。回到管理端，对照终端的设备指纹，核对系统、项目代号与能力并确认接入。模型授权和原生历史读取分别选择。
 
 ```sh
-npm run manager -- --name linux-lab --url https://melody.example.invalid:7443 --trust ./server.crt --project garden=./garden
+printf '请从可信管理端核对协调端指纹 '
+read -r coordinator_pin
+npm run manager -- --name linux-lab --url https://melody.example.invalid:7443 --trust ./server.crt --coordinator-pin "$coordinator_pin" --project garden=./garden
 ```
 
 Manager 主动连接 Server，无需对外开放控制端口。登记身份绑定服务来源和 Space，重启时使用同一目录。一个独立 Manager 的状态目录只对应一份登记，在同一电脑为另一个 Space 运行 Manager 时请用新的 `--state` 和适当隔离的项目环境。已连接的设备被撤销后需要重新配对。离线时被撤销的设备下次连接不会取得工作内容。若经中继无法分辨断连和撤销，请回到可信网络直连核对。
@@ -44,7 +49,7 @@ Manager 主动连接 Server，无需对外开放控制端口。登记身份绑�
 ### 证书、账号与能力
 
 - 首次启动自动生成本地证书。监听地址超出已有证书的覆盖范围时生成另一套证书，原证书保留。核对终端显示的文件名和 SHA-256 指纹。使用已有证书时将 `--cert` 和 `--key` 分别指向证书链和私钥文件。使用系统信任的证书时，独立 Manager 可以省略 `--trust`。请勿关闭 TLS 校验。
-- Melody 的 HTTPS 和 WSS 链路要求 TLS 1.3。Manager 的登记和工作连接、协调端到中继的连接强制混合密钥协商。浏览器默认优先混合，支持传统组。用 `--require-pq` 在协调端和中继分别禁止传统组。浏览器还需支持 Web Crypto、IndexedDB 和安全上下文。
+- Melody 的 HTTPS 和 WSS 链路要求 TLS 1.3。Manager 的登记和工作连接、协调端到中继的连接强制混合密钥协商。浏览器默认优先混合，支持传统组。用 `--require-pq` 在协调端和中继分别禁止传统组。浏览器还需支持 Web Crypto、IndexedDB 和安全上下文。经中继时还需支持 WebAssembly 和 Worker，内部 TLS 通道始终要求混合密钥协商。
 - 浏览器在 IndexedDB 保存不可导出的签名和派生密钥。直连还需 Secure、HttpOnly、SameSite=Strict Cookie。已确认浏览器的授权期限为 30 天，可在「设备」撤销。配对码只能使用一次，10 分钟后失效。同一 Space 内重新签发同类型的配对码会使旧码失效。
 - 本机终端签发的管理端配对码可访问全部 Space，切勿将其作为普通配对码。手机应使用「配对浏览器」生成的码。新浏览器等待确认期间只显示指纹，管理端须在 10 分钟内核对并批准，授权范围限所选 Space。
 - `--codex` 可指向本机安装的 Codex 可执行文件。Manager 通过 `--version` 和本机 `account/read` 核对可用性。模型调用需要用户在该设备完成登录。遇到登录过期，在执行设备上恢复本机登录，等设备状态刷新。
@@ -73,7 +78,7 @@ Manager 主动连接 Server，无需对外开放控制端口。登记身份绑�
 | `server` | 空间、设备、授权、Bot、会话、待送达内容、已同步聊天副本、证书和服务私钥。 |
 | `manager` | 配对身份、代号对应的本机目录、Bot 配置、任务记录、消息回执及 Codex 原会话与轮次引用。 |
 | `keys` | 默认的 Server 和 Manager 存储密钥。与数据库分目录，仍在同一台设备。 |
-| `relay` | 只供独立中继的 TLS 文件使用。请为中继选择独立状态目录。 |
+| `relay` | 仅存放中继自身的 TLS 文件、中继身份私钥和相应公开文件。请为中继选择独立状态目录。 |
 | Codex 本机环境 | 运行时配置、账号、原生会话和工作记录。Melody 不复制原生数据库。 |
 
 C 档将已有授权的完整聊天保存在 Server。持久化记录使用 AES-256-GCM 加密，Server 和 Manager 各自持有存储密钥。授权请求在服务端解密处理，因此 Server 必须可信。默认密钥位于状态目录的 `keys/server.key` 和 `keys/manager.key`。`server/server.key` 是本机默认 TLS 私钥。可用 `MELODY_SERVER_KEY_FILE` 和 `MELODY_MANAGER_KEY_FILE` 分别指定受保护的密钥文件路径。新库可在已存在的父目录下生成随机密钥，已有库需要原密钥。Linux 密钥文件仅限所有者访问。Windows 新建状态目录和密钥分别保护。升级旧实例或指定外部密钥时，请先核对[Windows 文件权限](security.md#windows-文件权限)。
@@ -88,6 +93,8 @@ Server 的空间索引和各会话正文分别加密。升级早期开发分支�
 | 已送达 | Manager 已在本机保存任务并确认。Server 清理待送达的请求正文，同步聊天中的用户消息仍保留。 |
 | 待确认 | 请等原设备重连，或点「核对原记录」。无法查到同一轮次的终态时到执行设备核对，不会另起一次工作替代。 |
 | 受阻 | 检查授权、登录、设备状态、项目目录或必要能力。调度中未执行的步骤可在条件恢复后单独补做。内置 Git 核对在承载设备离线时也能由其他获准设备独立完成。之后在同一会话继续聊天，等对话结束后仍可回到指定版本点「补做此步骤」。 |
+| 中继身份告警 | 暂停该路径，使用可信直连核对原任务。检查地址、证书、身份和绑定指纹。未经独立核实不要使用 `--confirm-relay`，也不要因断线重新批准。 |
+| 浏览器未收到操作回执 | 在原标签页点「核对原操作」。接收记录只证明协调端收到了请求，需在原会话查看执行端回执。暂未查到时，原请求仍可能到达。 |
 | 中继不可达 | 在可信网络中切回直连。不要为排查连接问题关闭证书、签名或权限校验。 |
 | Server 不可达 | 暂时不能统一操作。其他 Manager 上已获准且可独立执行的任务继续，恢复连接后按原标识核对并同步。 |
 
