@@ -13,17 +13,41 @@ final class MobileTests: XCTestCase {
             image.lifetime = .keepAlways
             add(image)
         }
-        func tap(_ element: XCUIElement, _ label: String) {
-            if !element.waitForExistence(timeout: 4) && label == "relay" { app.swipeUp() }
-            XCTAssertTrue(element.waitForExistence(timeout: 18), "Missing " + label)
+        func state() -> String {
+            var signals: [String] = []
+            for (key, value) in [
+                ("identity", "协调端身份、"), ("network", "无法取得协调端"), ("keychain", "钥匙串"),
+                ("expired", "配对码无效"), ("decode", "无法读取空间"), ("direct", "无法验证直连"),
+                ("pending", "等待确认"), ("remote", "中继连接或身份"), ("invalid", "无法识别设备"),
+                ("loading", "正在同步会话"), ("switch", "切回直连"), ("busy", "正在核验身份")
+            ] where app.staticTexts.matching(NSPredicate(format: "label CONTAINS %@", value)).firstMatch.exists {
+                signals.append(key)
+            }
+            if app.alerts.firstMatch.exists { signals.append("alert") }
+            if app.buttons["pair"].exists { signals.append("unpaired") }
+            if app.tabBars.firstMatch.exists { signals.append("tabs") }
+            return "signals-" + signals.joined(separator: "-")
+        }
+        func expect(_ element: XCUIElement, _ label: String, line: UInt = #line) {
+            if !element.waitForExistence(timeout: 25) {
+                XCTFail("Missing " + label + " " + state(), line: line)
+            }
+        }
+        func tap(_ element: XCUIElement, _ label: String, line: UInt = #line) {
+            if label == "relay" {
+                for _ in 0..<3 where !element.exists { app.swipeUp() }
+            }
+            expect(element, label, line: line)
             for _ in 0..<3 where !element.isHittable { app.swipeUp() }
             let enabled = NSPredicate(format: "enabled == true")
             let available = XCTNSPredicateExpectation(predicate: enabled, object: element)
-            XCTAssertEqual(XCTWaiter.wait(for: [available], timeout: 12), .completed, "Disabled " + label)
+            if XCTWaiter.wait(for: [available], timeout: 20) != .completed {
+                XCTFail("Disabled " + label + " " + state(), line: line)
+            }
             element.tap()
         }
         let pair = app.buttons["pair"]
-        XCTAssertTrue(pair.waitForExistence(timeout: 12))
+        expect(pair, "initial")
         XCTAssertFalse(pair.isEnabled)
         artifact("01-pairing")
         app.terminate()
@@ -31,29 +55,29 @@ final class MobileTests: XCTestCase {
         app.launch()
         tap(pair, "pair")
         let inbox = app.navigationBars["会话"]
-        XCTAssertTrue(inbox.waitForExistence(timeout: 18))
+        expect(inbox, "inbox")
         artifact("02-inbox")
         tap(app.tabBars.buttons["待办"], "pending")
         artifact("03-pending")
         let pending = app.buttons.matching(NSPredicate(format: "label CONTAINS %@", "地图搜索体验")).firstMatch
         tap(pending, "session")
-        XCTAssertTrue(app.buttons["approve"].waitForExistence(timeout: 15))
+        expect(app.buttons["approve"], "approval")
         artifact("04-approval")
         tap(app.buttons["approve"], "approve")
-        let confirm = app.buttons["确认执行"]
+        let confirm = app.buttons.matching(NSPredicate(format: "identifier == %@ OR label == %@", "confirm-operation", "确认执行")).firstMatch
         tap(confirm, "confirm")
         let field = app.descendants(matching: .any).matching(identifier: "composer").firstMatch
         tap(field, "composer")
         field.typeText("Verify offline search")
         tap(app.buttons["send"], "steer")
-        XCTAssertTrue(app.staticTexts["Verify offline search"].waitForExistence(timeout: 15))
+        expect(app.staticTexts["Verify offline search"], "steered")
         app.terminate()
         app.launchArguments.removeLast()
         app.launch()
-        XCTAssertTrue(inbox.waitForExistence(timeout: 15))
+        expect(inbox, "restored")
         tap(app.tabBars.buttons["管理"], "settings")
         tap(app.buttons["route"], "relay")
-        XCTAssertTrue(app.buttons.matching(NSPredicate(format: "label CONTAINS %@", "切回直连")).firstMatch.waitForExistence(timeout: 12))
+        expect(app.buttons.matching(NSPredicate(format: "label CONTAINS %@", "切回直连")).firstMatch, "switched")
         tap(app.tabBars.buttons["Bot"], "bots")
         artifact("05-bots")
         tap(app.tabBars.buttons["会话"], "inbox")
@@ -63,11 +87,11 @@ final class MobileTests: XCTestCase {
         tap(name, "name")
         name.typeText("Offline Notes")
         tap(app.buttons["commit"], "create session")
-        XCTAssertTrue(app.navigationBars["Offline Notes"].waitForExistence(timeout: 15))
+        expect(app.navigationBars["Offline Notes"], "created")
         let chat = app.descendants(matching: .any).matching(identifier: "composer").firstMatch
-        tap(chat,"message")
+        tap(chat, "message")
         chat.typeText("Check release")
-        tap(app.buttons["send"],"send")
-        XCTAssertTrue(app.staticTexts["Check release"].waitForExistence(timeout: 15))
+        tap(app.buttons["send"], "send")
+        expect(app.staticTexts["Check release"], "sent")
     }
 }

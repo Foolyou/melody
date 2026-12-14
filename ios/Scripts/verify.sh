@@ -28,8 +28,15 @@ trap cleanup EXIT
 
 run_xcode() {
   local log="$sandbox/build.log"
-  if ! xcodebuild -project ios/Melody.xcodeproj -scheme "$app" -quiet -hideShellScriptEnvironment "$@" >"$log" 2>&1; then
-    python3 ios/Scripts/report.py "$log"
+  if ! xcodebuild -project ios/Melody.xcodeproj -scheme "$app" -hideShellScriptEnvironment "$@" >"$log" 2>&1; then
+    if [ "$1" = test ] && [ -d "$sandbox/Test.xcresult" ]; then
+      xcrun xcresulttool get test-results summary --path "$sandbox/Test.xcresult" >"$sandbox/results.json" 2>/dev/null || true
+      python3 ios/Scripts/test_report.py "$log" "$sandbox/results.json"
+      grep -E '\.swift:[0-9]+:[0-9]+: (warning|error):' "$log" >"$sandbox/compiler.log" || true
+      if [ -s "$sandbox/compiler.log" ]; then python3 ios/Scripts/report.py "$sandbox/compiler.log"; fi
+    else
+      python3 ios/Scripts/report.py "$log"
+    fi
     return 1
   fi
   python3 ios/Scripts/report.py "$log" --warnings
@@ -42,13 +49,13 @@ plutil -lint ios/Melody.xcodeproj/project.pbxproj
 runtime="$(xcrun simctl list runtimes available -j | python3 -c 'import json, sys; print(max([r for r in json.load(sys.stdin)["runtimes"] if r.get("isAvailable") and ".iOS-" in r["identifier"]], key=lambda r: tuple(map(int,r["version"].split("."))))["identifier"])')"
 echo "Using $runtime"
 udid="$(xcrun simctl create MelodyPhone com.apple.CoreSimulator.SimDeviceType.iPhone-17 "$runtime")"
-xcrun simctl boot "$udid"
 
 run_xcode build -configuration Release -destination 'generic/platform=iOS' -derivedDataPath "$sandbox/Device" CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO
 device="$sandbox/Device/Build/Products/Release-iphoneos/Melody.app"
 test -s "$device/Melody"
 test ! -e "$device/embedded.mobileprovision"
 echo "Device target compiled without a signing identity"
+xcrun simctl boot "$udid"
 xcrun simctl bootstatus "$udid" -b >/dev/null
 
 echo "Testing native iOS app against an isolated service"

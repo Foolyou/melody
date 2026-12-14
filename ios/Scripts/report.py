@@ -6,6 +6,8 @@ warnings_only = len(sys.argv) > 2
 lines = pathlib.Path(sys.argv[1]).read_text(errors="replace").splitlines()
 summary = []
 for line in lines:
+    if line.lstrip().startswith(("export ", "swift-frontend ", "cd /")) and not re.search(r"\.swift:\d+:", line):
+        continue
     if re.search(r"(?:password|secret|token|cookie|authorization|signature|environment|launchArguments|setenv)\b", line, re.I):
         continue
     if re.search(r"(?:warning|error):", line, re.I) or (
