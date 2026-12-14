@@ -39,16 +39,25 @@ func render(_ size: Int, mac: Bool, name: String) throws {
         let pos = (size * Int(inset + tile.height * y) + Int(inset + tile.width * x)) * 4
         return (Int(pixels[pos]), Int(pixels[pos + 1]), Int(pixels[pos + 2]))
     }
-    let (r, g, b) = rgb(0.29, 0.75)
-    guard r < 90 && g > 65 && b > 175 else { fatalError("Missing blue note in \(name)") }
+    for point in [CGPoint(x: 0.38, y: 0.78), CGPoint(x: 0.69, y: 0.69)] {
+        let (r, g, b) = rgb(point.x, point.y)
+        guard r < 90 && g > 65 && b > 175 else { fatalError("Missing blue note in \(name)") }
+    }
     if size >= 128 {
-        let (red, green, blue) = rgb(0.77, 0.21)
+        let (red, green, blue) = rgb(0.6, 0.29)
         guard red < 65 && green > 145 && blue > 160, rgb(0.14, 0.15) == (255, 255, 255) else {
             fatalError("Incorrect cyan or white in \(name)")
         }
-        let strings = (54...90).map { rgb(CGFloat($0) / 100, 0.42).0 < 120 }
-        let count = zip(strings, strings.dropFirst()).filter { !$0.0 && $0.1 }.count
-        guard count == 3 else { fatalError("Missing note strings in \(name)") }
+        func silver(_ x: CGFloat, _ y: CGFloat) -> Bool {
+            let (r, g, b) = rgb(x, y)
+            return (120...216).contains(r) && r <= g && g <= b && b - r < 52
+        }
+        let lower = (30...84).map { silver(0.25, CGFloat($0) / 100) }
+        let upper = (40...94).map { silver(CGFloat($0) / 100, 0.19) }
+        for samples in [lower, upper] {
+            let count = zip(samples, samples.dropFirst()).filter { !$0.0 && $0.1 }.count
+            guard count == 3 else { fatalError("Missing diagonal silver strings in \(name)") }
+        }
     }
     guard let image = context.makeImage() else { exit(1) }
     let data = NSMutableData()

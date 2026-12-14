@@ -1,19 +1,27 @@
 <svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="0 0 1024 1024">
   <defs>
-    <linearGradient id="melody" gradientUnits="userSpaceOnUse" x1="395" y1="905" x2="600" y2="125">
-      <stop stop-color="#0872E8"/>
-      <stop offset="0.47" stop-color="#00A6E4"/>
-      <stop offset="1" stop-color="#03D1C9"/>
+    <linearGradient id="melody" gradientUnits="userSpaceOnUse" x1="485" y1="900" x2="629" y2="202">
+      <stop stop-color="#0B73E6"/>
+      <stop offset="0.48" stop-color="#009EDF"/>
+      <stop offset="1" stop-color="#03CFC9"/>
+    </linearGradient>
+    <linearGradient id="silver" gradientUnits="userSpaceOnUse" x1="145" y1="800" x2="830" y2="134">
+      <stop stop-color="#91A0B0"/>
+      <stop offset="0.51" stop-color="#BFCBD6"/>
+      <stop offset="1" stop-color="#99A6B4"/>
     </linearGradient>
   </defs>
   <rect width="1024" height="1024" fill="white"/>
+  <path fill="none" stroke="url(#silver)" stroke-width="32" stroke-linecap="round" d="
+    M 114 576 C 185 455 281 475 356 350 S 518 248 595 127
+    M 145 694 C 231 562 346 579 440 449 S 646 308 739 165
+    M 210 808 C 292 676 412 655 533 524 S 779 354 884 201"/>
   <path fill="url(#melody)" d="
-    M 341 337 C 341 281 368 250 421 234 L 780 130 C 841 112 882 139 882 201
-    L 882 267 L 463 387 Q 435 395 435 426
-    L 435 739 C 435 827 356 895 250 895 C 176 895 126 855 126 793
-    C 126 702 212 651 320 631 Q 341 627 341 605 Z
-    M 841 246 L 882 236 L 882 657 C 882 747 804 808 700 808 C 625 808 574 768 574 707
-    C 574 623 647 567 767 544 Q 841 533 841 501 Z
-    M 751 245 L 786 242 Q 729 416 805 590 L 768 590 Q 692 410 751 245 Z
-    M 649 293 L 690 271 Q 590 417 735 592 L 688 610 Q 550 429 649 293 Z"/>
+    M 377 243 Q 367 166 442 191 C 549 227 661 253 791 266
+    Q 853 272 847 334 L 811 663 C 801 754 739 805 651 805
+    C 584 805 545 767 555 714 C 566 648 636 603 716 608
+    Q 734 609 736 588 L 752 421 Q 754 400 733 397
+    Q 622 380 493 345 Q 471 339 474 362 L 523 732
+    C 538 835 469 897 375 897 C 314 897 271 861 277 812
+    C 285 743 345 701 424 691 Q 440 689 437 670 Z"/>
 </svg>
