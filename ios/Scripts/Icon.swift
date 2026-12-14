@@ -1,11 +1,12 @@
-import AppKit
+import CoreGraphics
+import Foundation
+import ImageIO
 
 let file = URL(fileURLWithPath: CommandLine.arguments[1])
-let pixels = NSBitmapImageRep(bitmapDataPlanes: nil, pixelsWide: 1024, pixelsHigh: 1024,
-                             bitsPerSample: 8, samplesPerPixel: 3, hasAlpha: false, isPlanar: false,
-                             colorSpaceName: .deviceRGB, bytesPerRow: 0, bitsPerPixel: 0)!
-NSGraphicsContext.current = NSGraphicsContext(bitmapImageRep: pixels)
-let context = NSGraphicsContext.current!.cgContext
+guard let colors = CGColorSpace(name: CGColorSpace.sRGB),
+      let context = CGContext(data: nil, width: 1024, height: 1024, bitsPerComponent: 8,
+                              bytesPerRow: 4096, space: colors,
+                              bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue) else { exit(1) }
 context.setFillColor(red: 20/255, green: 99/255, blue: 83/255, alpha: 1)
 context.fill(CGRect(x: 0, y: 0, width: 1024, height: 1024))
 context.translateBy(x: 0, y: 1048)
@@ -20,5 +21,10 @@ context.addCurve(to: CGPoint(x: 30, y: 10), control1: CGPoint(x: 26, y: 34), con
 context.addCurve(to: CGPoint(x: 35, y: 31), control1: CGPoint(x: 34, y: 10), control2: CGPoint(x: 31, y: 31))
 context.addCurve(to: CGPoint(x: 40, y: 24), control1: CGPoint(x: 37, y: 31), control2: CGPoint(x: 38, y: 26))
 context.strokePath()
-let data = pixels.representation(using: .png, properties: [:])!
-if (try? Data(contentsOf: file)) != data { try data.write(to: file, options: .atomic) }
+let data = NSMutableData()
+guard let image = context.makeImage(),
+      let destination = CGImageDestinationCreateWithData(data, "public.png" as CFString, 1, nil) else { exit(1) }
+CGImageDestinationAddImage(destination, image, nil)
+guard CGImageDestinationFinalize(destination) else { exit(1) }
+let encoded = data as Data
+if (try? Data(contentsOf: file)) != encoded { try encoded.write(to: file, options: .atomic) }
