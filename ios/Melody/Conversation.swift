@@ -184,7 +184,7 @@ struct Bubble: View {
                         .textSelection(.enabled)
                         .lineSpacing(3)
                         .padding(.horizontal, 15).padding(.vertical, 11)
-                        .foregroundStyle(mine ? Color.white : .primary)
+                        .foregroundStyle(mine ? Color.melodyInk : .primary)
                         .background(mine ? Color.melodyFill : .paper, in: RoundedRectangle(cornerRadius: 17))
                     decision
                 }
@@ -279,7 +279,7 @@ struct Composer: View {
                     }
                 } label: {
                     Image(systemName: "arrow.up.circle.fill").font(.system(size: 35)).frame(width: 42, height: 42)
-                        .foregroundStyle(canSend ? Color.melody : Color.secondary.opacity(0.55))
+                        .foregroundStyle(canSend ? Color.melodyFill : Color.secondary.opacity(0.55))
                 }
                 #if os(macOS)
                 .keyboardShortcut(.return, modifiers: .command)

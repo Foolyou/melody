@@ -9,7 +9,8 @@ struct MelodyApp: App {
     init() {
         let segments = UISegmentedControl.appearance()
         segments.selectedSegmentTintColor = UIColor(named: "NoteBlue")
-        segments.setTitleTextAttributes([.foregroundColor: UIColor.white], for: .selected)
+        let ink = UIColor(named: "NoteInk") ?? .black
+        segments.setTitleTextAttributes([.foregroundColor: ink], for: .selected)
     }
     #endif
 
@@ -45,6 +46,7 @@ struct MelodyApp: App {
 extension Color {
     static let melody = Color("AccentColor")
     static let melodyFill = Color("NoteBlue")
+    static let melodyInk = Color("NoteInk")
     #if os(macOS)
     static let canvas = Color(nsColor: .windowBackgroundColor)
     static let paper = Color(nsColor: .controlBackgroundColor)
@@ -62,7 +64,7 @@ extension Color {
 
 extension View {
     func melodyPrimary() -> some View {
-        buttonStyle(.borderedProminent).tint(.melodyFill).foregroundStyle(.white)
+        buttonStyle(.borderedProminent).tint(.melodyFill).foregroundStyle(Color.melodyInk)
     }
 }
 

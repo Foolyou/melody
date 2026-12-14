@@ -16,11 +16,13 @@ final class ClientTests: XCTestCase {
             }
             XCTAssertEqual(alpha, 1, accuracy: 0.001)
         }
-        let blue: [CGFloat] = [0, 114, 186]
-        try check("AccentColor", .light, blue)
-        try check("AccentColor", .dark, [4, 191, 220])
-        try check("NoteBlue", .light, blue)
-        try check("NoteBlue", .dark, blue)
+        let blue: [CGFloat] = [0, 157, 212]
+        try check("AccentColor", .light, [0, 118, 169])
+        try check("AccentColor", .dark, blue)
+        for style in [UIUserInterfaceStyle.light, .dark] {
+            try check("NoteBlue", style, blue)
+            try check("NoteInk", style, [0, 36, 64])
+        }
     }
 
     func testRoutingSurvivesLockAndStopsUsingAChangedRelay() throws {

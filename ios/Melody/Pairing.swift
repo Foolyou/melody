@@ -86,7 +86,7 @@ struct Pairing: View {
                             Task { await store.pair(payload) }
                         } label: {
                             HStack {
-                                if store.busy { ProgressView().tint(.white) }
+                                if store.busy { ProgressView().tint(.melodyInk) }
                                 Text(store.busy ? "正在核验身份…" : "核验并配对").fontWeight(.semibold)
                             }.frame(maxWidth: .infinity).padding(.vertical, 7)
                         }

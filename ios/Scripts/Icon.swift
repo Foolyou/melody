@@ -41,21 +41,20 @@ func render(_ size: Int, mac: Bool, name: String) throws {
             fatalError("Incorrect color in \(name) at \(x),\(y): \(r),\(g),\(b)")
         }
     }
-    let blue = (0, 114, 186)
-    let cyan = (4, 191, 220)
-    let eye = (0, 58, 97)
+    let blue = (0, 157, 212)
+    let eye = (0, 36, 64)
     check(0.31, 0.75, blue, tolerance: size < 32 ? 68 : 18)
     check(0.66, 0.64, blue, tolerance: size < 32 ? 68 : 18)
     if size >= 32 {
         check(0.469, 0.261, eye, tolerance: size < 64 ? 65 : 18)
         check(0.608, 0.287, eye, tolerance: size < 64 ? 65 : 18)
-        check(0.54, 0.275, cyan, tolerance: size < 64 ? 36 : 18)
+        check(0.54, 0.275, blue, tolerance: size < 64 ? 36 : 18)
     }
     if size >= 128 {
-        check(0.38, 0.21, cyan)
-        check(0.74, 0.331, cyan)
-        check(0.37, 0.53, blue)
-        check(0.75, 0.47, blue)
+        for y in 22...54 {
+            check(0.37, CGFloat(y) / 100, blue)
+            check(0.75, CGFloat(y + 6) / 100, blue)
+        }
         for (x, y) in [(14, 15), (25, 44), (25, 57), (54, 12), (70, 17), (86, 21), (50, 51)] {
             check(CGFloat(x) / 100, CGFloat(y) / 100, (255, 255, 255), tolerance: 1)
         }
