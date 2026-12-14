@@ -29,7 +29,7 @@ xcrun simctl bootstatus "$udid" -b >/dev/null
 echo "Testing native iOS app against an isolated service"
 start_service
 run_xcode test -configuration Debug -destination "platform=iOS Simulator,id=$udid" -derivedDataPath "$sandbox/Simulator" -parallel-testing-enabled NO -enableCodeCoverage NO -resultBundlePath "$sandbox/Test.xcresult" MELODY_SIMULATOR_FIXTURE="$fixture" 'SWIFT_ACTIVE_COMPILATION_CONDITIONS=DEBUG MELODY_TEST'
-xcrun xcresulttool get test-results summary --path "$sandbox/Test.xcresult" | python3 -c 'import json,sys; s=json.load(sys.stdin); count=s["passedTests"]; print("XCTest passed:",count); assert s["failedTests"]==0 and count>=5 and s["skippedTests"]==0'
+xcrun xcresulttool get test-results summary --path "$sandbox/Test.xcresult" | python3 -c 'import json,sys; s=json.load(sys.stdin); count=s["passedTests"]; print("XCTest passed:",count); assert s["failedTests"]==0 and count>=7 and s["skippedTests"]==0'
 xcrun xcresulttool export attachments --path "$sandbox/Test.xcresult" --output-path "$sandbox/attachments" >/dev/null
 python3 ios/Scripts/screens.py "$sandbox/attachments" "$out"
 

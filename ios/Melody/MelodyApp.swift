@@ -5,6 +5,14 @@ struct MelodyApp: App {
     @State private var store = Store()
     @Environment(\.scenePhase) private var phase
 
+    #if os(iOS)
+    init() {
+        let segments = UISegmentedControl.appearance()
+        segments.selectedSegmentTintColor = UIColor(named: "NoteBlue")
+        segments.setTitleTextAttributes([.foregroundColor: UIColor.white], for: .selected)
+    }
+    #endif
+
     var body: some Scene {
         #if os(macOS)
         Window("Melody", id: "workspace") {
@@ -35,30 +43,27 @@ struct MelodyApp: App {
 }
 
 extension Color {
-    static let pine = Color(red: 0.078, green: 0.388, blue: 0.325)
+    static let melody = Color("AccentColor")
+    static let melodyFill = Color("NoteBlue")
     #if os(macOS)
-    static let melody = Color(nsColor: NSColor(name: nil) { appearance in
-        appearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua ?
-            NSColor(srgbRed: 0.41, green: 0.86, blue: 0.72, alpha: 1) :
-            NSColor(srgbRed: 0.065, green: 0.38, blue: 0.31, alpha: 1)
-    })
     static let canvas = Color(nsColor: .windowBackgroundColor)
     static let paper = Color(nsColor: .controlBackgroundColor)
     static let unreadBorder = Color(nsColor: .textBackgroundColor)
     static let amber = Color(nsColor: .systemOrange)
     #else
     static let unreadBorder = Color(uiColor: .systemBackground)
-    static let melody = Color(uiColor: UIColor { traits in
-        traits.userInterfaceStyle == .dark ?
-        UIColor(red: 0.41, green: 0.86, blue: 0.72, alpha: 1) :
-        UIColor(red: 0.065, green: 0.38, blue: 0.31, alpha: 1)
-    })
     static let canvas = Color(uiColor: .systemGroupedBackground)
     static let paper = Color(uiColor: .secondarySystemGroupedBackground)
     static let amber = Color(uiColor: UIColor { traits in
         traits.userInterfaceStyle == .dark ? .systemOrange : UIColor(red: 0.64, green: 0.35, blue: 0.045, alpha: 1)
     })
     #endif
+}
+
+extension View {
+    func melodyPrimary() -> some View {
+        buttonStyle(.borderedProminent).tint(.melodyFill).foregroundStyle(.white)
+    }
 }
 
 struct Mark: View {
@@ -149,7 +154,7 @@ struct ConnectionProblem: View {
             Button("重新连接") {
                 if !store.ready { store.suspend(); store.activate() }
                 else { Task { await store.refresh() } }
-            }.buttonStyle(.borderedProminent)
+            }.melodyPrimary()
             if store.hasBothRoutes {
                 if store.mode != .auto { Button("自动选择连接") { store.chooseRoute(.auto) } }
                 if store.remote {

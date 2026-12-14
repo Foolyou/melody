@@ -149,7 +149,7 @@ struct Inbox: View {
                         Button(space.nodes.isEmpty ? "查看设备" : "新建会话") {
                             if space.nodes.isEmpty { store.page = .settings }
                             else { store.editor = .create("") }
-                        }.buttonStyle(.borderedProminent)
+                        }.melodyPrimary()
                     }
                 }.listRowSeparator(.hidden)
             }
@@ -218,9 +218,8 @@ struct PhaseText: View {
     private var color: Color {
         switch phase {
         case .input, .approval, .queued, .unknown: .amber
-        case .running, .delivered: .blue
+        case .running, .delivered: .melody
         case .blocked, .failed: .red
-        case .completed: .melody
         default: .secondary
         }
     }
@@ -340,7 +339,7 @@ struct Bots: View {
                     Text("为不同项目保留背景和决定，用主 Bot 统一调度。")
                 } actions: {
                     if owner {
-                        Button("新建 Bot") { store.editor = .bot(nil) }.buttonStyle(.borderedProminent)
+                        Button("新建 Bot") { store.editor = .bot(nil) }.melodyPrimary()
                     }
                 }
             }

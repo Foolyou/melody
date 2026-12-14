@@ -73,7 +73,7 @@ struct DecisionCard: View {
                 Button(approval) {
                     if input { submit(true) } else { confirm = true }
                 }
-                .buttonStyle(.borderedProminent).disabled(!complete)
+                .melodyPrimary().disabled(!complete)
                 .accessibilityIdentifier("approve")
             }.controlSize(.large)
         }

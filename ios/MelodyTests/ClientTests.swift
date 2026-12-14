@@ -1,8 +1,28 @@
 import XCTest
 import Security
+import UIKit
 @testable import Melody
 
 final class ClientTests: XCTestCase {
+    @MainActor
+    func testNoteColorsInLightAndDarkMode() throws {
+        func check(_ swatch: String, _ style: UIUserInterfaceStyle, _ rgb: [CGFloat]) throws {
+            let named = try XCTUnwrap(UIColor(named: swatch))
+            let color = named.resolvedColor(with: UITraitCollection(userInterfaceStyle: style))
+            var red: CGFloat = 0, green: CGFloat = 0, blue: CGFloat = 0, alpha: CGFloat = 0
+            XCTAssertTrue(color.getRed(&red, green: &green, blue: &blue, alpha: &alpha))
+            for (actual, expected) in zip([red, green, blue], rgb) {
+                XCTAssertEqual(actual * 255, expected, accuracy: 1, swatch)
+            }
+            XCTAssertEqual(alpha, 1, accuracy: 0.001)
+        }
+        let blue: [CGFloat] = [0, 114, 186]
+        try check("AccentColor", .light, blue)
+        try check("AccentColor", .dark, [4, 191, 220])
+        try check("NoteBlue", .light, blue)
+        try check("NoteBlue", .dark, blue)
+    }
+
     func testRoutingSurvivesLockAndStopsUsingAChangedRelay() throws {
         var saved = Profile(credential: Data(), remote: true)
         XCTAssertEqual(saved.mode, .relay)

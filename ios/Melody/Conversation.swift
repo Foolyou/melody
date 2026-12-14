@@ -185,7 +185,7 @@ struct Bubble: View {
                         .lineSpacing(3)
                         .padding(.horizontal, 15).padding(.vertical, 11)
                         .foregroundStyle(mine ? Color.white : .primary)
-                        .background(mine ? Color.pine : .paper, in: RoundedRectangle(cornerRadius: 17))
+                        .background(mine ? Color.melodyFill : .paper, in: RoundedRectangle(cornerRadius: 17))
                     decision
                 }
                 if !mine { Spacer(minLength: 20) }
@@ -213,6 +213,9 @@ struct Composer: View {
             job.mode != "history" && job.mode != "check"
     }
     private var allowed: Bool { !session.phase.active || steer }
+    private var canSend: Bool {
+        store.canAct && allowed && !draft.trimmed.isEmpty && draft.utf16.count <= 16000
+    }
     private var prompt: String {
         if !allowed { return "等待当前操作完成" }
         if steer { return "补充当前任务的要求" }
@@ -276,6 +279,7 @@ struct Composer: View {
                     }
                 } label: {
                     Image(systemName: "arrow.up.circle.fill").font(.system(size: 35)).frame(width: 42, height: 42)
+                        .foregroundStyle(canSend ? Color.melody : Color.secondary.opacity(0.55))
                 }
                 #if os(macOS)
                 .keyboardShortcut(.return, modifiers: .command)
@@ -283,7 +287,7 @@ struct Composer: View {
                 #endif
                 .accessibilityLabel(steer ? "追加要求" : "发送")
                 .accessibilityIdentifier("send")
-                .disabled(!store.canAct || !allowed || draft.trimmed.isEmpty || draft.utf16.count > 16000)
+                .disabled(!canSend)
             }
         }
         #if os(macOS)

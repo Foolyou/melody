@@ -142,9 +142,9 @@ struct MacWorkspace: View {
                 } actions: {
                     if !space.nodes.isEmpty {
                         Button("新建会话") { store.editor = .create("") }
-                            .buttonStyle(.borderedProminent).disabled(!store.canAct)
+                            .melodyPrimary().disabled(!store.canAct)
                     } else {
-                        Button("查看执行设备") { store.page = .settings }.buttonStyle(.borderedProminent)
+                        Button("查看执行设备") { store.page = .settings }.melodyPrimary()
                     }
                     if count > 0 { Button("查看待办") { store.page = .pending } }
                 }

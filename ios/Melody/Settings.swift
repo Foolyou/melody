@@ -129,7 +129,7 @@ struct ClientRow: View {
             if current.owner && client.id != current.id {
                 HStack {
                     if client.pending == true {
-                        Button("核对指纹") { verify = true }.buttonStyle(.borderedProminent)
+                        Button("核对指纹") { verify = true }.melodyPrimary()
                     }
                     Button("撤销访问", role: .destructive) { revoke = true }.buttonStyle(.bordered)
                 }.disabled(!store.canAct)

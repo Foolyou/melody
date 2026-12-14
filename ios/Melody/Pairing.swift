@@ -94,7 +94,7 @@ struct Pairing: View {
                         .keyboardShortcut(.defaultAction)
                         #endif
                         .accessibilityIdentifier("pair")
-                        .buttonStyle(.borderedProminent).controlSize(.large).tint(.pine).foregroundStyle(.white)
+                        .melodyPrimary().controlSize(.large)
                         .disabled(store.busy || address.trimmed.isEmpty || code.count != 10 || !validPin || name.trimmed.isEmpty)
                         Label("指纹与连接核验通过后才会发送配对码。", systemImage: "lock.shield")
                             .font(.footnote).foregroundStyle(.secondary)

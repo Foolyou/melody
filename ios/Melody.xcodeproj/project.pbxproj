@@ -249,6 +249,7 @@
 				PRODUCT_NAME = "$(TARGET_NAME)";
 				PRODUCT_BUNDLE_IDENTIFIER = app.melody.ios;
 				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
+				ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME = AccentColor;
 				INFOPLIST_KEY_CFBundleDisplayName = Melody;
 				INFOPLIST_KEY_NSLocalNetworkUsageDescription = "连接你指定的电脑以配对设备、跟进项目并处理审批。";
 				INFOPLIST_KEY_UIApplicationSceneManifest_Generation = YES;
@@ -290,6 +291,7 @@
 				PRODUCT_NAME = "$(TARGET_NAME)";
 				PRODUCT_BUNDLE_IDENTIFIER = app.melody.ios;
 				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
+				ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME = AccentColor;
 				INFOPLIST_KEY_CFBundleDisplayName = Melody;
 				INFOPLIST_KEY_NSLocalNetworkUsageDescription = "连接你指定的电脑以配对设备、跟进项目并处理审批。";
 				INFOPLIST_KEY_UIApplicationSceneManifest_Generation = YES;
@@ -850,6 +852,7 @@
 				ENABLE_OUTGOING_NETWORK_CONNECTIONS = YES;
 				ENABLE_HARDENED_RUNTIME = YES;
 				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
+				ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME = AccentColor;
 				INFOPLIST_KEY_CFBundleDisplayName = Melody;
 				INFOPLIST_KEY_NSLocalNetworkUsageDescription = "连接你指定的协调端以配对设备、跟进项目并处理审批。";
 				INFOPLIST_KEY_LSApplicationCategoryType = "public.app-category.productivity";
@@ -880,6 +883,7 @@
 				ENABLE_OUTGOING_NETWORK_CONNECTIONS = YES;
 				ENABLE_HARDENED_RUNTIME = YES;
 				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
+				ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME = AccentColor;
 				INFOPLIST_KEY_CFBundleDisplayName = Melody;
 				INFOPLIST_KEY_NSLocalNetworkUsageDescription = "连接你指定的协调端以配对设备、跟进项目并处理审批。";
 				INFOPLIST_KEY_LSApplicationCategoryType = "public.app-category.productivity";
