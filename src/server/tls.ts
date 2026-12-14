@@ -1,10 +1,11 @@
-import { X509Certificate } from 'node:crypto'
+import { createPrivateKey, X509Certificate } from 'node:crypto'
 import { existsSync, readFileSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { isIP } from 'node:net'
 import { generate } from 'selfsigned'
 import { requireThat } from '../errors.js'
 import { ensureDir, hash } from '../storage.js'
+import { protectManagedKey, writePrivate } from '../private-files.js'
 
 export async function tlsFiles(
   dir: string,
@@ -30,7 +31,9 @@ export async function tlsFiles(
       keyFile = join(dir, name + '.key')
     }
   }
-  if (!customCert && !customKey && !existsSync(certFile) && !existsSync(keyFile)) {
+  const managed = !customCert && !customKey
+  const create = managed && !existsSync(certFile) && !existsSync(keyFile)
+  if (create) {
     const generated = await generate([{ name: 'commonName', value: 'Melody' }], {
       algorithm: 'sha384',
       keyType: 'ec',
@@ -50,7 +53,7 @@ export async function tlsFiles(
         },
       ],
     })
-    writeFileSync(keyFile, generated.private, { mode: 0o600, flag: 'wx' })
+    writePrivate(keyFile, generated.private)
     writeFileSync(certFile, generated.cert, { mode: 0o644, flag: 'wx' })
   }
   const cert = readFileSync(certFile)
@@ -60,6 +63,8 @@ export async function tlsFiles(
     certificate.validFromDate.getTime() <= Date.now() && certificate.validToDate.getTime() > Date.now(),
     '证书不在有效期，请核对证书和系统时间',
   )
+  requireThat(certificate.checkPrivateKey(createPrivateKey(key)), '证书和私钥不匹配')
+  if (managed && !create) protectManagedKey(keyFile)
   const fingerprint = certificate.fingerprint256
   return { cert, key, fingerprint, certFile }
 }

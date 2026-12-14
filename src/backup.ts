@@ -2,6 +2,7 @@ import { existsSync, lstatSync, readFileSync, realpathSync, writeFileSync } from
 import { dirname, join, resolve } from 'node:path'
 import { CompactEncrypt, compactDecrypt } from 'jose'
 import { Failure, requireThat } from './errors.js'
+import { prepareState } from './private-files.js'
 import type { Space } from './model.js'
 import { active } from './model.js'
 import { newKey, readKey, Vault } from './storage.js'
@@ -148,6 +149,7 @@ export async function restore(root: string, archive: string, keyFile: string, st
     '请恢复到全新的状态目录，另行指定密钥时也须使用新文件',
   )
   const { time, spaces } = await decode(archive, keyFile)
+  prepareState(root)
   const db = new Vault(join(root, 'server'), storageKey, true)
   try {
     new Registry(db).restore(spaces)

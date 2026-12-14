@@ -9,6 +9,7 @@ import { fileURLToPath } from 'node:url'
 import { startRelay } from './relay/http.js'
 import { ensureDir, keyDirectory, Vault, readKey, newKey } from './storage.js'
 import { messageOf, requireThat } from './errors.js'
+import { prepareState } from './private-files.js'
 import { requireSafe } from './guard.js'
 import { startServer } from './server/http.js'
 import { serverInfo, stopServer } from './server/local.js'
@@ -97,7 +98,7 @@ function managerConfig() {
     requireThat(split > 0 && value.slice(split + 1) && !(name in roots), '需要唯一代号和本机目录')
     roots[name] = resolve(value.slice(split + 1))
   }
-  if (!Object.keys(roots).length) roots.inbox = ensureDir(join(root, 'inbox'))
+  if (!Object.keys(roots).length) roots.inbox = join(root, 'inbox')
   const tags: string[] = []
   const probes: Record<string, string> = {}
   for (const value of values.capability ?? []) {
@@ -248,6 +249,7 @@ async function main() {
       '中继需独立的 --state 和 --relay-key-file，不接受项目、模型或执行配置',
     )
     requireThat(!existsSync(serverDir) && !existsSync(agentDir), '不能复用协调端或执行端的数据目录')
+    prepareState(root)
     const access = existsSync(file) ? readKey(file, 'relay') : newKey(file, 'relay')
     const relay = await startRelay({
       access,
@@ -277,6 +279,8 @@ async function main() {
   requireSafe(values.name)
   requireThat(values.name.toLowerCase() !== hostname().toLowerCase(), '请使用设备别名')
   const managerOptions = action === 'server' ? undefined : managerConfig()
+  prepareState(root)
+  if (managerOptions && !values.project?.length) ensureDir(managerOptions.roots.inbox!)
   let server
   if (action !== 'manager') {
     server = await startServer({

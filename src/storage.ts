@@ -6,18 +6,11 @@ import {
   randomBytes,
   randomUUID,
 } from 'node:crypto'
-import {
-  existsSync,
-  lstatSync,
-  mkdirSync,
-  readFileSync,
-  realpathSync,
-  renameSync,
-  writeFileSync,
-} from 'node:fs'
+import { existsSync, lstatSync, mkdirSync, readFileSync, realpathSync, renameSync } from 'node:fs'
 import { basename, dirname, isAbsolute, join, parse, relative, resolve, sep } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
 import { Failure, requireThat } from './errors.js'
+import { protectManagedKey, writePrivate } from './private-files.js'
 
 export const id = () => randomUUID()
 export const ticket = () => randomBytes(32).toString('base64url')
@@ -54,8 +47,13 @@ export function newKey(path: string, purpose: Purpose = 'storage') {
   requireThat(!existsSync(path), '密钥已存在，请使用新的文件')
   const header = prefix(purpose)
   const raw = Buffer.concat([header, randomBytes(32)])
-  writeFileSync(path, raw, { flag: 'wx', mode: 0o600, flush: true })
-  return raw.subarray(header.length)
+  try {
+    writePrivate(path, raw)
+    return raw.subarray(header.length)
+  } catch (error) {
+    raw.fill(0)
+    throw error
+  }
 }
 
 export function keyDirectory(dir: string) {
@@ -81,7 +79,8 @@ function keyFor(dir: string, explicit: string | undefined, existing: boolean) {
     renameSync(old, path)
   }
   requireThat(!existing || existsSync(path), '缺少原存储密钥，请先恢复密钥文件')
-  return existsSync(path) ? readKey(path) : newKey(path)
+  const key = existsSync(path) ? readKey(path) : newKey(path)
+  return { key, managed: !explicit && existing ? path : undefined }
 }
 
 const suite = 'melody/v1/HKDF-SHA384/A256GCM'
@@ -131,7 +130,8 @@ export class Vault {
     let db: DatabaseSync | undefined
     let root: Buffer | undefined
     try {
-      root = keyFor(dir, keyFile, existsSync(file))
+      const source = keyFor(dir, keyFile, existsSync(file))
+      root = source.key
       this.db = db = new DatabaseSync(file)
       this.db.exec(`
       PRAGMA journal_mode=WAL;
@@ -140,6 +140,7 @@ export class Vault {
       CREATE TABLE IF NOT EXISTS records (id TEXT PRIMARY KEY, payload BLOB NOT NULL) STRICT;
     `)
       this.key = this.open(root)
+      if (source.managed) protectManagedKey(source.managed)
     } catch (error) {
       db?.close()
       this.lock?.close()
