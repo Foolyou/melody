@@ -15,7 +15,7 @@ ios/build/
 *.p8
 *.profraw
 *.profdata
-/ios/Melody/Assets.xcassets/AppIcon.appiconset/AppIcon.png
+/ios/Melody/Assets.xcassets/AppIcon.appiconset/*.png
 **/Synthetic.json
 **/*.xcodeproj/project.xcworkspace/
 **/*.xcodeproj/xcshareddata/xcodecloud/

@@ -1,0 +1,19 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="0 0 1024 1024">
+  <defs>
+    <linearGradient id="melody" gradientUnits="userSpaceOnUse" x1="395" y1="905" x2="600" y2="125">
+      <stop stop-color="#0872E8"/>
+      <stop offset="0.47" stop-color="#00A6E4"/>
+      <stop offset="1" stop-color="#03D1C9"/>
+    </linearGradient>
+  </defs>
+  <rect width="1024" height="1024" fill="white"/>
+  <path fill="url(#melody)" d="
+    M 341 337 C 341 281 368 250 421 234 L 780 130 C 841 112 882 139 882 201
+    L 882 267 L 463 387 Q 435 395 435 426
+    L 435 739 C 435 827 356 895 250 895 C 176 895 126 855 126 793
+    C 126 702 212 651 320 631 Q 341 627 341 605 Z
+    M 841 246 L 882 236 L 882 657 C 882 747 804 808 700 808 C 625 808 574 768 574 707
+    C 574 623 647 567 767 544 Q 841 533 841 501 Z
+    M 751 245 L 786 242 Q 729 416 805 590 L 768 590 Q 692 410 751 245 Z
+    M 649 293 L 690 271 Q 590 417 735 592 L 688 610 Q 550 429 649 293 Z"/>
+</svg>

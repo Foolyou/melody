@@ -33,26 +33,14 @@ extension Color {
     })
 }
 
-struct Wave: Shape {
-    func path(in rect: CGRect) -> Path {
-        var p = Path()
-        p.move(to: CGPoint(x: 8, y: 27))
-        p.addCurve(to: CGPoint(x: 16, y: 15), control1: CGPoint(x: 12, y: 27), control2: CGPoint(x: 12, y: 15))
-        p.addCurve(to: CGPoint(x: 22, y: 34), control1: CGPoint(x: 20, y: 15), control2: CGPoint(x: 18, y: 34))
-        p.addCurve(to: CGPoint(x: 30, y: 10), control1: CGPoint(x: 26, y: 34), control2: CGPoint(x: 26, y: 10))
-        p.addCurve(to: CGPoint(x: 35, y: 31), control1: CGPoint(x: 34, y: 10), control2: CGPoint(x: 31, y: 31))
-        p.addCurve(to: CGPoint(x: 40, y: 24), control1: CGPoint(x: 37, y: 31), control2: CGPoint(x: 38, y: 26))
-        return p.applying(CGAffineTransform(scaleX: rect.width / 48, y: rect.height / 48))
-    }
-}
-
 struct Mark: View {
     var size: CGFloat = 48
     var body: some View {
-        Wave().stroke(Color(red: 0.976, green: 1, blue: 0.922),
-                      style: StrokeStyle(lineWidth: size * 0.073, lineCap: .round))
+        Image("MelodyMark")
+            .renderingMode(.original)
+            .resizable()
             .frame(width: size, height: size)
-            .background(Color.pine, in: RoundedRectangle(cornerRadius: size * 0.29, style: .continuous))
+            .clipShape(RoundedRectangle(cornerRadius: size * 0.23, style: .continuous))
             .accessibilityHidden(true)
     }
 }

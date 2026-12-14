@@ -127,10 +127,21 @@
 			files = ();
 			inputPaths = (
 				"$(SRCROOT)/Scripts/Icon.swift",
+				"$(SRCROOT)/Melody/Assets.xcassets/MelodyMark.imageset/Note.svg",
 				"$(SRCROOT)/Scripts/assets.sh",
 			);
 			outputPaths = (
 				"$(SRCROOT)/Melody/Assets.xcassets/AppIcon.appiconset/AppIcon.png",
+				"$(SRCROOT)/Melody/Assets.xcassets/AppIcon.appiconset/Mac-16.png",
+				"$(SRCROOT)/Melody/Assets.xcassets/AppIcon.appiconset/Mac-16-2x.png",
+				"$(SRCROOT)/Melody/Assets.xcassets/AppIcon.appiconset/Mac-32.png",
+				"$(SRCROOT)/Melody/Assets.xcassets/AppIcon.appiconset/Mac-32-2x.png",
+				"$(SRCROOT)/Melody/Assets.xcassets/AppIcon.appiconset/Mac-128.png",
+				"$(SRCROOT)/Melody/Assets.xcassets/AppIcon.appiconset/Mac-128-2x.png",
+				"$(SRCROOT)/Melody/Assets.xcassets/AppIcon.appiconset/Mac-256.png",
+				"$(SRCROOT)/Melody/Assets.xcassets/AppIcon.appiconset/Mac-256-2x.png",
+				"$(SRCROOT)/Melody/Assets.xcassets/AppIcon.appiconset/Mac-512.png",
+				"$(SRCROOT)/Melody/Assets.xcassets/AppIcon.appiconset/Mac-512-2x.png",
 			);
 			name = "Render app icon";
 			runOnlyForDeploymentPostprocessing = 0;

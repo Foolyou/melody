@@ -1,30 +1,67 @@
-import CoreGraphics
-import Foundation
+import AppKit
 import ImageIO
 
-let file = URL(fileURLWithPath: CommandLine.arguments[1])
-guard let colors = CGColorSpace(name: CGColorSpace.sRGB),
-      let context = CGContext(data: nil, width: 1024, height: 1024, bitsPerComponent: 8,
-                              bytesPerRow: 4096, space: colors,
-                              bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue) else { exit(1) }
-context.setFillColor(red: 20/255, green: 99/255, blue: 83/255, alpha: 1)
-context.fill(CGRect(x: 0, y: 0, width: 1024, height: 1024))
-context.translateBy(x: 0, y: 1048)
-context.scaleBy(x: 1024/48, y: -1024/48)
-context.setLineWidth(3.5)
-context.setLineCap(.round)
-context.setStrokeColor(red: 249/255, green: 1, blue: 235/255, alpha: 1)
-context.move(to: CGPoint(x: 8, y: 27))
-context.addCurve(to: CGPoint(x: 16, y: 15), control1: CGPoint(x: 12, y: 27), control2: CGPoint(x: 12, y: 15))
-context.addCurve(to: CGPoint(x: 22, y: 34), control1: CGPoint(x: 20, y: 15), control2: CGPoint(x: 18, y: 34))
-context.addCurve(to: CGPoint(x: 30, y: 10), control1: CGPoint(x: 26, y: 34), control2: CGPoint(x: 26, y: 10))
-context.addCurve(to: CGPoint(x: 35, y: 31), control1: CGPoint(x: 34, y: 10), control2: CGPoint(x: 31, y: 31))
-context.addCurve(to: CGPoint(x: 40, y: 24), control1: CGPoint(x: 37, y: 31), control2: CGPoint(x: 38, y: 26))
-context.strokePath()
-let data = NSMutableData()
-guard let image = context.makeImage(),
-      let destination = CGImageDestinationCreateWithData(data, "public.png" as CFString, 1, nil) else { exit(1) }
-CGImageDestinationAddImage(destination, image, nil)
-guard CGImageDestinationFinalize(destination) else { exit(1) }
-let encoded = data as Data
-if (try? Data(contentsOf: file)) != encoded { try encoded.write(to: file, options: .atomic) }
+let catalog = URL(fileURLWithPath: CommandLine.arguments[1], isDirectory: true)
+let output = catalog.appendingPathComponent("AppIcon.appiconset", isDirectory: true)
+guard let mark = NSImage(contentsOf: catalog.appendingPathComponent("MelodyMark.imageset/Note.svg")),
+      let colors = CGColorSpace(name: CGColorSpace.sRGB) else { exit(1) }
+
+func render(_ size: Int, mac: Bool, name: String) throws {
+    let alpha: CGImageAlphaInfo = mac ? .premultipliedLast : .noneSkipLast
+    guard let context = CGContext(data: nil, width: size, height: size, bitsPerComponent: 8,
+                                  bytesPerRow: size * 4, space: colors,
+                                  bitmapInfo: alpha.rawValue) else { exit(1) }
+    let side = CGFloat(size)
+    let canvas = CGRect(x: 0, y: 0, width: side, height: side)
+    let inset = mac ? round(side * 0.1) : 0
+    let tile = canvas.insetBy(dx: inset, dy: inset)
+    context.clear(canvas)
+    if mac {
+        let radius = tile.width * 0.222
+        let shape = CGPath(roundedRect: tile, cornerWidth: radius, cornerHeight: radius, transform: nil)
+        context.saveGState()
+        context.setShadow(offset: CGSize(width: 0, height: -0.012 * side), blur: side * 0.03,
+                          color: CGColor(gray: 0, alpha: 0.23))
+        context.setFillColor(CGColor(gray: 1, alpha: 1))
+        context.addPath(shape)
+        context.fillPath()
+        context.restoreGState()
+        context.addPath(shape)
+        context.clip()
+    }
+    context.interpolationQuality = .high
+    NSGraphicsContext.saveGraphicsState()
+    NSGraphicsContext.current = NSGraphicsContext(cgContext: context, flipped: false)
+    mark.draw(in: tile, from: .zero, operation: .sourceOver, fraction: 1)
+    NSGraphicsContext.restoreGraphicsState()
+    guard let pixels = context.data?.assumingMemoryBound(to: UInt8.self) else { exit(1) }
+    func rgb(_ x: CGFloat, _ y: CGFloat) -> (Int, Int, Int) {
+        let pos = (size * Int(inset + tile.height * y) + Int(inset + tile.width * x)) * 4
+        return (Int(pixels[pos]), Int(pixels[pos + 1]), Int(pixels[pos + 2]))
+    }
+    let (r, g, b) = rgb(0.29, 0.75)
+    guard r < 90 && g > 65 && b > 175 else { fatalError("Missing blue note in \(name)") }
+    if size >= 128 {
+        let (red, green, blue) = rgb(0.77, 0.21)
+        guard red < 65 && green > 145 && blue > 160, rgb(0.14, 0.15) == (255, 255, 255) else {
+            fatalError("Incorrect cyan or white in \(name)")
+        }
+        let strings = (54...90).map { rgb(CGFloat($0) / 100, 0.42).0 < 120 }
+        let count = zip(strings, strings.dropFirst()).filter { !$0.0 && $0.1 }.count
+        guard count == 3 else { fatalError("Missing note strings in \(name)") }
+    }
+    guard let image = context.makeImage() else { exit(1) }
+    let data = NSMutableData()
+    guard let destination = CGImageDestinationCreateWithData(data, "public.png" as CFString, 1, nil) else { exit(1) }
+    CGImageDestinationAddImage(destination, image, nil)
+    guard CGImageDestinationFinalize(destination) else { exit(1) }
+    let file = output.appendingPathComponent(name)
+    let encoded = data as Data
+    if (try? Data(contentsOf: file)) != encoded { try encoded.write(to: file, options: .atomic) }
+}
+
+try render(1024, mac: false, name: "AppIcon.png")
+for points in [16, 32, 128, 256, 512] {
+    try render(points, mac: true, name: "Mac-\(points).png")
+    try render(points * 2, mac: true, name: "Mac-\(points)-2x.png")
+}
