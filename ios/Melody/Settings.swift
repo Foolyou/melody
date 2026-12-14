@@ -5,6 +5,7 @@ struct Settings: View {
     let board: Snapshot
     @State private var logout = false
     var space: Workspace { board.space }
+    var connectionLabel: String { store.online ? (store.remote ? "中继连接" : "直连") : "未连接" }
     var body: some View {
         List {
             Section("当前空间") {
@@ -15,6 +16,26 @@ struct Settings: View {
                 }
                 if space.strict {
                     Text("严格隔离已开启。无法确认执行环境隔离时，任务会被阻止。").font(.footnote).foregroundStyle(.secondary)
+                }
+            }
+            Section("连接与身份") {
+                LabeledContent("当前连接", value: connectionLabel)
+                    .accessibilityElement(children: .ignore)
+                    .accessibilityLabel("当前连接")
+                    .accessibilityValue(connectionLabel)
+                    .accessibilityIdentifier("current-route")
+                if store.hasBothRoutes {
+                    Picker("连接方式", selection: Binding(get: { store.mode }, set: { store.chooseRoute($0) })) {
+                        ForEach(RouteMode.allCases, id: \.self) { route in
+                            Text(route.label).tag(route)
+                        }
+                    }
+                    .pickerStyle(.segmented)
+                    .disabled(store.busy)
+                    .accessibilityIdentifier("route")
+                    if store.mode == .auto && !store.relayChanged {
+                        Text("优先直连，不可达时自动使用中继。").font(.footnote).foregroundStyle(.secondary)
+                    }
                 }
             }
             Section("执行设备") {
@@ -45,21 +66,7 @@ struct Settings: View {
                     Button("邀请客户端加入此空间", systemImage: "person.badge.plus") { store.editor = .invite(false) }
                 }
             }
-            Section("连接与身份") {
-                LabeledContent("当前连接", value: store.online ? (store.remote ? "中继连接" : "直连") : "未连接")
-                if store.hasBothRoutes {
-                    Picker("连接方式", selection: Binding(get: { store.mode }, set: { store.chooseRoute($0) })) {
-                        ForEach(RouteMode.allCases, id: \.self) { route in
-                            Text(route.label).tag(route)
-                        }
-                    }
-                    .pickerStyle(.segmented)
-                    .disabled(store.busy)
-                    .accessibilityIdentifier("route")
-                    if store.mode == .auto && !store.relayChanged {
-                        Text("优先直连，不可达时自动使用中继。").font(.footnote).foregroundStyle(.secondary)
-                    }
-                }
+            Section("身份与回执") {
                 if !store.server.isEmpty {
                     LabeledContent("直连地址", value: store.server).font(.subheadline).privacySensitive()
                 }

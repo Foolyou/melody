@@ -9,6 +9,7 @@ final class MobileTests: XCTestCase {
         app.launchArguments = ["-AppleLanguages", "(zh-Hans)", "-AppleLocale", "zh_CN"]
         app.launch()
         func artifact(_ label: String) {
+            XCTAssertFalse(app.descendants(matching: .any).matching(identifier: "current-route").firstMatch.exists)
             XCTAssertFalse(app.segmentedControls["route"].exists)
             XCTAssertFalse(app.buttons["logout"].exists)
             let image = XCTAttachment(data: XCUIScreen.main.screenshot().pngRepresentation, uniformTypeIdentifier: "public.png")
@@ -95,11 +96,20 @@ final class MobileTests: XCTestCase {
         app.launch()
         expect(inbox, "restored")
         tap(app.tabBars.buttons["管理"], "settings")
-        let strategy = app.segmentedControls["route"]
-        expect(strategy, "connection modes")
-        XCTAssertTrue(strategy.buttons["自动"].isSelected)
-        tap(strategy.buttons["仅中继"], "relay")
-        expect(app.staticTexts["中继连接"].firstMatch, "switched")
+        func connection(_ value: String) -> XCUIElement {
+            app.descendants(matching: .any).matching(
+                NSPredicate(format: "identifier == %@ AND value == %@", "current-route", value)
+            ).firstMatch
+        }
+        let automatic = app.buttons.matching(NSPredicate(format: "label == %@", "自动")).firstMatch
+        let relayOnly = app.buttons.matching(NSPredicate(format: "label == %@", "仅中继")).firstMatch
+        for _ in 0..<3 where !automatic.exists { app.swipeUp() }
+        expect(automatic, "connection modes")
+        XCTAssertTrue(automatic.isSelected)
+        expect(connection("直连"), "preferred direct")
+        tap(relayOnly, "relay")
+        expect(connection("中继连接"), "switched")
+        XCTAssertTrue(relayOnly.isSelected)
         tap(app.tabBars.buttons["Bot"], "bots")
         artifact("05-bots")
         tap(app.tabBars.buttons["会话"], "inbox")
