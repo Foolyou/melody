@@ -40,7 +40,7 @@ struct Conversation: View {
                 Spacer()
                 if canStop {
                     Button("中止", systemImage: "stop.circle") { stopTarget = work?.id }
-                        .foregroundStyle(.red).disabled(!store.canAct)
+                        .tint(.red).foregroundStyle(.red).disabled(!store.canAct)
                 }
             }.font(.subheadline).padding(.horizontal, 18).padding(.vertical, 12)
             Divider()

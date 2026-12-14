@@ -62,9 +62,36 @@ extension Color {
     #endif
 }
 
+private struct MelodyPrimaryStyle: ButtonStyle {
+    @Environment(\.isEnabled) private var enabled
+    @Environment(\.controlSize) private var size
+
+    private var height: CGFloat {
+        #if os(macOS)
+        size == .large ? 42 : 30
+        #else
+        size == .large ? 52 : 44
+        #endif
+    }
+
+    func makeBody(configuration: Configuration) -> some View {
+        configuration.label
+            .fontWeight(.semibold)
+            .foregroundStyle(enabled ? Color.melodyInk : Color.secondary)
+            .padding(.horizontal, 16)
+            .padding(.vertical, 6)
+            .frame(minHeight: height)
+            .background {
+                Capsule().fill(enabled ? Color.melodyFill : Color.secondary.opacity(0.14))
+                    .overlay(Capsule().fill(.white.opacity(configuration.isPressed ? 0.16 : 0)))
+            }
+            .contentShape(Capsule())
+    }
+}
+
 extension View {
     func melodyPrimary() -> some View {
-        buttonStyle(.borderedProminent).tint(.melodyFill).foregroundStyle(Color.melodyInk)
+        buttonStyle(MelodyPrimaryStyle())
     }
 }
 

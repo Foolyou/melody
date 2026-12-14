@@ -88,7 +88,7 @@ struct Pairing: View {
                             HStack {
                                 if store.busy { ProgressView().tint(.melodyInk) }
                                 Text(store.busy ? "正在核验身份…" : "核验并配对").fontWeight(.semibold)
-                            }.frame(maxWidth: .infinity).padding(.vertical, 7)
+                            }.frame(maxWidth: .infinity)
                         }
                         #if os(macOS)
                         .keyboardShortcut(.defaultAction)

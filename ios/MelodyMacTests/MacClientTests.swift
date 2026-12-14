@@ -31,6 +31,30 @@ final class MacClientTests: XCTestCase {
     }
 
     @MainActor
+    func testPrimaryButtonUsesNotePalette() throws {
+        for scheme in [ColorScheme.light, .dark] {
+            let button = Button {} label: {
+                Rectangle().frame(width: 16, height: 12)
+            }
+            .melodyPrimary()
+            .environment(\.colorScheme, scheme)
+            let renderer = ImageRenderer(content: button)
+            renderer.scale = 2
+            let bitmap = NSBitmapImageRep(cgImage: try XCTUnwrap(renderer.cgImage))
+            func check(_ x: Int, _ expected: [CGFloat]) throws {
+                let color = try XCTUnwrap(bitmap.colorAt(x: x, y: bitmap.pixelsHigh / 2)?.usingColorSpace(.sRGB))
+                let channels = [color.redComponent, color.greenComponent, color.blueComponent]
+                for (channel, value) in zip(channels, expected) {
+                    XCTAssertEqual(channel * 255, value, accuracy: 5)
+                }
+                XCTAssertEqual(color.alphaComponent, 1, accuracy: 0.01)
+            }
+            try check(bitmap.pixelsWide / 2, [0, 36, 64])
+            try check(bitmap.pixelsWide / 4, [0, 157, 212])
+        }
+    }
+
+    @MainActor
     func testRejectsInsecureEnrollment() async {
         let reply = await Client.exchange(["server": "http://localhost"])
         XCTAssertEqual(reply.code, 400)

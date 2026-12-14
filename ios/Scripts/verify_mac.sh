@@ -40,7 +40,7 @@ echo "Verified arm64 and x86_64, app icon, local signature, sandbox and outbound
 start_service
 python3 ios/Scripts/release.py "$product" "$fixture"
 run_xcode test -configuration Debug -destination 'platform=macOS,arch=arm64' -derivedDataPath "$sandbox/MacTests" -parallel-testing-enabled NO -enableCodeCoverage NO -resultBundlePath "$sandbox/Test.xcresult" MELODY_MAC_FIXTURE="$fixture" "${signing[@]}"
-xcrun xcresulttool get test-results summary --path "$sandbox/Test.xcresult" | python3 -c 'import json,sys; s=json.load(sys.stdin); count=s["passedTests"]; print("Mac XCTest passed:",count); assert s["failedTests"]==0 and count>=3 and s["skippedTests"]==0'
+xcrun xcresulttool get test-results summary --path "$sandbox/Test.xcresult" | python3 -c 'import json,sys; s=json.load(sys.stdin); count=s["passedTests"]; print("Mac XCTest passed:",count); assert s["failedTests"]==0 and count>=4 and s["skippedTests"]==0'
 xcrun xcresulttool export attachments --path "$sandbox/Test.xcresult" --output-path "$sandbox/attachments" >/dev/null
 python3 ios/Scripts/screens.py "$sandbox/attachments" "$out" "$app"
 ditto -c -k --keepParent "$product" "$out/Melody-macOS-universal-local.zip"
