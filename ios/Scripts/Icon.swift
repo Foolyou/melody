@@ -52,11 +52,19 @@ func render(_ size: Int, mac: Bool, name: String) throws {
             let (r, g, b) = rgb(x, y)
             return (120...216).contains(r) && r <= g && g <= b && b - r < 52
         }
-        let lower = (30...84).map { silver(0.25, CGFloat($0) / 100) }
-        let upper = (40...94).map { silver(CGFloat($0) / 100, 0.19) }
-        for samples in [lower, upper] {
-            let count = zip(samples, samples.dropFirst()).filter { !$0.0 && $0.1 }.count
-            guard count == 3 else { fatalError("Missing diagonal silver strings in \(name)") }
+        for (x, y) in [(25, 44), (25, 57), (25, 73), (54, 17), (70, 19), (85, 21)] {
+            var hits = 0
+            for i in (x - 2)...(x + 2) {
+                for j in (y - 2)...(y + 2) where silver(CGFloat(i) / 100, CGFloat(j) / 100) {
+                    hits += 1
+                }
+            }
+            guard hits >= 8 else { fatalError("Missing silver string in \(name) at \(x),\(y) (\(hits)/25)") }
+        }
+        for (x, y) in [(25, 50), (25, 65), (61, 18), (78, 18)] {
+            guard rgb(CGFloat(x) / 100, CGFloat(y) / 100) == (255, 255, 255) else {
+                fatalError("Missing space between strings in \(name) at \(x),\(y)")
+            }
         }
     }
     guard let image = context.makeImage() else { exit(1) }
