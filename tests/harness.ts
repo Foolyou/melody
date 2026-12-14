@@ -7,6 +7,9 @@ import { join } from 'node:path'
 import { setTimeout as delay } from 'node:timers/promises'
 import { startServer } from '../src/server/http.js'
 import { startManager } from '../src/manager/link.js'
+import { clientKeys, pack, unpack, importRoot, type Device } from '../src/security/channel.js'
+import type { Call } from '../src/security/intent.js'
+import { action as parseAction } from '../src/protocol.js'
 import type { Action, Result } from '../src/protocol.js'
 import type { View } from '../src/model.js'
 import type { Engine } from '../src/manager/engine.js'
@@ -17,7 +20,12 @@ export class Client {
   private cert: Buffer
   private cookie = ''
   space = ''
-  constructor(url: string, cert: Buffer) {
+  device?: Device
+  constructor(
+    url: string,
+    cert: Buffer,
+    private approve?: (user: View['me']) => Promise<void>,
+  ) {
     this.base = url
     this.cert = cert
   }
@@ -61,19 +69,40 @@ export class Client {
       req.end(body ? JSON.stringify(body) : undefined)
     })
   }
-  async pair(code: string, name = '浏览器') {
-    const result = await this.fetch('/api/pair', { code, name })
+  async pair(code: string, name = '浏览器', confirm = true) {
+    const keys = await clientKeys()
+    const result = await this.fetch('/api/pair', { code, name, publicKey: keys.publicKey })
     if (result.code !== 200) throw new Error('Pair failed: ' + result.code)
+    const enrollment = result.data as { user: View['me']; seed: string; route: string; relay?: string }
+    const { user, seed, route, relay } = enrollment
+    this.device = { id: user.id, signing: keys.signing, root: await importRoot(seed), route, relay }
+    this.space = user.space
+    if (user.pending) {
+      if (!confirm) return this
+      if (!this.approve) throw new Error('No management client')
+      await this.approve(user)
+    }
     this.space = (await this.view()).space.id
     return this
   }
+  async submit(call: Call, scope?: View['space']) {
+    if (!this.device) throw new Error('No device identity')
+    const { parcel, nonce } = await pack(this.device, call, scope)
+    const res = await this.fetch('/api/packet', parcel)
+    if (res.code !== 200) return res
+    const envelope = await unpack(this.device, nonce, (res.data as { data: string }).data)
+    return { code: envelope.code, data: envelope.value }
+  }
   async view(session = ''): Promise<View> {
-    const result = await this.fetch('/api/state?space=' + this.space + '&session=' + session)
+    const result = await this.submit({ type: 'state', space: this.space, session })
     if (result.code !== 200) throw new Error('State unavailable: ' + result.code)
     return result.data as View
   }
   async action(action: Action, key: string = randomUUID()): Promise<Result> {
-    const r = await this.fetch('/api/action', { space: this.space, request: key, action })
+    const a = parseAction.safeParse(action)
+    const input = { space: this.space, request: key, action: a.success ? a.data : action }
+    const scope = (await this.view()).space
+    const r = await this.submit({ type: 'action', input }, scope)
     if (r.code !== 200)
       throw new Error(action.type + ' ' + r.code + ' ' + (r.data as { error: string }).error)
     return r.data as Result
@@ -116,8 +145,17 @@ export async function harness(
   }
   let server = await startServer(config)
   const url = 'https://' + config.host + ':' + server.port
-  const browser = () => new Client(url, server.cert)
-  const owner = await browser().pair(server.issue('owner').code, '管理端')
+  const browser = () =>
+    new Client(url, server.cert, async (user) => {
+      const scope = owner.space
+      owner.space = user.space
+      try {
+        await owner.action({ type: 'confirmClient', client: user.id, fingerprint: user.fingerprint! })
+      } finally {
+        owner.space = scope
+      }
+    })
+  const owner: Client = await browser().pair(server.issue('owner').code, '管理端')
   const managers = new Set<ReturnType<typeof startManager> extends Promise<infer T> ? T : never>()
   const register = async (
     name: string,

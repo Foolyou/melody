@@ -28,6 +28,12 @@ async function pair(p: Page, h: TestHub, member = false) {
   await p.getByLabel('设备名称').fill(member ? '随身端' : '工作端')
   await p.getByLabel('配对码').fill(invite.code!)
   await button(p, '配对并进入').click()
+  if (member) {
+    const fingerprint = await p.locator('.device-fingerprint').innerText({ timeout: 6000 })
+    const device = (await h.owner.view()).clients.find((c) => c.pending && c.fingerprint === fingerprint)
+    if (!device) throw new Error('未匹配到本次测试设备')
+    await h.owner.action({ type: 'confirmClient', client: device.id, fingerprint })
+  }
   await expect(p.getByText('已连接', { exact: true })).toBeVisible()
 }
 
@@ -339,21 +345,23 @@ test('切换空间读取失败后，配对权限始终绑定屏幕所示的空�
   try {
     const other = (await h.owner.action({ type: 'newSpace', name: '个人', strict: false })).id!
     await pair(page, h)
-    await page.route('**/api/state?**', async (route) => {
-      if (new URL(route.request().url()).searchParams.get('space') === other) {
+    await page.route('**/api/packet', async (route) => {
+      expect(route.request().postData()?.includes(other)).toBe(false)
+      if (route.request().method() === 'POST') {
         await route.fulfill({ status: 503, json: { error: '目标空间暂不可用' } })
       } else await route.continue()
     })
     await page.getByLabel('切换空间').selectOption({ label: '个人' })
     await expect(page.getByText('目标空间暂不可用')).toBeVisible()
     await expect(page.locator('.switcher span')).toHaveText('工作')
+    await page.unroute('**/api/packet')
     await navigate(page, '设备').click()
     await button(page, '配对浏览器').click()
     await expect(dialog(page)).toContainText('「工作」')
-    const request = page.waitForRequest('**/api/action')
+    const request = page.waitForRequest('**/api/packet')
     await button(dialog(page), '生成配对码').click()
     const actual = await request
-    expect(actual.postDataJSON().space === h.owner.space).toBe(true)
+    expect(actual.postData()?.includes(h.owner.space)).toBe(false)
     await expect(dialog(page).locator('.code-slip')).toBeVisible()
     const invite = await dialog(page).locator('.code-slip strong').innerText()
     const peer = await h.browser().pair(invite.replaceAll(' ', ''))

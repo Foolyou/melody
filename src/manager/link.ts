@@ -5,15 +5,26 @@ import { z } from 'zod'
 import { Failure, requireThat } from '../errors.js'
 import { pairing, toManager, toServer } from '../protocol.js'
 import type { ToServer } from '../model.js'
-import { keyDirectory, Vault } from '../storage.js'
+import { stream, maxFrame } from '../security/stream.js'
+import { identity, publicPair, verifyPair, type Pair } from '../security/identity.js'
+import { verificationCode } from '../security/verify.js'
+import { canonical } from '../security/intent.js'
+import { hash, keyDirectory, Vault } from '../storage.js'
 import { tlsPolicy } from '../tls-policy.js'
 import { Codex } from './codex.js'
 import { checkPrivatePaths } from './permissions.js'
 import { approvedRoots, Worker, type Environment } from './worker.js'
 import type { Engine } from './engine.js'
 
-const credentials = z.strictObject({ id: z.string(), space: z.string(), token: z.string().min(32) })
+const credentials = z.strictObject({
+  id: z.string(),
+  space: z.string(),
+  token: z.string().length(43),
+  seed: z.string().length(43),
+  coordinator: publicPair,
+})
 type Credentials = z.infer<typeof credentials>
+type Registration = Credentials & { origin: string }
 type Options = Environment & {
   dir: string
   storageKey?: string
@@ -28,12 +39,13 @@ type Options = Environment & {
   status?: (value: string) => void
 }
 
-function register(options: Options, code: string) {
-  const payload = pairing.safeParse({ name: options.name, code })
-  requireThat(payload.success, '请核对设备名称和配对码')
+function register(options: Options, keys: Pair, code?: string, token?: string) {
+  const form = token
+    ? { token, keys }
+    : pairing.extend({ keys: publicPair }).parse({ name: options.name, code, keys })
   return new Promise<Credentials>((resolve, reject) => {
     const req = request(
-      new URL('/api/register', options.url),
+      new URL(token ? '/api/upgrade' : '/api/register', options.url),
       {
         method: 'POST',
         headers: { 'content-type': 'application/json', 'x-melody': '1' },
@@ -61,7 +73,7 @@ function register(options: Options, code: string) {
     )
     req.on('error', () => reject(new Failure('无法建立受信任的连接，请检查地址和 Server 证书')))
     req.on('timeout', () => req.destroy())
-    req.end(JSON.stringify(payload.data))
+    req.end(JSON.stringify(form))
   })
 }
 
@@ -88,31 +100,45 @@ export async function startManager(options: Options) {
   locked.push(...Object.values(roots))
   const db = new Vault(options.dir, options.storageKey, true)
   const key = 'registration'
-  let identity = db.get<Credentials & { origin: string }>(key)
+  let registration = db.get<Registration>(key)
+  const signing = identity(db)
   const engine = options.engine?.(db) ?? new Codex(db, options.dir, options.write, options.codex, locked)
   let worker: Worker
   try {
-    if (identity && identity.origin !== url.origin) {
+    if (registration && registration.origin !== url.origin) {
       requireThat(
-        options.localSpace === identity.space && options.ca,
+        options.localSpace === registration.space && options.ca,
         '该目录已经配对到另一服务，请使用独立的本地目录',
       )
-      identity = { ...identity, origin: url.origin }
-      db.put(key, identity)
+      registration = { ...registration, origin: url.origin }
+      db.put(key, registration)
     }
     worker = new Worker(db, engine, { ...options, roots })
-    if (!identity) {
-      requireThat(options.enroll, '请先配对设备')
-      const result = await register(options, await options.enroll())
-      identity = { ...result, origin: url.origin }
-      db.put(key, identity)
+    if (!registration?.coordinator) {
+      if (!registration) requireThat(options.enroll, '请先配对设备')
+      const result = await register(
+        options,
+        signing.publicKeys,
+        registration ? undefined : await options.enroll!(),
+        registration?.token,
+      )
+      requireThat(
+        !registration || (registration.id === result.id && registration.space === result.space),
+        '旧设备登记与当前协调端不符',
+      )
+      verifyPair(result.coordinator)
+      registration = { ...result, origin: url.origin }
+      db.put(key, registration)
     }
   } catch (err) {
     engine.close()
     db.close()
     throw err
   }
-  const bound = identity
+  const bound = registration
+  let channel: ReturnType<typeof stream> | undefined
+  let identified = false
+  options.status?.('本机身份指纹 ' + verificationCode(canonical(signing.publicKeys)))
   let socket: WebSocket | undefined
   let reconnect: NodeJS.Timeout | undefined
   let stopped = false
@@ -136,7 +162,7 @@ export async function startManager(options: Options) {
         options.status?.('设备事件格式异常，等待人工核对')
         return
       }
-      socket.send(JSON.stringify(message))
+      channel?.send(message)
     }
   }
 
@@ -159,19 +185,45 @@ export async function startManager(options: Options) {
     dest.protocol = 'wss:'
     const ws = new WebSocket(dest, {
       ca: options.ca,
-      headers: { authorization: 'Bearer ' + bound.token },
+      headers: { authorization: 'Bearer ' + hash(bound.token) },
       ...tlsPolicy(),
       handshakeTimeout: 10000,
       perMessageDeflate: false,
-      maxPayload: 4 * 1024 * 1024,
+      maxPayload: maxFrame,
     })
     socket = ws
+    channel = undefined
+    identified = false
     authorized = false
     ws.on('open', () => {
       lastSeen = Date.now()
-      delay = 250
-      options.status?.('已连接到 Server')
-      void announce()
+      channel = stream(
+        'node',
+        signing,
+        bound.coordinator,
+        bound.seed,
+        {
+          write: (raw) => {
+            if (ws.readyState === WebSocket.OPEN) ws.send(raw)
+          },
+          end: () => ws.terminate(),
+        },
+        (raw) => {
+          if (stopped || ws !== socket) return
+          const message = toManager.parse(raw)
+          if (message.type === 'hello') {
+            requireThat(message.space === bound.space && message.node === bound.id, '授权不匹配')
+            if (!identified) {
+              options.status?.('已连接到 Server · 双签名已验证')
+              delay = 250
+            }
+            identified = true
+            authorized = message.approved
+          }
+          worker.receive(message)
+        },
+        () => void announce(),
+      )
     })
     ws.on('ping', () => {
       lastSeen = Date.now()
@@ -179,16 +231,7 @@ export async function startManager(options: Options) {
     ws.on('message', (raw) => {
       if (stopped || ws !== socket) return
       lastSeen = Date.now()
-      try {
-        const message = toManager.parse(JSON.parse(raw.toString()))
-        if (message.type === 'hello' && (message.space !== bound.space || message.node !== bound.id))
-          throw new Failure('授权不匹配')
-        if (message.type === 'hello') authorized = message.approved
-        worker.receive(message)
-      } catch {
-        options.status?.('未接受不匹配的任务，正在重新连接')
-        ws.terminate()
-      }
+      channel?.read(raw.toString())
     })
     ws.on('unexpected-response', (_, res) => {
       res.resume()
@@ -196,12 +239,9 @@ export async function startManager(options: Options) {
       else ws.terminate()
     })
     ws.on('error', () => {})
-    ws.on('close', (code) => {
+    ws.on('close', () => {
       if (stopped || ws !== socket) return
-      if (code === 4003) {
-        revoke()
-        return
-      }
+      channel?.close()
       options.status?.('连接中断，正在重连')
       reconnect = setTimeout(connect, delay)
       delay = Math.min(8000, delay * 2)
@@ -216,6 +256,7 @@ export async function startManager(options: Options) {
     stopped = true
     clearTimeout(reconnect)
     clearInterval(interval)
+    channel?.close()
     socket?.terminate()
     worker.close()
     db.close()

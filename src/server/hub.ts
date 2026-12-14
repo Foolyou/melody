@@ -1,3 +1,5 @@
+import { digest, verifyIdentity } from '../security/verify.js'
+import { grantsFor, type Proof } from '../security/intent.js'
 import { isDeepStrictEqual } from 'node:util'
 import { active, isReady, terminal, reservedCapability } from '../model.js'
 import type { Bot, ClientInfo, Control, Machine, Space, ToManager, ToServer, Work } from '../model.js'
@@ -52,8 +54,8 @@ export class Hub {
     }
   }
 
-  connect(token: string, socket: Socket) {
-    const { node, space } = this.registry.resolveNode(token)
+  connect(route: string, socket: Socket) {
+    const { node, space } = this.registry.nodeByRoute(route)
     const prior = this.links.get(node)
     const link: Connection = { socket, space, known: new Set(), ready: false }
     this.links.set(node, link)
@@ -74,6 +76,12 @@ export class Hub {
     }
   }
 
+  refreshSigners() {
+    for (const sid of this.registry.data().spaces) {
+      const s = this.registry.space(sid)
+      for (const m of s.machines) this.hello(s, m)
+    }
+  }
   private hello(s: Space, m: Machine) {
     const link = this.links.get(m.id)
     if (!link?.ready) return
@@ -102,6 +110,7 @@ export class Hub {
       tags: m.tags,
       bots: usable.filter((b) => b.host === m.id),
       grants,
+      signers: m.approved && !s.strict ? this.registry.signers(s.id) : [],
       withdrawn: s.work
         .filter(
           (w) =>
@@ -161,6 +170,7 @@ export class Hub {
         if (reason) refuse(s, w, reason)
         else {
           w.delivery = 'received'
+          delete w.proof
           if (w.mode === 'chat' || w.mode === 'plan') w.goal = ''
           transition(
             s,
@@ -208,6 +218,7 @@ export class Hub {
     const scope = w.parent || w.scope
     return (
       this.registry.permits(w.actor, s.id) &&
+      (!w.authorizedBy || this.registry.permits(w.authorizedBy, s.id)) &&
       (!scope || this.registry.permits(workById(s, scope).actor, s.id))
     )
   }
@@ -282,9 +293,12 @@ export class Hub {
     if (modified) this.registry.save(s)
   }
 
-  action(me: ClientInfo, input: Envelope): Result {
+  action(me: ClientInfo, input: Envelope, proof: Proof): Result {
     const { space, request, action: a } = input
     requireThat(this.registry.permits(me.id, space), '空间不可用或未授权', 403)
+    const signer = this.registry.signers(space).find((v) => v.id === me.id)
+    verifyIdentity(proof, space, signer)
+    requireThat(proof.content === digest({ type: 'action', input }), '操作与签名不匹配', 403)
     requireSafe(JSON.stringify(a))
     const db = this.registry.db
     const fingerprint = hash(JSON.stringify(input))
@@ -296,8 +310,20 @@ export class Hub {
     }
     const s = this.registry.space(space)
     const effects: (() => void)[] = []
+    requireThat(
+      isDeepStrictEqual(proof.grants, grantsFor(a, s).map(digest)),
+      '操作目标或审批内容已经变化，请刷新后重新核对',
+      409,
+    )
     const response = db.atomic(() => {
-      const result = this.apply(me, s, a, effects)
+      const count = s.work.length
+      const result = this.apply(me, s, a, effects, proof)
+      for (const work of s.work.slice(count)) {
+        if (work.delivery === 'pending') {
+          work.authorizedBy = me.id
+          work.proof = proof
+        }
+      }
       if (['editSpace', 'manage', 'revokeNode', 'saveBot'].includes(a.type)) this.enforceGrants(s)
       if (a.type !== 'seen') {
         this.registry.save(s)
@@ -311,12 +337,13 @@ export class Hub {
     return response
   }
 
-  private apply(me: ClientInfo, s: Space, a: Action, effects: (() => void)[]): Result {
+  private apply(me: ClientInfo, s: Space, a: Action, effects: (() => void)[], proof: Proof): Result {
     if (
       [
         'newSpace',
         'editSpace',
         'pair',
+        'confirmClient',
         'revokeClient',
         'manage',
         'revokeNode',
@@ -347,6 +374,11 @@ export class Hub {
       }
       case 'pair':
         return this.registry.issue(a.target, s.id)
+      case 'confirmClient': {
+        this.registry.confirm(s.id, a.client, a.fingerprint)
+        effects.push(() => s.machines.forEach((n) => this.hello(s, n)))
+        break
+      }
       case 'revokeClient': {
         requireThat(a.client !== me.id, '请从另一台管理设备撤销本机')
         const identity = known(this.registry.data().users, (u) => u.user.id === a.client)
@@ -494,7 +526,7 @@ export class Hub {
       case 'steer':
       case 'answer':
       case 'stop':
-        return this.control(s, me, a, effects)
+        return this.control(s, me, a, effects, proof)
     }
     return {}
   }
@@ -504,6 +536,7 @@ export class Hub {
     me: ClientInfo,
     a: Extract<Action, { run: string }> & { type: 'steer' | 'answer' | 'stop' },
     effects: (() => void)[],
+    proof: Proof,
   ): Result {
     const w = workById(s, a.run)
     const c = sessionById(s, w.session)
@@ -563,7 +596,7 @@ export class Hub {
       action = { kind: 'stop' }
     }
     requireThat(!w.control || w.control.until < Date.now(), '操作已发送，请等待确认', 409)
-    const key = id()
+    const key = proof.nonce
     const approval =
       a.type === 'answer' && c.ask?.kind === 'approval'
         ? c.ask.patch
@@ -572,7 +605,7 @@ export class Hub {
         : undefined
     w.control = { key, action, until: Date.now() + 30000, actor: me.id, approval }
     effects.push(() => {
-      link.socket.send({ type: 'command', id: w.id, key, action })
+      link.socket.send({ type: 'command', id: w.id, key, action, proof })
     })
     return {}
   }

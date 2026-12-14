@@ -1,31 +1,17 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
-import type { ClientInfo, View } from '../src/model.js'
+import type { View } from '../src/model.js'
 import type { Action, Result } from '../src/protocol.js'
 
-class Problem extends Error {
-  status: number
-  constructor(message: string, status: number) {
-    super(message)
-    this.status = status
-  }
-}
-
-async function get<T>(path: string, body?: unknown): Promise<T> {
-  const res = await fetch('/api/' + path, {
-    method: body ? 'POST' : 'GET',
-    credentials: 'same-origin',
-    headers: body ? { 'Content-Type': 'application/json', 'X-Melody': '1' } : {},
-    body: body ? JSON.stringify(body) : undefined,
-    cache: 'no-store',
-    signal: AbortSignal.timeout(15000),
-  })
-  const data = await res.json()
-  if (!res.ok) throw new Problem(data.error || '操作未完成', res.status)
-  return data
-}
+import { action as normalize } from '../src/protocol.js'
+import { enroll, loadIdentity, forgetIdentity, exchange, Problem } from './device.js'
+import type { Device } from '../src/security/channel.js'
 
 export type Operation = (a: Action) => Promise<Result | undefined>
 export function useMelody() {
+  const active = useRef<Device | undefined>(undefined)
+  const shown = useRef<View['space'] | undefined>(undefined)
+  const [confirmation, setConfirmation] = useState('')
+  const [remote, setRemote] = useState(() => localStorage.getItem('melody-transport') === 'relay')
   const [view, setView] = useState<View | null>()
   const [problem, setProblem] = useState('')
   const [linked, setLinked] = useState(false)
@@ -40,6 +26,13 @@ export function useMelody() {
   const pending = useRef(new Map<string, string>())
   const forget = useCallback(() => {
     tick.current++
+    const id = active.current?.id
+    if (id) void forgetIdentity(id).catch(() => {})
+    active.current = undefined
+    shown.current = undefined
+    setConfirmation('')
+    localStorage.removeItem('melody-transport')
+    setRemote(false)
     account.current = ''
     displayed.current = { space: '', focus: '' }
     target.current = displayed.current
@@ -55,6 +48,11 @@ export function useMelody() {
   const onError = useCallback(
     (err: unknown) => {
       if (err instanceof Problem) {
+        if (err.status === 202) {
+          setConfirmation(err.message)
+          setProblem('')
+          return
+        }
         if (err.status === 401) forget()
         else setProblem(err.message)
       } else {
@@ -68,8 +66,15 @@ export function useMelody() {
     const here = target.current
     const n = ++tick.current
     try {
-      const data = await get<View>(
-        'state?' + new URLSearchParams({ space: here.space, session: here.focus }),
+      const device = await loadIdentity()
+      if (!device) throw new Problem('请先配对', 401)
+      if (account.current && account.current !== device.id) throw new Problem('设备身份变化', 401)
+      active.current = device
+      const data = await exchange<View>(
+        device,
+        { type: 'state', space: here.space, session: here.focus },
+        undefined,
+        remote,
       )
       if (tick.current !== n) return
       if (account.current && account.current !== data.me.id) {
@@ -80,7 +85,9 @@ export function useMelody() {
       account.current = data.me.id
       displayed.current = { space: data.space.id, focus: here.focus }
       target.current = displayed.current
-      setLinked(stream.current === data.space.id)
+      setLinked(remote || stream.current === data.space.id)
+      setConfirmation('')
+      shown.current = data.space
       setView(data)
       setSpace(data.space.id)
       setFocus(here.focus)
@@ -104,7 +111,12 @@ export function useMelody() {
     } finally {
       if (n === tick.current) setLoading(false)
     }
-  }, [forget, onError])
+  }, [forget, onError, remote])
+  useEffect(() => {
+    if (!confirmation) return
+    const timer = window.setInterval(() => void refresh(), 2000)
+    return () => window.clearInterval(timer)
+  }, [confirmation, refresh])
   const navigate = useCallback(
     (session: string, sid = target.current.space) => {
       target.current = { space: sid, focus: session }
@@ -120,6 +132,19 @@ export function useMelody() {
   }, [refresh])
   useEffect(() => {
     if (!space) return
+    if (remote) {
+      const poll = () => {
+        if (!document.hidden) void refresh()
+      }
+      const interval = window.setInterval(poll, 2500)
+      window.addEventListener('online', poll)
+      document.addEventListener('visibilitychange', poll)
+      return () => {
+        clearInterval(interval)
+        window.removeEventListener('online', poll)
+        document.removeEventListener('visibilitychange', poll)
+      }
+    }
     const events = new EventSource('/api/events?space=' + encodeURIComponent(space))
     let debounce: number | undefined
     let running = false
@@ -169,7 +194,7 @@ export function useMelody() {
       document.removeEventListener('visibilitychange', wake)
       window.removeEventListener('online', wake)
     }
-  }, [space, refresh, forget])
+  }, [space, refresh, forget, remote])
 
   const identity = view?.me.id
   const action: Operation = useCallback(
@@ -182,7 +207,16 @@ export function useMelody() {
       const key = pending.current.get(content) ?? crypto.randomUUID()
       pending.current.set(content, key)
       try {
-        const data = await get<Result>('action', { space: sid, request: key, action: a })
+        const device = active.current
+        if (!device || device.id !== identity) throw new Problem('设备授权已失效', 401)
+        const parsed = normalize.safeParse(a)
+        if (!parsed.success) throw new Problem('请核对填写内容与长度', 400)
+        const data = await exchange<Result>(
+          device,
+          { type: 'action', input: { space: sid, request: key, action: parsed.data } },
+          shown.current,
+          remote,
+        )
         pending.current.delete(content)
         if (current() && a.type !== 'seen') await refresh()
         if (current()) return data
@@ -191,11 +225,11 @@ export function useMelody() {
         if (current()) onError(err)
       }
     },
-    [space, identity, refresh, onError],
+    [space, identity, refresh, onError, remote],
   )
   const pair = async (name: string, code: string) => {
     try {
-      await get<ClientInfo>('pair', { name, code })
+      active.current = await enroll(name, code)
       setProblem('')
       setLoading(true)
       await refresh()
@@ -205,11 +239,34 @@ export function useMelody() {
   }
   const logout = async () => {
     try {
-      await get('logout', {})
+      if (active.current) await exchange(active.current, { type: 'logout' }, undefined, remote)
       forget()
     } catch (err) {
       onError(err)
     }
   }
-  return { view, loading, problem, setProblem, linked, focus, navigate, refresh, action, pair, logout }
+  const switchTransport = () => {
+    if (remote) localStorage.removeItem('melody-transport')
+    else localStorage.setItem('melody-transport', 'relay')
+    setRemote(!remote)
+    setLinked(false)
+    setProblem('')
+  }
+  return {
+    view,
+    loading,
+    problem,
+    setProblem,
+    linked,
+    focus,
+    navigate,
+    refresh,
+    action,
+    pair,
+    logout,
+    confirmation,
+    remote,
+    canRelay: !!active.current?.relay,
+    switchTransport,
+  }
 }

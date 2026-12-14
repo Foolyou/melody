@@ -1,3 +1,6 @@
+import { browserPublicKey, verificationCode } from '../security/verify.js'
+import { verifyPair, type Pair } from '../security/identity.js'
+import { canonical, type Signer } from '../security/intent.js'
 import { randomInt } from 'node:crypto'
 import { isReady } from '../model.js'
 import type { ClientInfo, Machine, NodeInfo, Space, View } from '../model.js'
@@ -5,8 +8,15 @@ import { known, requireThat } from '../errors.js'
 import { Vault, hash, id, ticket } from '../storage.js'
 import { History } from './history.js'
 
-type Identity = { token: string; user: ClientInfo; expires: number }
-type NodeKey = { token: string; node: string; space: string }
+type Identity = {
+  token: string
+  user: ClientInfo
+  expires: number
+  publicKey: string
+  route: string
+  seed: string
+}
+type NodeKey = { token: string; node: string; space: string; keys: Pair; seed: string }
 type Type = 'client' | 'node' | 'owner'
 type Invitation = { scope: string; type: Type; digest: string; expires: number }
 type Directory = {
@@ -42,6 +52,13 @@ export class Registry {
         const s = newSpace('工作')
         this.save(s)
         this.store({ users: [], keys: [], spaces: [s.id], invites: [] })
+      }
+      const d = this.data()
+      const active = d.users.filter((x) => x.publicKey && x.expires > Date.now())
+      if (active.length !== d.users.length) this.store({ ...d, users: active })
+      if (!db.get('pairing:v1')) {
+        this.store({ ...d, users: active, invites: [] })
+        db.put('pairing:v1', true)
       }
     })
   }
@@ -124,7 +141,8 @@ export class Registry {
     return found
   }
 
-  addClient(name: string, code: string) {
+  addClient(name: string, code: string, publicKey: string) {
+    browserPublicKey(publicKey)
     return this.db.atomic(() => {
       const d = this.data()
       const grant = this.consume(d, code, 'client')
@@ -132,17 +150,76 @@ export class Registry {
         name,
         id: id(),
         owner: grant.type === 'owner',
+        fingerprint: verificationCode(publicKey),
+        pending: grant.type !== 'owner',
         space: grant.scope,
         created: Date.now(),
       }
       const token = ticket()
-      d.users.push({ user, token: hash(token), expires: Date.now() + 30 * 86400000 })
+      const seed = ticket(),
+        route = ticket()
+      d.users.push({
+        user,
+        publicKey,
+        seed,
+        route,
+        token: hash(token),
+        expires: Date.now() + (user.pending ? 600_000 : 30 * 86400000),
+      })
       this.store(d)
-      return { token, user }
+      return { token, user, seed, route }
     })
   }
 
-  addNode(name: string, code: string) {
+  confirm(sid: string, client: string, fingerprint: string) {
+    const d = this.data()
+    const x = known(
+      d.users,
+      (x) =>
+        x.user.pending === true &&
+        x.user.space === sid &&
+        x.user.id === client &&
+        x.expires > Date.now() &&
+        x.user.fingerprint === fingerprint,
+    )
+    x.user.pending = false
+    x.expires = Date.now() + 30 * 86400000
+    this.store(d)
+  }
+
+  device(route: string) {
+    const identity = this.data().users.find((x) => x.route === route && x.expires > Date.now())
+    requireThat(identity, '设备已撤销或配对过期', 401)
+    return identity
+  }
+
+  signers(space: string): Signer[] {
+    return this.data()
+      .users.filter(
+        (u) => !u.user.pending && u.expires > Date.now() && (u.user.owner || u.user.space === space),
+      )
+      .map(({ user, publicKey, expires }) => ({ id: user.id, publicKey, expires }))
+  }
+
+  upgrade(token: string, keys: Pair) {
+    verifyPair(keys)
+    return this.db.atomic(() => {
+      const d = this.data()
+      const x = known(d.keys, (k) => k.token === hash(token) && !k.keys)
+      const space = this.space(x.space)
+      const m = known(space.machines, (m) => !m.revoked && m.id === x.node)
+      m.approved = m.allowModel = m.allowNative = false
+      m.fingerprint = verificationCode(canonical(keys))
+      x.keys = keys
+      x.seed = ticket()
+      this.save(space)
+      this.store(d)
+      return { id: x.node, space: x.space, token, seed: x.seed }
+    })
+  }
+
+  addNode(name: string, code: string, keys: Pair) {
+    verifyPair(keys)
     return this.db.atomic(() => {
       const d = this.data()
       const grant = this.consume(d, code, 'node')
@@ -152,6 +229,7 @@ export class Registry {
         id: id(),
         name,
         info: emptyInfo(),
+        fingerprint: verificationCode(canonical(keys)),
         lastSeen: 0,
         online: false,
         approved: false,
@@ -162,11 +240,12 @@ export class Registry {
         tags: [],
       }
       const token = ticket()
-      d.keys.push({ node: m.id, space: space.id, token: hash(token) })
+      const seed = ticket()
+      d.keys.push({ node: m.id, space: space.id, token: hash(token), keys, seed })
       space.machines.push(m)
       this.store(d)
       this.save(space)
-      return { id: m.id, space: space.id, token }
+      return { id: m.id, space: space.id, token, seed }
     })
   }
 
@@ -177,11 +256,10 @@ export class Registry {
     return value.user
   }
 
-  resolveNode(token: string) {
-    const digest = hash(token)
-    const key = known(this.data().keys, (k) => k.token === digest)
+  nodeByRoute(digest: string) {
+    const key = known(this.data().keys, (k) => k.token === digest && !!k.keys)
     const m = known(this.space(key.space).machines, (m) => m.id === key.node && !m.revoked)
-    return { node: m.id, space: key.space }
+    return { node: m.id, space: key.space, keys: key.keys, seed: key.seed }
   }
 
   revokeNode(sid: string, node: string) {
@@ -196,12 +274,17 @@ export class Registry {
     d.users = d.users.filter((u) => u.user.id !== client)
     this.store(d)
     this.db.remove('seen:' + client)
+    this.db.remove('replay:' + client)
     for (const k of this.db.list('actions:' + client + ':')) this.db.remove(k)
   }
 
   permits(user: string, sid: string) {
     return this.data().users.some(
-      (u) => u.user.id === user && u.expires > Date.now() && (u.user.owner || u.user.space === sid),
+      (u) =>
+        !u.user.pending &&
+        u.user.id === user &&
+        u.expires > Date.now() &&
+        (u.user.owner || u.user.space === sid),
     )
   }
 
@@ -254,8 +337,9 @@ export class Registry {
         unread: !!last && last.role !== 'user' && seen[meta.id] !== last.id,
       }
     })
-    const work = s.work.map(({ actor: _, n: __, allowed: ___, control: ____, ...w }) =>
-      w.mode === 'history' ? { ...w, goal: '' } : w,
+    const work = s.work.map(
+      ({ actor: _, n: __, allowed: ___, control: ____, proof: _____, authorizedBy: ______, ...w }) =>
+        w.mode === 'history' ? { ...w, goal: '' } : w,
     )
     return {
       me,

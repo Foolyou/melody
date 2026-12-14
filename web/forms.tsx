@@ -101,12 +101,18 @@ function DeviceForm({ m, act, close, open, space }: Section & { m: Machine }) {
         <p>
           {m.info.os} · {codexStatus(m)} · {m.info.write ? '工作目录可写' : '只读沙箱'}
         </p>
+        {m.fingerprint && (
+          <p>
+            设备指纹　<code>{m.fingerprint}</code>
+          </p>
+        )}
         <p>项目目录代号　{m.info.projects.join('、') || '待确认'}</p>
         <p>本机能力　{[...m.info.tools, ...m.info.features].join('、') || '待确认'}</p>
       </div>
       {!m.approved && (
         <div className="hint">
-          请在本机核对登记信息。确认后，「{space.name}」内已配对的客户端可以使用获准的项目和能力。
+          请与 Manager 终端核对指纹和登记信息。确认后，「{space.name}
+          」内已配对的客户端可以使用获准的项目和能力。
         </div>
       )}
       <Toggle

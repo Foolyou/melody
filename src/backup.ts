@@ -46,6 +46,8 @@ function snapshot(s: Space): Space {
       allowed: [],
       actor: '',
       control: undefined,
+      proof: undefined,
+      authorizedBy: undefined,
       goal: w.mode === 'history' ? '' : w.goal,
       phase: active(w.phase) ? 'unknown' : w.phase,
       delivery: w.delivery === 'pending' ? 'cancelled' : w.delivery,

@@ -60,11 +60,23 @@ const bot = z.strictObject({
   recovered: z.literal(true).optional(),
 }) satisfies z.ZodType<Bot>
 
+const encoded = z.string().regex(/^[A-Za-z0-9_-]+$/)
+export const webPublic = encoded.max(240)
+export const proof = z.strictObject({
+  client: key,
+  nonce: z.uuid(),
+  time: z.int().positive(),
+  content: encoded.length(64),
+  grants: z.array(encoded.length(64)).max(64),
+  signature: encoded.length(128),
+})
+
 export const pairing = z.strictObject({ code: z.string().regex(/^\d{10}$/), name: label })
 export const action = z.discriminatedUnion('type', [
   z.strictObject({ type: z.literal('newSpace'), name: label, strict: bool }),
   z.strictObject({ type: z.literal('editSpace'), name: label, strict: bool }),
   z.strictObject({ type: z.literal('pair'), target: z.enum(['client', 'node']) }),
+  z.strictObject({ type: z.literal('confirmClient'), client: key, fingerprint: z.string().max(16) }),
   z.strictObject({ type: z.literal('revokeClient'), client: key }),
   z.strictObject({
     type: z.literal('manage'),
@@ -194,6 +206,9 @@ export const toServer = z.discriminatedUnion('type', [
 ]) satisfies z.ZodType<ToServer>
 
 const assignment = z.strictObject({
+  goal: z.string().max(16000).optional(),
+  step: step.optional(),
+  authorization: proof,
   id: key,
   space: key,
   session: key,
@@ -254,7 +269,7 @@ export const toManager = z.discriminatedUnion('type', [
   z.strictObject({ type: z.literal('start'), id: key }),
   z.strictObject({ type: z.literal('recover'), id: key }),
   z.strictObject({ type: z.literal('ack'), id: key, n: z.number().int().positive() }),
-  z.strictObject({ type: z.literal('command'), id: key, key, action: control }),
+  z.strictObject({ type: z.literal('command'), id: key, key, action: control, proof }),
   z.strictObject({
     type: z.literal('hello'),
     node: key,
@@ -266,6 +281,7 @@ export const toManager = z.discriminatedUnion('type', [
     busy: bool,
     tags: list,
     bots: z.array(bot),
+    signers: z.array(z.strictObject({ id: key, publicKey: webPublic, expires: z.int().positive() })),
     withdrawn: z.array(key),
     grants: z.array(bot.pick({ id: true, project: true, partners: true, requires: true })),
   }),

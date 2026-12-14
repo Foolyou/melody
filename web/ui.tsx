@@ -323,7 +323,11 @@ export function Multi({
 export function Pairing({
   pair,
   problem,
+  fingerprint,
+  cancel,
 }: {
+  fingerprint?: string
+  cancel?: () => Promise<void>
   pair: (name: string, code: string) => Promise<void>
   problem: string
 }) {
@@ -340,54 +344,72 @@ export function Pairing({
         <p>在不同设备上，继续同一段对话。</p>
       </section>
       <section className="pair-entry">
-        <form
-          className="pair-form"
-          onSubmit={async (e) => {
-            e.preventDefault()
-            if (busy) return
-            setBusy(true)
-            try {
-              await pair(name, code)
-            } finally {
-              setBusy(false)
-            }
-          }}
-        >
-          <Brand />
-          <h1>连接到 Melody</h1>
-          <p>使用一次性配对码，让这台设备接入工作空间。</p>
-          <Field label="设备名称">
-            <input value={name} onChange={(e) => setName(e.target.value)} maxLength={48} required />
-          </Field>
-          <Field label="配对码">
-            <input
-              className="code-input"
-              value={code}
-              onChange={(e) => setCode(e.target.value.replace(/\D/g, '').slice(0, 10))}
-              inputMode="numeric"
-              autoComplete="one-time-code"
-              placeholder="10 位数字"
-              pattern="[0-9]{10}"
-              required
-            />
-          </Field>
-          {problem && (
-            <div className="problem" role="alert">
-              {problem}
-            </div>
-          )}
-          <button className="primary" disabled={busy || code.length !== 10 || !name.trim()}>
-            {busy ? '正在连接' : '配对并进入'} <ArrowRight size={17} />
-          </button>
-          <details>
-            <summary>如何获取配对码？</summary>
-            <p>
-              第一次使用，请在 Server 所在电脑的项目目录运行 <code>npm run pair</code>
-              。使用自定义存储目录时，附上相同的 <code>-- --state</code> 参数。
-            </p>
-            <p>已有管理端时，进入「设备」，选择「配对浏览器」。请先核对服务器证书，再输入配对码。</p>
-          </details>
-        </form>
+        {fingerprint ? (
+          <div className="pair-form">
+            <Brand />
+            <h1>核对设备指纹</h1>
+            <p>在管理端打开「设备」，核对下方指纹并确认此浏览器。确认后会自动进入工作空间。</p>
+            <output className="device-fingerprint">{fingerprint}</output>
+            <p className="hint">请在 10 分钟内确认。两端指纹不一致时，请取消配对。</p>
+            {problem && (
+              <p className="problem" role="alert">
+                {problem}
+              </p>
+            )}
+            <button className="outline" onClick={() => void cancel?.()}>
+              取消配对
+            </button>
+          </div>
+        ) : (
+          <form
+            className="pair-form"
+            onSubmit={async (e) => {
+              e.preventDefault()
+              if (busy) return
+              setBusy(true)
+              try {
+                await pair(name, code)
+              } finally {
+                setBusy(false)
+              }
+            }}
+          >
+            <Brand />
+            <h1>连接到 Melody</h1>
+            <p>使用一次性配对码，让这台设备接入工作空间。</p>
+            <Field label="设备名称">
+              <input value={name} onChange={(e) => setName(e.target.value)} maxLength={48} required />
+            </Field>
+            <Field label="配对码">
+              <input
+                className="code-input"
+                value={code}
+                onChange={(e) => setCode(e.target.value.replace(/\D/g, '').slice(0, 10))}
+                inputMode="numeric"
+                autoComplete="one-time-code"
+                placeholder="10 位数字"
+                pattern="[0-9]{10}"
+                required
+              />
+            </Field>
+            {problem && (
+              <div className="problem" role="alert">
+                {problem}
+              </div>
+            )}
+            <button className="primary" disabled={busy || code.length !== 10 || !name.trim()}>
+              {busy ? '正在连接' : '配对并进入'} <ArrowRight size={17} />
+            </button>
+            <details>
+              <summary>如何获取配对码？</summary>
+              <p>
+                第一次使用，请在 Server 所在电脑的项目目录运行 <code>npm run pair</code>
+                。使用自定义存储目录时，附上相同的 <code>-- --state</code> 参数。
+              </p>
+              <p>已有管理端时，进入「设备」，选择「配对浏览器」。请先核对服务器证书，再输入配对码。</p>
+            </details>
+          </form>
+        )}
       </section>
     </main>
   )

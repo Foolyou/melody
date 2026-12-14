@@ -1,3 +1,5 @@
+import type { Proof, Signer } from './security/intent.js'
+
 export type Phase =
   | 'idle'
   | 'queued'
@@ -25,6 +27,7 @@ export type NodeInfo = {
   profile: string
 }
 export type Machine = {
+  fingerprint?: string
   id: string
   name: string
   info: NodeInfo
@@ -116,6 +119,8 @@ export type Conversation = {
   info: string
 }
 export type Work = {
+  authorizedBy?: string
+  proof?: Proof
   id: string
   session: string
   mode: Mode
@@ -153,9 +158,17 @@ export type Space = {
   sessions: Conversation[]
   work: Work[]
 }
-export type ClientInfo = { id: string; name: string; space: string; owner: boolean; created: number }
+export type ClientInfo = {
+  id: string
+  name: string
+  space: string
+  owner: boolean
+  created: number
+  fingerprint?: string
+  pending?: boolean
+}
 export type PublicSession = Omit<Conversation, 'messages'> & { preview: string; unread: boolean }
-export type PublicWork = Omit<Work, 'actor' | 'n' | 'allowed' | 'control'>
+export type PublicWork = Omit<Work, 'actor' | 'n' | 'allowed' | 'control' | 'proof' | 'authorizedBy'>
 export type Summary = Omit<Space, 'sessions' | 'work'> & {
   sessions: PublicSession[]
   work: PublicWork[]
@@ -174,6 +187,9 @@ export type Catalog = {
 }
 export type Grant = Pick<Bot, 'id' | 'project' | 'partners' | 'requires'>
 export type Assignment = {
+  goal?: string
+  step?: Step
+  authorization?: Proof
   id: string
   bot: string
   issuer: string
@@ -212,7 +228,7 @@ export type ToManager =
   | { type: 'offer'; job: Assignment }
   | { type: 'start'; id: string }
   | { type: 'recover'; id: string }
-  | { type: 'command'; id: string; action: Control; key: string }
+  | { type: 'command'; id: string; action: Control; key: string; proof: Proof }
   | { type: 'ack'; id: string; n: number }
   | {
       type: 'hello'
@@ -226,6 +242,7 @@ export type ToManager =
       tags: string[]
       bots: Bot[]
       grants: Grant[]
+      signers: Signer[]
       withdrawn: string[]
     }
   | { type: 'revoke' }

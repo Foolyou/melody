@@ -438,7 +438,7 @@ test('跨空间撤销管理端或退出配对时，已送达但尚未调用模�
       await u.action({ type: 'revokeClient', client: (await client.view()).me.id })
       u.space = sid
     } else {
-      assert.equal((await client.fetch('/api/logout', {})).code, 200)
+      assert.equal((await client.submit({ type: 'logout' })).code, 200)
     }
     await u.until((v) => {
       if (v.focus?.phase !== 'unknown') return false

@@ -2252,3 +2252,26 @@ dialog::backdrop {
     max-height: calc(var(--available, 100dvh) * 0.23);
   }
 }
+
+.device-fingerprint,
+.key-code {
+  display: block;
+  font-family: ui-monospace, monospace;
+  font-variant-numeric: tabular-nums;
+}
+.device-fingerprint {
+  font-size: clamp(18px, 5.5vw, 28px);
+  padding: 18px 6px;
+  border-radius: 14px;
+  background: #edf5ef;
+  text-align: center;
+  color: var(--brand);
+  white-space: nowrap;
+}
+.key-code {
+  color: var(--muted);
+  font-size: 12px;
+  margin-top: 4px;
+  letter-spacing: 0.04em;
+  overflow-wrap: anywhere;
+}

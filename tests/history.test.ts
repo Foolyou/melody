@@ -1,3 +1,4 @@
+import { clientKeys } from '../src/security/channel.js'
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { mkdtempDisposableSync } from 'node:fs'
@@ -21,12 +22,16 @@ class Tracking extends Vault {
   }
 }
 
-test('早期整库记录按会话迁移，打开列表不读取正文，更新进度不改写无关历史', () => {
+test('早期整库记录按会话迁移，打开列表不读取正文，更新进度不改写无关历史', async () => {
   using dir = mkdtempDisposableSync(join(tmpdir(), 'melody-log-'))
   const db = new Tracking(dir.path)
   try {
     const registry = new Registry(db)
-    const owner = registry.addClient('浏览器', registry.issue('owner').code).user
+    const owner = registry.addClient(
+      '浏览器',
+      registry.issue('owner').code,
+      (await clientKeys()).publicKey,
+    ).user
     const sid = registry.data().spaces[0]!
     const s = registry.space(sid)
     const samples = ['琥珀', '姜黄'].map((name) => {

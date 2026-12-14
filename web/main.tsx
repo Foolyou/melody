@@ -9,8 +9,23 @@ import { Chat } from './chat.js'
 import './style.css'
 
 function App() {
-  const { view, focus, navigate, linked, loading, pair, refresh, logout, problem, setProblem, action } =
-    useMelody()
+  const {
+    view,
+    focus,
+    navigate,
+    linked,
+    loading,
+    pair,
+    refresh,
+    logout,
+    problem,
+    setProblem,
+    action,
+    confirmation,
+    remote,
+    canRelay,
+    switchTransport,
+  } = useMelody()
   const [page, setPage] = useState<Page>('sessions')
   const [modal, setModal] = useState<ModalName | null>(null)
   const [collapsed, setCollapsed] = useState(false)
@@ -57,6 +72,8 @@ function App() {
     window.addEventListener('popstate', pop)
     return () => window.removeEventListener('popstate', pop)
   }, [!!view, navigate])
+  if (confirmation)
+    return <Pairing pair={pair} problem={problem} fingerprint={confirmation} cancel={logout} />
   if (view === null) return <Pairing pair={pair} problem={problem} />
   if (loading || !view)
     return (
@@ -67,6 +84,11 @@ function App() {
             <p className="problem" role="alert">
               {problem}
             </p>
+            {remote && (
+              <button className="link" onClick={switchTransport}>
+                切回本机直连
+              </button>
+            )}
             <button className="outline" onClick={() => void refresh()}>
               重试
             </button>
@@ -106,6 +128,9 @@ function App() {
     ...ctx,
     view,
     linked,
+    remote,
+    canRelay,
+    switchTransport,
     page,
     focus,
     select,

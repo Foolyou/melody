@@ -58,6 +58,9 @@ type Nav = Context & {
   select: (p: Page) => void
   switchSpace: (id: string) => void
   collapse: () => void
+  remote: boolean
+  canRelay: boolean
+  switchTransport: () => void
   logout: () => void
 }
 export const sections = { sessions: '会话', pending: '待处理', devices: '设备', settings: '设置' }
@@ -591,9 +594,38 @@ export function Management(ctx: Nav) {
                       </b>
                       <small>
                         {c.owner ? '管理端 · 全部空间' : space.name}　
-                        {new Date(c.created).toLocaleDateString('zh-CN')} 配对
+                        {c.pending
+                          ? '待确认'
+                          : new Date(c.created).toLocaleDateString('zh-CN') + ' 配对'}
+                        {c.fingerprint && <span className="key-code">{c.fingerprint}</span>}
                       </small>
                     </span>
+                    {owner && c.pending && c.fingerprint && (
+                      <button
+                        className="link"
+                        onClick={() =>
+                          open({
+                            type: 'confirm',
+                            title: '确认浏览器身份？',
+                            detail:
+                              '请与新设备核对指纹 ' +
+                              c.fingerprint +
+                              '。确认后，该浏览器能读取「' +
+                              space.name +
+                              '」的历史、发起任务和处理审批。',
+                            label: '指纹一致，允许接入',
+                            perform: async () =>
+                              !!(await ctx.act({
+                                type: 'confirmClient',
+                                client: c.id,
+                                fingerprint: c.fingerprint!,
+                              })),
+                          })
+                        }
+                      >
+                        核对指纹
+                      </button>
+                    )}
                     {owner && c.id !== view.me.id && (
                       <button
                         className="danger-link link"
@@ -651,8 +683,23 @@ export function Management(ctx: Nav) {
                   <ShieldCheck />
                   <span className="grow">
                     <b>完整同步 · C 档</b>
-                    <small>Server 保存获准同步的加密聊天记录。执行原始记录由工作设备保管。</small>
+                    <small>可信协调端保存已授权的加密历史。执行设备保管原始记录。</small>
                   </span>
+                </div>
+                <div className="list-row">
+                  <Globe />
+                  <span className="grow">
+                    <b>{ctx.remote ? '密文中继' : '本机直连'} · 端到端加密</b>
+                    <small>此浏览器与可信协调端可以读取内容。每次操作由本设备签名。</small>
+                    {view.me.fingerprint && (
+                      <span className="key-code">本机指纹　{view.me.fingerprint}</span>
+                    )}
+                  </span>
+                  {ctx.canRelay && (
+                    <button className="link" onClick={ctx.switchTransport}>
+                      {ctx.remote ? '切回直连' : '使用中继'}
+                    </button>
+                  )}
                 </div>
                 <div className="list-row">
                   <Network />

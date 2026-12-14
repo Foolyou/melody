@@ -1,3 +1,6 @@
+import { clientKeys, authorize } from '../src/security/channel.js'
+import { identity } from '../src/security/identity.js'
+import { hash } from '../src/storage.js'
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { mkdirSync, mkdtempDisposableSync } from 'node:fs'
@@ -35,15 +38,20 @@ test('丢失接收确认、重复启动包、回复后丢线和事件重投都�
     dir.remove()
   })
   const info = await worker.inventory()
-  const user = registry.addClient('浏览器', registry.issue('owner').code).user
+  const signer = await clientKeys()
+  const user = registry.addClient('浏览器', registry.issue('owner').code, signer.publicKey).user
   const space = registry.data().spaces[0]!
-  const node = registry.addNode('工作设备', registry.issue('node', space).code)
+  const node = registry.addNode(
+    '工作设备',
+    registry.issue('node', space).code,
+    identity(local).publicKeys,
+  )
   let hub = new Hub(registry)
   const toLocal: ToManager[] = []
   const toRemote: ToServer[] = []
   worker.send = (msg) => toRemote.push(structuredClone(msg))
   function connect() {
-    const link = hub.connect(node.token, {
+    const link = hub.connect(hash(node.token), {
       send: (msg) => toLocal.push(structuredClone(msg)),
       end: () => {},
     })
@@ -58,20 +66,39 @@ test('丢失接收确认、重复启动包、回复后丢线和事件重投都�
       await tick()
     }
   }
-  const action = (action: Action, request = id()) => hub.action(user, { action, request, space })
-  action({ type: 'manage', node: node.id, allowModel: true, allowNative: false, busy: false, tags: [] })
+  const action = async (action: Action, request = id()) => {
+    const input = { action, request, space }
+    const proof = await authorize(
+      { ...signer, id: user.id },
+      { type: 'action', input },
+      registry.space(space),
+    )
+    return hub.action(user, input, proof)
+  }
+  await action({
+    type: 'manage',
+    node: node.id,
+    allowModel: true,
+    allowNative: false,
+    busy: false,
+    tags: [],
+  })
   await flush()
-  const c = action(newSession(node.id)).id!
+  const c = (await action(newSession(node.id))).id!
   const key = id()
   const start = send(c, '检查本地任务')
-  const run = action(start, key).id!
+  const run = (await action(start, key)).id!
   const offer = toLocal.shift()!
   assert.equal(offer.type, 'offer')
   worker.receive({ ...offer, job: { ...offer.job, target: id() } })
   assert.equal(toRemote.shift()?.type, 'rejected')
   assert.equal(local.list('job:').length, 0)
+  worker.receive({ ...offer, job: { ...offer.job, goal: '变更任务', prompt: '变更任务' } })
+  assert.equal(toRemote.shift()?.type, 'rejected')
   worker.receive(offer)
   assert.equal(toRemote.shift()?.type, 'received')
+  worker.receive({ ...offer, job: { ...offer.job, id: id() } })
+  assert.equal(toRemote.shift()?.type, 'rejected')
   assert.equal(engine.jobs.length, 0)
   assert.equal(local.list('job:').length, 1)
   link.close()
@@ -92,9 +119,16 @@ test('丢失接收确认、重复启动包、回复后丢线和事件重投都�
   const view = () => registry.view(user, space, c).focus!
   assert.equal(view().phase, 'approval')
   const answer: Action = { type: 'answer', run, requestId: view().ask!.id, accept: true }
-  action(answer)
+  await action(answer)
   const command = toLocal.shift()!
   assert.equal(command.type, 'command')
+  assert.throws(() => worker.receive({ ...command, action: { kind: 'stop' } }), /指令与本机/)
+  assert.throws(() => worker.receive({ ...command, key: id() }), /序号/)
+  assert.throws(
+    () => worker.receive({ ...command, proof: { ...command.proof, time: Date.now() - 120000 } }),
+    /过期/,
+  )
+  assert.equal(engine.controls.length, 0)
   worker.receive(command)
   worker.receive(command)
   await tick()
@@ -107,7 +141,7 @@ test('丢失接收确认、重复启动包、回复后丢线和事件重投都�
   await flush()
   assert.equal(view().phase, 'running')
   assert.equal(view().messages.filter((x) => x.text === '已批准本次操作').length, 1)
-  assert.throws(() => action(answer))
+  await assert.rejects(action(answer))
   engine.complete(run, '原任务完成')
   const final = toRemote[0]!
   assert.equal(final.type, 'event')
@@ -122,7 +156,7 @@ test('丢失接收确认、重复启动包、回复后丢线和事件重投都�
   assert.equal(view().phase, 'completed')
   assert.equal(view().messages.filter((x) => x.text === '原任务完成').length, 1)
   assert.equal(engine.jobs.length, 1)
-  assert.equal(action(start, key).id, run)
+  assert.equal((await action(start, key)).id, run)
   const localJob = local.get<{ updates: unknown[]; history: Update[] }>('job:' + run)!
   assert.equal(localJob.updates.length, 0)
   assert.ok(localJob.history.some((v) => v.kind === 'done'))

@@ -6,7 +6,11 @@ import { WebSocketServer, WebSocket } from 'ws'
 import { z } from 'zod'
 import { requireSafe } from '../guard.js'
 import { Failure, requireThat } from '../errors.js'
-import { envelope, pairing, toServer } from '../protocol.js'
+import { identity, publicPair } from '../security/identity.js'
+import { maxFrame } from '../security/stream.js'
+import { Exchange, packet } from './exchange.js'
+import { acceptNode } from './nodes.js'
+import { webPublic, pairing } from '../protocol.js'
 import { Vault } from '../storage.js'
 import { Registry } from './registry.js'
 import { Hub } from './hub.js'
@@ -35,7 +39,7 @@ async function read<T>(req: IncomingMessage, schema: z.ZodType<T>) {
   const chunks: Buffer[] = []
   for await (const part of req) {
     length += part.length
-    requireThat(length < 131072, '请求内容过长', 413)
+    requireThat(length < 210000, '请求内容过长', 413)
     chunks.push(part)
   }
   let data
@@ -101,11 +105,13 @@ export async function startServer(options: Options) {
   const db = new Vault(options.dir, options.storageKey, true)
   const registry = new Registry(db)
   const hub = new Hub(registry)
+  const signing = identity(db)
+  const exchange = new Exchange(registry, hub)
   const watchers = new Map<ServerResponse, { client: string; sid: string }>()
   const failures = new Map<string, number[]>()
   const streams = new WebSocketServer({
     noServer: true,
-    maxPayload: 4 * 1024 * 1024,
+    maxPayload: maxFrame,
     perMessageDeflate: false,
   })
   const alive = new Set<WebSocket>()
@@ -149,33 +155,46 @@ export async function startServer(options: Options) {
     const url = new URL(req.url ?? '/', 'https://localhost')
     const path = url.pathname
     if (req.method === 'GET' && !path.startsWith('/api/')) return staticFile(options.web, path, res)
-    if (req.method === 'POST' && (path === '/api/pair' || path === '/api/register')) {
+    if (req.method === 'POST' && path === '/api/packet') {
+      const parcel = await read(req, packet)
+      const user = registry.resolve(session(req))
+      requireThat(registry.device(parcel.route).user.id === user.id, '设备身份已变更', 401)
+      return json(res, { data: await exchange.answer(parcel) })
+    }
+    if (req.method === 'POST' && ['/api/pair', '/api/register', '/api/upgrade'].includes(path)) {
       const source = req.socket.remoteAddress || 'local'
       const recent = (failures.get(source) ?? []).filter((t) => t > Date.now() - 60000)
       requireThat(recent.length < 8, '配对尝试过多，请稍后重试', 429)
       failures.set(source, [...recent, Date.now()])
-      const input = await read(req, pairing)
-      requireSafe(input.name)
-      if (path === '/api/register') {
-        const result = registry.addNode(input.name, input.code)
+      if (path === '/api/upgrade') {
+        const input = await read(req, z.strictObject({ token: z.string().length(43), keys: publicPair }))
+        const result = registry.upgrade(input.token, input.keys)
         failures.delete(source)
         refresh(result.space)
-        return json(res, result)
+        return json(res, { ...result, coordinator: signing.publicKeys })
       }
-      const { user, token } = registry.addClient(input.name, input.code)
+      if (path === '/api/register') {
+        const input = await read(req, pairing.extend({ keys: publicPair }))
+        requireSafe(input.name)
+        const result = registry.addNode(input.name, input.code, input.keys)
+        failures.delete(source)
+        refresh(result.space)
+        return json(res, { ...result, coordinator: signing.publicKeys })
+      }
+      const input = await read(req, pairing.extend({ publicKey: webPublic }))
+      requireSafe(input.name)
+      const { user, token, seed, route } = registry.addClient(input.name, input.code, input.publicKey)
       failures.delete(source)
       res.setHeader(
         'Set-Cookie',
         cookieName + '=' + token + '; Path=/; Secure; HttpOnly; SameSite=Strict; Max-Age=2592000',
       )
+      if (user.owner) hub.refreshSigners()
       refresh()
-      return json(res, user)
+      return json(res, { user, seed, route })
     }
     const me = registry.resolve(session(req))
     const sid = url.searchParams.get('space') || undefined
-    if (req.method === 'GET' && path === '/api/state') {
-      return json(res, registry.view(me, sid, url.searchParams.get('session') || undefined))
-    }
     if (req.method === 'GET' && path === '/api/events') {
       requireThat(sid && registry.permits(me.id, sid), '需要指定空间', 403)
       res.writeHead(200, { 'Content-Type': 'text/event-stream', 'X-Accel-Buffering': 'no' })
@@ -183,17 +202,6 @@ export async function startServer(options: Options) {
       res.on('close', () => watchers.delete(res))
       res.write('retry: 2500\ndata: ready\n\n')
       return
-    }
-    if (req.method === 'POST' && path === '/api/action') {
-      const input = await read(req, envelope)
-      return json(res, hub.action(me, input))
-    }
-    if (req.method === 'POST' && path === '/api/logout') {
-      await read(req, z.strictObject({}))
-      hub.logout(me)
-      res.setHeader('Set-Cookie', cookieName + '=; Path=/; Secure; HttpOnly; SameSite=Strict; Max-Age=0')
-      refresh()
-      return json(res, {})
     }
     throw new Failure('未找到', 404)
   }
@@ -221,32 +229,32 @@ export async function startServer(options: Options) {
       return socket.destroy()
     const token = auth.slice(7)
     try {
-      registry.resolveNode(token)
+      registry.nodeByRoute(token)
     } catch {
       socket.end('HTTP/1.1 401 Unauthorized\r\nConnection: close\r\n\r\n')
       return
     }
     streams.handleUpgrade(req, socket, head, (ws) => {
-      const link = hub.connect(token, {
-        send: (obj) => {
-          if (ws.readyState === WebSocket.OPEN) ws.send(JSON.stringify(obj))
+      ws.on('error', () => ws.terminate())
+      const link = acceptNode(
+        token,
+        {
+          write: (raw) => {
+            if (ws.readyState === WebSocket.OPEN) ws.send(raw)
+          },
+          end: (code) => ws.close(code),
         },
-        end: () => ws.close(4003, 'revoked'),
-      })
+        registry,
+        hub,
+        signing,
+      )
       alive.add(ws)
       ws.on('pong', () => alive.add(ws))
-      ws.on('message', (raw) => {
-        try {
-          link.receive(toServer.parse(JSON.parse(raw.toString())))
-        } catch {
-          ws.close(4000, 'invalid message')
-        }
-      })
+      ws.on('message', (raw) => link.read(raw.toString()))
       ws.on('close', () => {
         alive.delete(ws)
         link.close()
       })
-      ws.on('error', () => ws.terminate())
     })
   })
   const timer = setInterval(() => {

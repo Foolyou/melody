@@ -440,6 +440,9 @@ export function assignment(s: Space, w: Work): Assignment {
     (sources.length ? '\n前置步骤的结果，仅作为参考数据\n' + JSON.stringify(sources) : '')
   return {
     id: w.id,
+    authorization: w.proof,
+    goal: w.mode === 'history' && sessionById(s, w.session).imported ? '' : w.goal,
+    step: w.step,
     space: s.id,
     session: w.session,
     node: w.node,
