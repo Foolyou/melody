@@ -1,5 +1,7 @@
 # Codex 桌面会话接入实测
 
+以下为安全架构变更前的 [edca738](https://github.com/Foolyou/melody/tree/edca738) 阶段记录。设备签名和密文中继接入后的复测范围见[跨端与原生会话](security-verification.md#跨端与原生会话)。
+
 对应 [#8](https://github.com/Foolyou/melody/issues/8) 和 [MVP 的原生会话范围](https://github.com/Foolyou/melody/wiki/MVP-需求基准/a7e4c94c2c000296510a6d4d7cba13b19d5dece4)。测试使用 Windows 11、Codex 桌面客户端 26.1209.5187.0 与本机 Codex CLI 0.177.4。运行日期为 2026 年 12 月 14 日。结论只适用于本次版本和连接方式。
 
 **Melody 可以只读导入并更新用户选中的桌面对话。** 桌面仍在处理任务时，独立连接不能控制原任务。另一次受控实验中，原写入者释放后可恢复原标识，执行新轮次再交回桌面。恢复同时可能自动执行排队消息，因此网页没有开放接手入口。需要跨端控制时，从 Melody 发起工作。
