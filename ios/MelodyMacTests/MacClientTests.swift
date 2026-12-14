@@ -1,4 +1,5 @@
 import AppKit
+@preconcurrency import ScreenCaptureKit
 import Security
 import SwiftUI
 import XCTest
@@ -46,6 +47,7 @@ final class MacClientTests: XCTestCase {
         store.activate()
         XCTAssertFalse(store.paired)
         XCTAssertFalse(store.canNavigate)
+        try await capture(store, name: "07-mac-pairing", content: Pairing())
         let fields = try JSONDecoder().decode([String: String].self, from: Data(contentsOf: file))
         var wrong = fields
         let pin = try XCTUnwrap(fields["pin"])
@@ -66,7 +68,8 @@ final class MacClientTests: XCTestCase {
         let ask = try XCTUnwrap(current.ask)
         let run = try XCTUnwrap(current.current)
         XCTAssertEqual(current.phase, .approval)
-        try await captureWorkspace(store)
+        let board = try XCTUnwrap(store.board)
+        try await capture(store, name: "06-mac-approval", content: MacWorkspace(board: board))
         let otherCredentials = TemporaryCredentials()
         let other = Store(credentials: otherCredentials)
         let otherID = try await enroll(other, via: store, using: fields)
@@ -203,25 +206,40 @@ final class MacClientTests: XCTestCase {
     }
 
     @MainActor
-    private func captureWorkspace(_ store: Store) async throws {
-        let board = try XCTUnwrap(store.board)
+    private func capture<Content: View>(_ store: Store, name: String, content: Content) async throws {
+        guard #available(macOS 14.4, *) else { throw XCTSkip("窗口截图需要 macOS 14.4 或更高版本。") }
         let size = NSRect(x: 0, y: 0, width: 1120, height: 760)
-        let screen = MacWorkspace(board: board).environment(store).tint(.melody)
-        let view = NSHostingView(rootView: screen)
-        let window = NSWindow(contentRect: size, styleMask: [.titled, .resizable], backing: .buffered, defer: false)
+        let style: NSWindow.StyleMask = [.titled, .closable, .miniaturizable, .resizable]
+        let window = NSWindow(contentRect: size, styleMask: style, backing: .buffered, defer: false)
+        window.title = "Melody"
         window.isReleasedWhenClosed = false
-        window.contentView = view
-        window.orderFront(nil)
+        window.contentView = NSHostingView(rootView: content.environment(store).tint(.melody))
+        window.center()
+        window.makeKeyAndOrderFront(nil)
         defer { window.close() }
-        try await Task.sleep(for: .milliseconds(800))
-        view.layoutSubtreeIfNeeded()
-        let bitmap = try XCTUnwrap(view.bitmapImageRepForCachingDisplay(in: view.bounds))
-        view.cacheDisplay(in: view.bounds, to: bitmap)
+        try await Task.sleep(for: .milliseconds(900))
+        let available = try await SCShareableContent.currentProcess
+        let target = try XCTUnwrap(available.windows.first { $0.windowID == CGWindowID(window.windowNumber) })
+        let filter = SCContentFilter(desktopIndependentWindow: target)
+        let configuration = SCStreamConfiguration()
+        configuration.width = Int(target.frame.width * window.backingScaleFactor)
+        configuration.height = Int(target.frame.height * window.backingScaleFactor)
+        configuration.showsCursor = false
+        configuration.ignoreShadowsSingleWindow = true
+        let frame = try await SCScreenshotManager.captureImage(contentFilter: filter, configuration: configuration)
+        let bitmap = NSBitmapImageRep(cgImage: frame)
         XCTAssertGreaterThanOrEqual(bitmap.pixelsWide, 880)
+        if name == "06-mac-approval" {
+            let area = CGRect(x: 22, y: 90, width: 245, height: 420)
+                .applying(CGAffineTransform(scaleX: window.backingScaleFactor, y: window.backingScaleFactor))
+            let sidebar = try XCTUnwrap(frame.cropping(to: area))
+            let bytes = try XCTUnwrap(NSBitmapImageRep(cgImage: sidebar).representation(using: .png, properties: [:]))
+            XCTAssertGreaterThan(bytes.count, 6000, "会话侧栏未渲染")
+        }
         let image = try XCTUnwrap(bitmap.representation(using: .png, properties: [:]))
         XCTAssertGreaterThan(image.count, 12000)
         let artifact = XCTAttachment(data: image, uniformTypeIdentifier: "public.png")
-        artifact.name = "06-mac-approval"
+        artifact.name = name
         artifact.lifetime = .keepAlways
         add(artifact)
     }

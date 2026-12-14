@@ -100,6 +100,7 @@ jobs:
             ios/build/Melody-macOS-icon.png
             ios/build/Melody-iOS-icon.png
             ios/build/06-mac-approval.png
+            ios/build/07-mac-pairing.png
           if-no-files-found: error
           retention-days: 2
           compression-level: 0
