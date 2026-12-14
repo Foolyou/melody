@@ -1,0 +1,14 @@
+name: Install locked dependencies
+description: Cache package content only and verify the lockfile on each runner
+runs:
+  using: composite
+  steps:
+    - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
+      if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
+      with:
+        path: ${{ runner.temp }}/melody-npm/_cacache
+        key: npm-v1-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('package-lock.json') }}
+    - run: npm ci --ignore-scripts --no-fund --no-audit --prefer-offline
+      shell: bash
+      env:
+        npm_config_cache: ${{ runner.temp }}/melody-npm

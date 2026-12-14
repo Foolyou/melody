@@ -1,0 +1,132 @@
+name: Check Apple client
+description: Verify the runner against prior evidence or run native checks locally
+inputs:
+  lane:
+    description: ios or macos
+    required: true
+outputs:
+  key:
+    description: Commit, tree and native environment digest
+    value: ${{ steps.match.outputs.key }}
+  reuse:
+    description: Whether a prior full run matched
+    value: ${{ steps.match.outputs.reuse }}
+runs:
+  using: composite
+  steps:
+    - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
+      with:
+        node-version: 24
+        package-manager-cache: false
+    - id: match
+      name: Check native environment
+      shell: bash
+      env:
+        LANE: ${{ inputs.lane }}
+      run: node scripts/ci/apple.mjs "$LANE"
+    - name: Render and verify native icons
+      if: env.MODE == 'icon' || env.CHECK_SMOKE == 'true'
+      shell: bash
+      run: SRCROOT="$PWD/ios" sh ios/Scripts/assets.sh
+    - name: Prepare verified Go toolchain
+      if: env.MODE != 'icon' && steps.match.outputs.reuse == 'false'
+      shell: bash
+      run: |
+        ios/ci_scripts/ci_post_clone.sh
+        echo "$PWD/ios/build/cloud/go/bin" >> "$GITHUB_PATH"
+    - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
+      if: >-
+        env.MODE != 'icon' && steps.match.outputs.reuse == 'false' && steps.match.outputs.image != '' &&
+        (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)
+      with:
+        path: ~/Library/Caches/go-build/melody-*
+        key: native-v1-${{ runner.arch }}-${{ inputs.lane }}-${{ steps.match.outputs.image }}-${{ hashFiles('native/**', 'ios/Scripts/native.sh', 'ios/ci_scripts/ci_post_clone.sh') }}
+    - uses: ./.github/actions/install
+      if: steps.match.outputs.reuse == 'false' && (env.MODE == 'full' || (env.MODE == 'smoke' && inputs.lane == 'macos'))
+    - name: Build isolated test service
+      if: steps.match.outputs.reuse == 'false' && (env.MODE == 'full' || (env.MODE == 'smoke' && inputs.lane == 'macos'))
+      shell: bash
+      run: npm run build
+    - name: Run native checks
+      if: env.MODE != 'icon' && steps.match.outputs.reuse == 'false'
+      env:
+        LANE: ${{ inputs.lane }}
+      shell: bash
+      run: |
+        case "$LANE" in
+          ios) script=verify.sh ;;
+          macos) script=verify_mac.sh ;;
+          *) exit 1 ;;
+        esac
+        case "$MODE" in
+          full) bash "ios/Scripts/$script" ;;
+          smoke) bash "ios/Scripts/$script" --smoke ;;
+          *) exit 1 ;;
+        esac
+    - name: Exercise both smoke scripts when changing the verification tools
+      if: env.CHECK_SMOKE == 'true'
+      shell: bash
+      run: |
+        bash ios/Scripts/verify_mac.sh --smoke
+        bash ios/Scripts/verify.sh --smoke
+    - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+      if: env.MODE == 'icon'
+      with:
+        name: Melody-icons
+        path: |
+          ios/Melody/Assets.xcassets/AppIcon.appiconset/AppIcon.png
+          ios/Melody/Assets.xcassets/AppIcon.appiconset/Mac-512-2x.png
+        if-no-files-found: error
+        retention-days: 2
+        compression-level: 0
+    - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+      if: (env.MODE == 'smoke' && inputs.lane == 'ios') || env.CHECK_SMOKE == 'true'
+      with:
+        name: Melody-iOS-smoke
+        path: |
+          ios/build/smoke/01-pairing.png
+          ios/build/smoke/09-ios-dark.png
+        if-no-files-found: error
+        retention-days: 2
+        compression-level: 0
+    - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+      if: (env.MODE == 'smoke' && inputs.lane == 'macos') || env.CHECK_SMOKE == 'true'
+      with:
+        name: Melody-macOS-smoke
+        path: |
+          ios/build/smoke/06-mac-approval.png
+          ios/build/smoke/07-mac-pairing.png
+          ios/build/smoke/08-mac-dark.png
+        if-no-files-found: error
+        retention-days: 2
+        compression-level: 0
+    - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+      if: inputs.lane == 'ios' && env.MODE == 'full' && steps.match.outputs.reuse == 'false'
+      with:
+        name: Melody-iOS
+        path: |
+          ios/build/Melody-device-unsigned.zip
+          ios/build/Melody-simulator-arm64.zip
+          ios/build/01-pairing.png
+          ios/build/02-inbox.png
+          ios/build/03-pending.png
+          ios/build/04-approval.png
+          ios/build/05-bots.png
+          ios/build/09-ios-dark.png
+        if-no-files-found: error
+        retention-days: 2
+        compression-level: 0
+    - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+      if: inputs.lane == 'macos' && env.MODE == 'full' && steps.match.outputs.reuse == 'false'
+      with:
+        name: Melody-macOS
+        path: |
+          ios/build/Melody-macOS-universal-local.zip
+          ios/build/Melody-macOS-icon.png
+          ios/build/Melody-iOS-icon.png
+          ios/build/06-mac-approval.png
+          ios/build/07-mac-pairing.png
+          ios/build/08-mac-dark.png
+        if-no-files-found: error
+        retention-days: 2
+        compression-level: 0

@@ -7,6 +7,9 @@
     "node": ">=24.15"
   },
   "scripts": {
+    "ci:status": "node scripts/ci/status.mjs",
+    "ci:plan": "node scripts/ci/plan.mjs",
+    "test:ci": "node --test scripts/ci/*.test.mjs",
     "preview:icon": "node scripts/preview-icon.mjs",
     "format:check": "prettier --check src tests scripts package.json tsconfig.json",
     "build": "npm run check && npm run build:node",
@@ -28,7 +31,7 @@
     "test": "npm run build && node --test --test-concurrency=2 dist/tests/*.test.js",
     "test:native": "cd native && go mod verify && go vet ./... && go test -count=1 ./...",
     "audit:privacy": "node scripts/privacy.mjs",
-    "verify": "npm run audit:privacy && npm run format:check && npm test && npm run test:native"
+    "verify": "npm run audit:privacy && npm run test:ci && npm run preview:icon && npm run format:check && npm test && npm run test:native"
   },
   "dependencies": {
     "canonicalize": "5.1.0",
