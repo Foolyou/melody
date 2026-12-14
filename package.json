@@ -7,6 +7,7 @@
     "node": ">=24.15"
   },
   "scripts": {
+    "preview:icon": "node scripts/preview-icon.mjs",
     "format:check": "prettier --check src tests scripts package.json tsconfig.json",
     "build": "npm run check && npm run build:node",
     "build:node": "tsc -p tsconfig.json",
@@ -37,6 +38,7 @@
     "zod": "4.6.7"
   },
   "devDependencies": {
+    "@resvg/resvg-js": "2.6.2",
     "@types/node": "24.19.5",
     "@types/ws": "8.18.2",
     "prettier": "3.10.2",
