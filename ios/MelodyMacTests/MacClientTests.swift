@@ -67,6 +67,15 @@ final class MacClientTests: XCTestCase {
         let run = try XCTUnwrap(current.current)
         XCTAssertEqual(current.phase, .approval)
         try await captureWorkspace(store)
+        let otherCredentials = TemporaryCredentials()
+        let other = Store(credentials: otherCredentials)
+        let otherID = try await enroll(other, via: store, using: fields)
+        other.open(session.id)
+        await other.refresh()
+        XCTAssertTrue(other.board?.focus?.ask?.id == ask.id)
+        let denied = await other.perform(["type": "newSpace", "name": "受限空间", "strict": true])
+        XCTAssertNil(denied)
+        XCTAssertTrue(other.canAct)
 
         let answer: Fields = ["type": "answer", "run": run, "requestId": ask.id, "accept": true]
         let approved = await store.perform(answer)
@@ -82,6 +91,29 @@ final class MacClientTests: XCTestCase {
         let steered = await store.perform(["type": "steer", "run": run, "text": "补充离线搜索"])
         XCTAssertNotNil(steered)
         try await waitForUpdate(store) { $0.messages?.contains { $0.text == "补充离线搜索" } == true }
+        await other.refresh()
+        XCTAssertNil(other.board?.focus?.ask)
+        XCTAssertTrue(other.board?.focus?.messages?.contains { $0.text == "补充离线搜索" } == true)
+        let revoked = await store.perform(["type": "revokeClient", "client": otherID])
+        XCTAssertNotNil(revoked)
+        await other.refresh()
+        XCTAssertFalse(other.paired)
+        XCTAssertFalse(other.canAct)
+        XCTAssertNil(other.board)
+        XCTAssertTrue(otherCredentials.empty)
+        XCTAssertTrue(store.canAct)
+        XCTAssertTrue(store.board?.focus?.id == session.id)
+        let forgottenID = try await enroll(other, via: store, using: fields)
+        XCTAssertTrue(forgottenID != otherID)
+        await other.leave(local: true)
+        XCTAssertTrue(otherCredentials.empty)
+        other.suspend()
+        other.activate()
+        XCTAssertFalse(other.paired)
+        await store.refresh()
+        XCTAssertTrue(store.board?.clients.contains { $0.id == forgottenID } == true)
+        let removed = await store.perform(["type": "revokeClient", "client": forgottenID])
+        XCTAssertNotNil(removed)
         store.suspend()
         XCTAssertFalse(store.paired)
         XCTAssertFalse(store.canAct)
@@ -129,6 +161,34 @@ final class MacClientTests: XCTestCase {
         store.suspend()
         store.activate()
         XCTAssertFalse(store.paired)
+    }
+
+    @MainActor
+    private func enroll(_ member: Store, via owner: Store, using fields: [String: String]) async throws -> String {
+        let invitation = await owner.perform(["type": "pair", "target": "client"])
+        var payload = fields
+        payload["code"] = try XCTUnwrap(invitation?.value["code"] as? String)
+        payload["name"] = "接续设备"
+        member.activate()
+        await member.pair(payload)
+        await member.refresh()
+        XCTAssertTrue(member.paired)
+        XCTAssertFalse(member.canAct)
+        XCTAssertNil(member.board)
+        XCTAssertFalse(member.waiting.isEmpty)
+        await owner.refresh()
+        let request = try XCTUnwrap(owner.board?.clients.first {
+            $0.pending == true && $0.fingerprint == member.waiting
+        })
+        let confirmed = await owner.perform(["type": "confirmClient", "client": request.id,
+                                             "fingerprint": member.waiting])
+        XCTAssertNotNil(confirmed)
+        await member.refresh()
+        XCTAssertTrue(member.canAct)
+        XCTAssertTrue(member.board?.me.owner == false)
+        XCTAssertTrue(member.board?.me.id == request.id)
+        XCTAssertTrue(member.board?.space.id == owner.board?.space.id)
+        return request.id
     }
 
     @MainActor
