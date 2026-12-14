@@ -278,3 +278,24 @@ test('仅在允许写入的项目确认本轮新增和修改，拒绝路径替�
   f.notify('turn/completed', { turn: { status: 'completed' } })
   await f.done
 })
+
+test('执行端关闭时仍在探测版本，不得再次启动 Codex 子进程', async () => {
+  using dir = mkdtempDisposableSync(join(tmpdir(), 'melody-shutdown-'))
+  const db = new Vault(join(dir.path, 'agent'))
+  let connections = 0
+  const agent = new Codex(db, dir.path, false, process.execPath, [], () => {
+    connections++
+    throw new Error('不应启动')
+  })
+  try {
+    const pending = agent.status()
+    agent.close()
+    await pending
+    assert.equal(connections, 0)
+    await agent.status()
+    assert.equal(connections, 0)
+  } finally {
+    agent.close()
+    db.close()
+  }
+})

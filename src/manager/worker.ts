@@ -137,6 +137,7 @@ export class Worker {
       await exec('git', ['--version'], { windowsHide: true, timeout: 4000 })
       tools.push('git')
     } catch {}
+    requireThat(!this.closed, '执行端已关闭')
     const { runtime, version } = await this.engine.status()
     const os =
       ({ win32: 'Windows', linux: 'Linux', darwin: 'macOS' } as Record<string, string>)[platform()] ||

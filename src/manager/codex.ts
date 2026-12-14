@@ -38,6 +38,7 @@ type Running = {
 type ThreadRef = { thread: string; project: string; space: string; dir: string; planning: boolean }
 
 export class Codex implements Engine {
+  private closed = false
   private rpc?: AppServer
   private preparing?: Promise<AppServer>
   private connect: () => AppServer
@@ -67,6 +68,7 @@ export class Codex implements Engine {
   }
 
   private async connection() {
+    requireThat(!this.closed, '执行端已关闭')
     if (this.preparing) return this.preparing
     this.preparing = this.initialize()
     try {
@@ -122,6 +124,7 @@ export class Codex implements Engine {
   async status() {
     let runtime: RuntimeStatus = 'unknown'
     let version = ''
+    if (this.closed) return { runtime, version }
     try {
       version =
         (
@@ -521,6 +524,7 @@ export class Codex implements Engine {
   }
 
   close() {
+    this.closed = true
     this.rpc?.stop()
   }
 }
