@@ -32,8 +32,48 @@ where
     station.changed()?;
     Ok(next)
 }
-type Control = mpsc::UnboundedSender<Effect>;
-type Controls = mpsc::UnboundedReceiver<Effect>;
+struct Intervention {
+    command: String,
+    effect: Effect,
+}
+type Control = mpsc::UnboundedSender<Intervention>;
+type Controls = mpsc::UnboundedReceiver<Intervention>;
+
+impl Intervention {
+    fn resolve(self, shared: &Shared, job: &Job) -> Result<Option<Effect>> {
+        let mut station = guard(shared)?;
+        let at = now();
+        if station.ledger.check_control(&self.command, job, at).is_ok() {
+            return Ok(Some(self.effect));
+        }
+        let Some(session) = station
+            .ledger
+            .view
+            .sessions
+            .get_mut(&job.session)
+            .filter(|s| s.current_job.as_ref() == Some(&job.id))
+        else {
+            return Ok(None);
+        };
+        session.add(
+            Author::System,
+            "授权或操作已失效，未执行 · Authorization changed. Intervention skipped.".into(),
+            "manager",
+            at,
+        );
+        station.changed()?;
+        Ok(match self.effect {
+            Effect::Respond {
+                session, approval, ..
+            } => Some(Effect::Respond {
+                session,
+                approval,
+                allow: false,
+            }),
+            Effect::Steer { .. } | Effect::Stop { .. } => None,
+        })
+    }
+}
 
 pub async fn run(shared: Shared) -> Result<()> {
     let mut controls: Map<String, Control> = Map::new();
@@ -121,7 +161,7 @@ pub async fn run(shared: Shared) -> Result<()> {
         if !m.ledger.pending.is_empty() {
             let pending = std::mem::take(&mut m.ledger.pending);
             m.save()?;
-            for (_, effect) in pending {
+            for (command, effect) in pending {
                 let s = match &effect {
                     Effect::Steer { session, .. }
                     | Effect::Respond { session, .. }
@@ -136,7 +176,7 @@ pub async fn run(shared: Shared) -> Result<()> {
                     .and_then(|k| m.ledger.view.jobs.get(k))
                     .is_some_and(|j| m.ledger.view.check_job(j, now()).is_ok());
                 if ok && let Some(tx) = controls.get(s) {
-                    let _ = tx.send(effect);
+                    let _ = tx.send(Intervention { command, effect });
                 }
             }
         }
@@ -201,15 +241,21 @@ async fn suggest(shared: Shared, job: &Job, mut commands: Controls, sample: bool
         let dir = tempfile::tempdir()?;
         Codex::suggest(dir.path(), &context, &job.prompt).await
     };
-    tokio::select! {
-        result=tokio::time::timeout(Duration::from_secs(100),generate)=>{
-            update(&shared,|v|{
+    let planning = tokio::time::timeout(Duration::from_secs(100), generate);
+    tokio::pin!(planning);
+    loop {
+        tokio::select! {
+        result=&mut planning=>{
+            return update(&shared,|v|{
                 if let Ok(Ok(parts))=result && v.sessions.get(&job.session).is_some_and(|s|s.state==State::Running)
                     && v.publish_plan(&job.id,parts,now()).is_ok() {return Ok(())}
                 v.transition(&job.id,State::Failed,"未获得有效方案，未创建子任务 · No verified plan. No tasks scheduled.",None,now())
             })
         }
-        _=commands.recv()=>update(&shared,|v|v.transition(&job.id,State::Stopped,"已停止规划 · Planning stopped",None,now()))
+        Some(request)=commands.recv()=>{
+            if matches!(request.resolve(&shared,job)?,Some(Effect::Stop{..})) {return update(&shared,|v|v.transition(&job.id,State::Stopped,"已停止规划 · Planning stopped",None,now()));}
+        }
+        }
     }
 }
 async fn verify_job(shared: Shared, job: &Job) -> Result<()> {
@@ -291,7 +337,8 @@ async fn sample(shared: Shared, j: &Job, mut commands: Controls) -> Result<()> {
                     else{v.transition(&j.id,State::Complete,"测试检查已完成 · Sample complete",Some(checksum(j.id.as_bytes())),now())}
                 });
             },
-            Some(effect)=commands.recv()=>{
+            Some(request)=commands.recv()=>{
+                let Some(effect)=request.resolve(&shared,j)? else {continue;};
                 match effect{
                     Effect::Respond{approval:aid,allow,..}=>{
                         ensure!(approval.as_ref()==Some(&aid),"wrong approval");
@@ -411,8 +458,8 @@ async fn real(shared: Shared, j: &Job, mut commands: Controls) -> Result<()> {
                     })?;
                 }
             },
-            Some(effect)=commands.recv()=>{
-                guard(&shared)?.ledger.view.check_job(j,now())?;
+            Some(request)=commands.recv()=>{
+                let Some(effect)=request.resolve(&shared,j)? else {continue;};
                 match effect{
                     Effect::Respond{approval:key,allow,..}=>{
                         let (expected,req,until)=approval.take().context("no live approval")?;

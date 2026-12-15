@@ -111,6 +111,56 @@ fn simultaneous_decisions_are_consumed_once_and_retries_keep_receipt() -> Result
     Ok(())
 }
 #[test]
+fn approval_authority_must_still_hold_when_the_worker_consumes_it() -> Result<()> {
+    let (mut ledger, session, _, _) = workspace();
+    ledger.view.devices.get_mut("mobile").unwrap().until = 107;
+    let key = run(
+        &mut ledger,
+        Action::Send {
+            session: session.clone(),
+            text: "Please approve report".into(),
+            generation: 0,
+            turn: None,
+        },
+    )?;
+    ledger
+        .view
+        .transition(&key, State::Running, "", None, 101)?;
+    let s = ledger.view.sessions.get_mut(&session).unwrap();
+    s.turn = Some("first".into());
+    s.decide("first", "Test report only".into(), "report".into(), 1, 102)?;
+    let a = s.approval.clone().unwrap();
+    let decision = Action::Decide {
+        session,
+        approval: a.id.clone(),
+        fingerprint: a.fingerprint(),
+        allow: true,
+    };
+    let cmd = Command::new(&ledger.view, decision, 103);
+    let receipt = ledger.apply("mobile", &cmd, 104, true)?;
+    let mut restored: Ledger = serde_json::from_slice(&serde_json::to_vec(&ledger)?)?;
+    let job = restored.view.jobs[&key].clone();
+    restored.check_control(&receipt.command, &job, 106)?;
+    assert!(restored.check_control(&receipt.command, &job, 107).is_err());
+    restored.view.devices.get_mut("mobile").unwrap().until = 300;
+    assert!(
+        restored
+            .check_control(&receipt.command, &job, cmd.expires)
+            .is_err()
+    );
+    let mut stale = job.clone();
+    stale.id = id();
+    assert!(
+        restored
+            .check_control(&receipt.command, &stale, 105)
+            .is_err()
+    );
+    restored.view.devices.remove("mobile");
+    assert!(restored.check_control(&receipt.command, &job, 105).is_err());
+    Ok(())
+}
+
+#[test]
 fn visibility_and_delegation_are_bounded_by_each_grant() -> Result<()> {
     let (mut l, sid, a, b) = workspace();
     let viewer = Grant {

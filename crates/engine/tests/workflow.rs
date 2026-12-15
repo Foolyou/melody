@@ -125,6 +125,7 @@ async fn exercise(
     a: &mut Sdk,
     b: &mut Sdk,
     fault: Arc<DropReceipt>,
+    manager: &Arc<Mutex<Station>>,
 ) -> Result<()> {
     let alpha = a
         .current()?
@@ -280,6 +281,43 @@ async fn exercise(
         "interrupt not confirmed"
     );
     println!("Both steer and interrupt were confirmed on the active turn");
+    send(a, &stopped, message).await?;
+    let waiting = read_until(b, sid, |s| s.approval.is_some() || !s.state.busy()).await?;
+    let decision = approve(&waiting, true)?;
+    if real && !exact_fixture_command(&waiting.approval.as_ref().unwrap().detail, dir) {
+        b.execute(approve(&waiting, false)?).await?;
+        anyhow::bail!("unexpected command declined");
+    }
+    {
+        let mut worker = manager.lock().unwrap();
+        let at = melody_engine::transport::now();
+        let command = melody_engine::domain::Command::new(&worker.ledger.view, decision, at);
+        let actor = b.id();
+        let receipt = worker.ledger.apply(&actor, &command, at, true)?;
+        ensure!(
+            worker.ledger.pending.contains_key(&receipt.command),
+            "approval not accepted"
+        );
+        worker.ledger.view.devices.get_mut(&actor).unwrap().until = at;
+        worker.changed()?;
+    }
+    let result = read_until(a, sid, |s| !s.state.busy()).await?;
+    ensure!(
+        result
+            .messages
+            .iter()
+            .any(|m| m.author == Author::System && m.body.ends_with("Intervention skipped.")),
+        "expired control not refused"
+    );
+    if real {
+        ensure!(
+            std::fs::read_to_string(dir.join("audit.txt"))?.trim() == "RIVER",
+            "expired approval had a side effect"
+        );
+    } else {
+        ensure!(result.state == State::Stopped, "expired control executed");
+    }
+    println!("Intervention expired after acceptance and caused no extra write");
     Ok(())
 }
 
@@ -366,7 +404,7 @@ async fn workflow(real: bool) -> Result<()> {
     let manager = tokio::spawn(runner::run(shared.clone()));
     let result = timeout(
         Duration::from_secs(220),
-        exercise(real, &alpha, &mut a, &mut b, fault),
+        exercise(real, &alpha, &mut a, &mut b, fault, &shared),
     )
     .await;
     manager.abort();

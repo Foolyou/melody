@@ -254,6 +254,8 @@ struct Record {
     actor: String,
     digest: String,
     receipt: Receipt,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    controlled_job: Option<String>,
     expires: u64,
 }
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -295,6 +297,25 @@ impl Ledger {
             .filter(|r| r.actor == actor)
             .map(|r| r.receipt.clone()))
     }
+    pub fn check_control(&self, command: &str, job: &Job, at: u64) -> Result<()> {
+        let entry = self.history.get(command).context("unknown control")?;
+        let access = self.view.grant(&entry.actor, at)?;
+        ensure!(
+            entry.controlled_job.as_ref() == Some(&job.id)
+                && entry.receipt.object == job.session
+                && entry.expires > at
+                && access.role != Role::Viewer
+                && access.permits("codex")
+                && access.permits_all(&job.required)
+                && self
+                    .view
+                    .sessions
+                    .get(&job.session)
+                    .is_some_and(|s| access.allows(s)),
+            "control authorization expired"
+        );
+        self.view.check_job(job, at)
+    }
     pub fn apply(&mut self, actor: &str, cmd: &Command, at: u64, live: bool) -> Result<Receipt> {
         ensure!(
             cmd.space == self.view.id && cmd.id.len() == 22,
@@ -330,9 +351,10 @@ impl Ledger {
             when: at,
         };
         self.view = next;
-        if let Some(e) = effect {
-            self.pending.insert(cmd.id.clone(), e);
-        }
+        let controlled_job = effect.and_then(|effect| {
+            self.pending.insert(cmd.id.clone(), effect);
+            self.view.sessions.get(&receipt.object)?.current_job.clone()
+        });
         self.history
             .retain(|_, r| r.expires.saturating_add(604800) > at);
         self.history.insert(
@@ -341,6 +363,7 @@ impl Ledger {
                 actor: actor.into(),
                 digest,
                 receipt: receipt.clone(),
+                controlled_job,
                 expires: cmd.expires,
             },
         );
