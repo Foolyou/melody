@@ -1336,3 +1336,6 @@ mod tests {
         assert!(QueuedEvent::system(3, Event::Lock).current(3, Some("another")));
     }
 }
+
+#[cfg(all(windows, test))]
+mod stream;
