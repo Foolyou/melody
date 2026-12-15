@@ -216,11 +216,20 @@ fn devices(a: Ui, s: Arc<Snapshot>) -> View {
     let mut column = view().w_full().gap_3();
     #[cfg(windows)]
     {
+        use melody_engine::workstation::Startup;
         let mut local = panel().child(sub(a.t("本机服务", "Local services")));
-        for (kind, label, running) in [
-            ("server", "Server", s.server),
-            ("manager", "Manager", s.manager),
+        for (kind, label, running, startup) in [
+            ("server", "Server", s.server, s.startup[0]),
+            ("manager", "Manager", s.manager, s.startup[1]),
         ] {
+            if startup == Startup::Absent {
+                local = local.child(help(format!(
+                    "{}  ·  {}",
+                    label,
+                    a.t("未在本机配置", "Not configured locally")
+                )));
+                continue;
+            }
             let line = row()
                 .justify_between()
                 .child(body(format!(
@@ -251,14 +260,30 @@ fn devices(a: Ui, s: Arc<Snapshot>) -> View {
                         a.send(Event::Service(kind, !running))
                     },
                 ));
-            local = local.child(line).child(
+            local = local.child(line);
+            if startup == Startup::Conflict {
+                local = local.child(help(a.t(
+                    "自启项冲突，请检查本机设置。",
+                    "Conflicting startup entry. Check local settings.",
+                )));
+                continue;
+            }
+            let enabled = startup == Startup::Enabled;
+            local = local.child(
                 row()
-                    .child(link(a.t("登录时启动", "Start at login"), move || {
-                        a.send(Event::Startup(kind, true))
+                    .child(help(if enabled {
+                        a.t("登录自启已开启", "Starts at login")
+                    } else {
+                        a.t("登录自启已关闭", "Startup disabled")
                     }))
-                    .child(link(a.t("关闭自启", "Disable startup"), move || {
-                        a.send(Event::Startup(kind, false))
-                    })),
+                    .child(link(
+                        if enabled {
+                            a.t("关闭自启", "Disable startup")
+                        } else {
+                            a.t("登录时启动", "Enable startup")
+                        },
+                        move || a.send(Event::Startup(kind, !enabled)),
+                    )),
             );
         }
         column = column.child(local.child(help(a.t(

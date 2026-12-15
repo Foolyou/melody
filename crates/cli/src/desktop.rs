@@ -11,6 +11,9 @@ use std::io::{BufRead, IsTerminal, Write};
 use zeroize::Zeroizing;
 #[derive(Subcommand)]
 pub enum Control {
+    #[command(hide = true)]
+    Supervise,
+    Logs,
     Start,
     Stop,
     Status,
@@ -27,6 +30,8 @@ pub enum Switch {
 }
 #[derive(Subcommand)]
 pub enum Work {
+    #[command(hide = true)]
+    UnregisterInstallation,
     Init {
         #[arg(long)]
         project: Vec<PathBuf>,
@@ -145,6 +150,15 @@ pub async fn serve_control(config: &Config, role: &str, listener: &Listener) -> 
 pub async fn control(c: &Config, role: &str, op: Control) -> Result<()> {
     let local = instance(c)?;
     match op {
+        Control::Supervise => return local.supervise(role).await,
+        Control::Logs => {
+            c.print(
+                "Service events",
+                "服务事件",
+                json!({"role":role,"events":local.logs(role)?}),
+            );
+            return Ok(());
+        }
         Control::Start => local.start(role).await?,
         Control::Stop => local.stop(role).await?,
         Control::Restart => {
@@ -157,7 +171,7 @@ pub async fn control(c: &Config, role: &str, op: Control) -> Result<()> {
     c.print(
         "Service",
         "服务",
-        json!({"role":role,"running":local.ping(role).await}),
+        json!({"role":role,"running":local.ping(role).await,"managed":local.managed(role).await,"autostart":local.startup_enabled(role)?}),
     );
     Ok(())
 }
@@ -251,6 +265,7 @@ pub async fn work(c: &Config, cmd: Work) -> Result<()> {
     let i = instance(c)?;
     let dir = i.dir("client");
     match cmd {
+        Work::UnregisterInstallation => return Instance::unregister_installation(),
         Work::Status | Work::Diagnose => return status(c).await,
         Work::Manager {
             action: Manager::Control(op),

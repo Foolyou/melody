@@ -72,6 +72,8 @@ pub struct Snapshot {
     pub server: bool,
     #[cfg(windows)]
     pub manager: bool,
+    #[cfg(windows)]
+    pub startup: [melody_engine::workstation::Startup; 2],
     pub cache_days: u64,
     pub partial: bool,
     pub local_pending: usize,
@@ -443,6 +445,7 @@ impl Worker {
             #[cfg(windows)]
             Event::Startup(role, enable) => {
                 instance.autostart(role, enable)?;
+                self.ui.startup = [instance.startup("server"), instance.startup("manager")];
                 self.ui.state = "启动设置已更新 · Startup updated";
             }
             Event::Invite => {
@@ -597,7 +600,11 @@ impl Worker {
                 if now() > self.last_check + 3 {
                     let running = instance.ping("manager").await;
                     let server = instance.ping("server").await;
-                    changed |= self.ui.manager != running || self.ui.server != server;
+                    let startup = [instance.startup("server"), instance.startup("manager")];
+                    changed |= self.ui.manager != running
+                        || self.ui.server != server
+                        || self.ui.startup != startup;
+                    self.ui.startup = startup;
                     self.ui.manager = running;
                     self.ui.server = server;
                     self.last_check = now();

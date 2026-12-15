@@ -1,7 +1,7 @@
 use anyhow::{Context, Result, ensure};
 use melody_transport::{Frame, LIMIT, Service, VERSION};
 use prost::Message;
-use std::{mem::size_of, ptr::null_mut, time::Duration};
+use std::{mem::size_of, os::windows::io::AsRawHandle, ptr::null_mut, time::Duration};
 use tokio::{
     io::{AsyncReadExt, AsyncWriteExt},
     net::windows::named_pipe::{ClientOptions, NamedPipeServer, ServerOptions},
@@ -12,8 +12,10 @@ use windows_sys::Win32::{
     Security::{
         Authorization::{
             ConvertSidToStringSidW, ConvertStringSecurityDescriptorToSecurityDescriptorW,
+            GetSecurityInfo, SE_KERNEL_OBJECT,
         },
-        GetTokenInformation, SECURITY_ATTRIBUTES, TOKEN_QUERY, TOKEN_USER, TokenUser,
+        GetTokenInformation, OWNER_SECURITY_INFORMATION, PSID, SECURITY_ATTRIBUTES, TOKEN_QUERY,
+        TOKEN_USER, TokenUser,
     },
     System::Threading::{GetCurrentProcess, OpenProcessToken},
 };
@@ -37,9 +39,14 @@ fn user() -> Result<String> {
         CloseHandle(token);
         ensure!(ok != 0, "missing user SID");
         let user = &*data.as_ptr().cast::<TOKEN_USER>();
+        sid_string(user.User.Sid)
+    }
+}
+fn sid_string(value: PSID) -> Result<String> {
+    unsafe {
         let mut sid = null_mut();
         ensure!(
-            ConvertSidToStringSidW(user.User.Sid, &mut sid) != 0,
+            ConvertSidToStringSidW(value, &mut sid) != 0,
             "invalid user SID"
         );
         let mut len = 0;
@@ -49,6 +56,36 @@ fn user() -> Result<String> {
         let result = String::from_utf16(std::slice::from_raw_parts(sid, len));
         LocalFree(sid.cast());
         Ok(result?)
+    }
+}
+fn verify_owner(handle: &impl AsRawHandle) -> Result<()> {
+    unsafe {
+        let mut owner = null_mut();
+        let mut descriptor = null_mut();
+        ensure!(
+            GetSecurityInfo(
+                handle.as_raw_handle(),
+                SE_KERNEL_OBJECT,
+                OWNER_SECURITY_INFORMATION,
+                &mut owner,
+                null_mut(),
+                null_mut(),
+                null_mut(),
+                &mut descriptor
+            ) == 0,
+            "missing pipe owner"
+        );
+        let actual = if owner.is_null() {
+            None
+        } else {
+            sid_string(owner).ok()
+        };
+        LocalFree(descriptor);
+        ensure!(
+            actual.context("missing pipe owner")? == user()?,
+            "invalid pipe owner"
+        );
+        Ok(())
     }
 }
 pub fn name(id: &str) -> Result<String> {
@@ -63,7 +100,8 @@ pub fn name(id: &str) -> Result<String> {
     Ok(format!(r"\\.\pipe\Melody-{scope}-{id}"))
 }
 fn create(pipe: &str, first: bool) -> Result<NamedPipeServer> {
-    let sddl: Vec<_> = format!("D:P(A;;GA;;;{})", user()?)
+    let sid = user()?;
+    let sddl: Vec<_> = format!("O:{sid}D:P(A;;GA;;;{sid})")
         .encode_utf16()
         .chain([0])
         .collect();
@@ -147,6 +185,7 @@ pub async fn call(id: &str, frame: Frame) -> Result<Frame> {
                 _ => anyhow::bail!("service not running"),
             }
         };
+        verify_owner(&conn)?;
         let raw = frame.encode_to_vec();
         ensure!(raw.len() <= LIMIT, "oversized IPC request");
         conn.write_u32(raw.len() as u32).await?;

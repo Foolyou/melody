@@ -187,10 +187,11 @@ async fn launch() -> Result<()> {
     );
     let base = args
         .home
+        .or_else(|| std::env::var_os("MELODY_HOME").map(PathBuf::from))
         .or_else(|| dirs::data_local_dir().map(|p| p.join("Melody")))
         .context("no data directory")?;
     let config = Config {
-        base,
+        base: std::path::absolute(base)?,
         instance: args.instance,
         json: args.json,
         interactive: !args.non_interactive && io::stdin().is_terminal() && !args.json,
@@ -241,6 +242,10 @@ async fn main() -> ExitCode {
                 | "operation not allowed"
                 | "invalid instance address"
                 | "service did not start"
+                | "startup entry conflict"
+                | "startup update denied"
+                | "startup path too long"
+                | "service still running"
                 | "already initialized"
                 | "recovery already enabled"
                 | "choose a new recovery file with --out"

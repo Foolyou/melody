@@ -196,7 +196,7 @@ impl Sdk {
             "existing space or identity mismatch"
         );
         view.grant(&self.id(), now())?;
-        self.book.selected = key.clone();
+        let previous = std::mem::replace(&mut self.book.selected, key.clone());
         let mut cache = Cache {
             view,
             link: client.link.clone(),
@@ -208,8 +208,14 @@ impl Sdk {
         };
         cache.view.trim_cache(cache.history_from);
         self.book.spaces.insert(key.clone(), cache);
-        self.clients.insert(key, client);
-        self.persist()
+        self.clients.insert(key.clone(), client);
+        if let Err(err) = self.persist() {
+            self.clients.remove(&key);
+            self.book.spaces.remove(&key);
+            self.book.selected = previous;
+            return Err(err);
+        }
+        Ok(())
     }
     pub fn set_days(&mut self, days: u64) -> Result<()> {
         ensure!(days <= 36500, "invalid range");
