@@ -23,5 +23,6 @@ pub mod station;
 pub mod store;
 #[cfg(windows)]
 pub mod verifier;
+mod wire;
 #[cfg(windows)]
 pub mod workstation;

@@ -55,7 +55,7 @@ async fn trusted_onboarding_is_scoped_and_revocable() -> Result<()> {
     let forward = tokio::spawn(async move { relay_service(&target, &route, rpc).await });
     owner.trust_local(link.clone(), master.lock().unwrap().ledger.view.clone())?;
     let invite = owner.invite().await?;
-    let damaged = invite.code.replacen("M1 ", "M2 ", 1);
+    let damaged = invite.code.replacen("M2 ", "M1 ", 1);
     assert!(Invitation::resolve(&damaged).await.is_err());
     let mut tampered = invite.code.to_string();
     let n = tampered.rfind(' ').unwrap() + 1;

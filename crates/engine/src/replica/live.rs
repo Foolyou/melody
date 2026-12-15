@@ -2,11 +2,12 @@ use super::*;
 use crate::domain::{Author, Message as ChatMessage, Session, State};
 use zeroize::Zeroize;
 
-const TOPIC: &str = "melody/preview/1";
+const TOPIC: &str = "melody/preview/2";
 const LIMIT: usize = 256 * 1024;
 const MAX_ITEMS: usize = 64;
 
 #[derive(Clone, PartialEq, Message, Serialize, Deserialize)]
+#[prost(skip_debug)]
 pub struct Cursor {
     #[prost(string, tag = "1")]
     session: String,
@@ -17,6 +18,7 @@ pub struct Cursor {
 }
 
 #[derive(Clone, PartialEq, Message, Serialize, Deserialize)]
+#[prost(skip_debug)]
 struct Chunk {
     #[prost(string, tag = "1")]
     session: String,
@@ -39,6 +41,7 @@ impl Drop for Chunk {
 }
 
 #[derive(Clone, PartialEq, Message, Serialize, Deserialize)]
+#[prost(skip_debug)]
 pub(crate) struct Batch {
     #[prost(uint32, tag = "1")]
     version: u32,
@@ -61,6 +64,7 @@ pub(crate) struct Batch {
 }
 
 #[derive(Clone, PartialEq, Message, Serialize, Deserialize)]
+#[prost(skip_debug)]
 pub struct Signed {
     #[prost(message, required, tag = "1")]
     batch: Batch,

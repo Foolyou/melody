@@ -2,7 +2,8 @@ use crate::{
     domain::{View, id},
     link::{Candidate, Client, Reply, Request},
     security::{Device, DualSignature, Public},
-    transport::{VERSION, b64, digest, now, un64},
+    transport::{b64, digest, now},
+    wire::VERSION,
 };
 use anyhow::{Context, Result, ensure};
 use prost::Message;
@@ -15,7 +16,7 @@ pub mod live;
 const PAGE: usize = 384 * 1024;
 const MAX_BYTES: usize = 128 * 1024 * 1024;
 const VALIDITY: u64 = 180;
-const TOPIC: &str = "melody/projection/1";
+const TOPIC: &str = "melody/projection/2";
 
 #[derive(Clone, Serialize, Deserialize)]
 pub struct Probe {
@@ -67,19 +68,22 @@ struct Statement {
     #[prost(uint64, tag = "12")]
     issued: u64,
 }
-#[derive(Clone, Serialize, Deserialize)]
+#[derive(prost::Message, Clone, Serialize, Deserialize)]
+#[prost(skip_debug)]
 pub struct Transfer {
-    statement: String,
-    signature: String,
-    first: String,
+    #[prost(bytes = "vec", required, tag = "1")]
+    statement: Vec<u8>,
+    #[prost(bytes = "vec", required, tag = "2")]
+    signature: Vec<u8>,
+    #[prost(bytes = "vec", required, tag = "3")]
+    first: Vec<u8>,
 }
 
-#[derive(Serialize, Deserialize)]
-struct Delta {
-    view: View,
-    retained: Map<String, usize>,
-    jobs: Set<String>,
-    pending: Vec<Candidate>,
+pub(crate) struct Delta {
+    pub(crate) view: View,
+    pub(crate) retained: Map<String, usize>,
+    pub(crate) jobs: Set<String>,
+    pub(crate) pending: Vec<Candidate>,
 }
 pub(crate) fn hash<T: Serialize + ?Sized>(value: &T) -> Result<[u8; 32]> {
     let mut h = blake3::Hasher::new();
@@ -256,7 +260,7 @@ impl Publisher {
         projection.trim_cache(probe.from);
         let index = Index::new(&projection, probe.from)?;
         let patch = index.delta(projection, old, pending);
-        let raw = Zeroizing::new(serde_json::to_vec(&patch)?);
+        let raw = crate::wire::projection(patch);
         ensure!(raw.len() <= MAX_BYTES, "history transfer exceeds limit");
         let statement = Statement {
             version: VERSION,
@@ -274,9 +278,9 @@ impl Publisher {
         };
         let encoded = statement.encode_to_vec();
         let answer = Transfer {
-            statement: b64(&encoded),
-            signature: b64(signer.sign(TOPIC, &encoded).encode_to_vec()),
-            first: b64(&raw[..PAGE.min(raw.len())]),
+            signature: signer.sign(TOPIC, &encoded).encode_to_vec(),
+            statement: encoded,
+            first: raw[..PAGE.min(raw.len())].to_vec(),
         };
         self.pages.remove(actor);
         if raw.len() > PAGE {
@@ -314,7 +318,7 @@ impl Publisher {
             return Reply::Conflict;
         }
         let start = offset as usize;
-        Reply::Page(b64(&p.raw[start..(start + PAGE).min(p.raw.len())]))
+        Reply::Page(p.raw[start..(start + PAGE).min(p.raw.len())].to_vec())
     }
 }
 
@@ -339,13 +343,11 @@ impl Transfer {
         actor: &str,
         at: u64,
     ) -> Result<Statement> {
-        let raw = un64(&self.statement)?;
-        let sig = DualSignature::decode(un64(&self.signature)?.as_slice())?;
-        peer.verify(TOPIC, &raw, &sig)?;
-        let s = Statement::decode(raw.as_slice())?;
+        let sig: DualSignature = crate::wire::decode(&self.signature)?;
+        peer.verify(TOPIC, &self.statement, &sig)?;
+        let s: Statement = crate::wire::decode(&self.statement)?;
         ensure!(
             s.version == VERSION
-                && s.encode_to_vec() == raw
                 && s.space == space
                 && s.audience == actor
                 && s.issued <= at + 60
@@ -376,7 +378,7 @@ impl Statement {
             retained,
             jobs,
             pending,
-        } = serde_json::from_slice(raw)?;
+        } = crate::wire::read_projection(raw)?;
         if !self.previous.is_empty() {
             let base = old.context("incremental base missing")?;
             ensure!(
@@ -482,7 +484,7 @@ impl Client {
         let statement = transfer
             .header(&probe, &self.link.peer, &self.link.space, actor, now())
             .context("untrusted checkpoint")?;
-        let mut bytes = Zeroizing::new(un64(&transfer.first)?);
+        let mut bytes = Zeroizing::new(transfer.first);
         let total = statement.bytes as usize;
         ensure!(bytes.len() == total.min(PAGE), "untrusted checkpoint");
         while bytes.len() < total {
@@ -492,7 +494,7 @@ impl Client {
             };
             match self.call(request).await? {
                 Reply::Page(data) => {
-                    let fragment = Zeroizing::new(un64(&data)?);
+                    let fragment = Zeroizing::new(data);
                     ensure!(
                         fragment.len() == (total - bytes.len()).min(PAGE),
                         "untrusted checkpoint"
@@ -511,6 +513,64 @@ impl Client {
 mod tests {
     use super::*;
     use crate::{domain::Grant, security::random};
+
+    #[test]
+    fn missing_reordered_and_cross_scope_pages_fail_verification() -> Result<()> {
+        let at = now();
+        let signer = Device::from_seed(&random());
+        let actor = id();
+        let mut v = View::empty("Test");
+        v.devices
+            .insert(actor.clone(), Grant::owner(actor.clone(), "Reader".into()));
+        let project = v.project("Rehearsal", "sample");
+        let bot = v.bot("Rehearsal", &project)?;
+        v.bots.get_mut(&bot).unwrap().decisions = (0..224)
+            .map(|i| format!("{i} {}", "ab".repeat(2048)))
+            .collect();
+        let probe = Probe::start(0);
+        let mut publisher = Publisher::default();
+        let Reply::Transfer(transfer) =
+            publisher.publish(&v, &actor, probe.clone(), vec![], &signer, at)?
+        else {
+            unreachable!()
+        };
+        let s = transfer.header(&probe, signer.public(), &v.id, &actor, at)?;
+        assert!(s.bytes > 2 * PAGE as u64);
+        assert!(s.restore(&transfer.first, None, at).is_err());
+        let page = PAGE as u64;
+        for (who, epoch, payload, start) in [
+            (actor.as_str(), v.epoch, s.payload.as_str(), 1),
+            (actor.as_str(), v.epoch, "another", page),
+            ("other", v.epoch, s.payload.as_str(), page),
+        ] {
+            assert!(matches!(
+                publisher.part(who, epoch, payload, start, at),
+                Reply::Expired | Reply::Conflict
+            ));
+        }
+        let Reply::Page(second) = publisher.part(&actor, v.epoch, &s.payload, page, at) else {
+            unreachable!()
+        };
+        let Reply::Page(third) = publisher.part(&actor, v.epoch, &s.payload, 2 * page, at) else {
+            unreachable!()
+        };
+        let mut wrong = transfer.first.clone();
+        wrong.extend(&third);
+        wrong.extend(&second);
+        assert!(s.restore(&wrong, None, at).is_err());
+        let mut full = transfer.first;
+        full.extend(second);
+        full.extend(third);
+        assert_eq!(
+            s.restore(&full, None, at)?.view.bots[&bot].decisions.len(),
+            224
+        );
+        assert!(matches!(
+            publisher.part(&actor, v.epoch + 1, &s.payload, page, at),
+            Reply::Expired
+        ));
+        Ok(())
+    }
 
     #[test]
     fn previous_schema_authenticates_only_unprotected_snapshots_with_identical_content()
@@ -550,7 +610,7 @@ mod tests {
             unreachable!()
         };
         let valid = t.header(&probe, signer.public(), &view.id, &actor, now())?;
-        let mut data = un64(&t.first)?;
+        let mut data = t.first.clone();
         valid.restore(&data, None, now())?;
         data[0] ^= 1;
         assert!(valid.restore(&data, None, now()).is_err());
@@ -597,9 +657,7 @@ mod tests {
             .is_err()
         );
         let mut bad = t.clone();
-        let mut sig = un64(&bad.signature)?;
-        *sig.last_mut().unwrap() ^= 1;
-        bad.signature = b64(sig);
+        *bad.signature.last_mut().unwrap() ^= 1;
         assert!(
             bad.header(&probe, signer.public(), &view.id, &actor, now())
                 .is_err()
@@ -617,7 +675,7 @@ mod tests {
             unreachable!()
         };
         let valid = t.header(&second, signer.public(), &view.id, &actor, now())?;
-        assert!(valid.restore(&un64(&t.first)?, Some(&view), now()).is_err());
+        assert!(valid.restore(&t.first, Some(&view), now()).is_err());
         Ok(())
     }
 }

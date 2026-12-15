@@ -34,10 +34,14 @@ pub fn digest(data: impl AsRef<[u8]>) -> String {
     b64(blake3::hash(data.as_ref()).as_bytes())
 }
 
-#[derive(Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[derive(prost::Message, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[prost(skip_debug)]
 pub struct Endpoint {
+    #[prost(string, required, tag = "1")]
     pub address: String,
+    #[prost(string, required, tag = "2")]
     pub certificate: String,
+    #[prost(string, required, tag = "3")]
     pub access: String,
 }
 

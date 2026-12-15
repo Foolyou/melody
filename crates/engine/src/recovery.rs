@@ -32,9 +32,12 @@ fn control_key(seed: &Recovery, space: &str) -> Device {
 fn vault_key(seed: &Recovery, space: &str) -> Device {
     Device::from_seed(&seed.backup_key(space))
 }
-#[derive(Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[derive(prost::Message, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[prost(skip_debug)]
 pub struct Keys {
+    #[prost(message, required, tag = "1")]
     control: Public,
+    #[prost(message, required, tag = "2")]
     vault: Public,
 }
 impl Keys {
@@ -45,12 +48,18 @@ impl Keys {
         }
     }
 }
-#[derive(Clone, Serialize, Deserialize)]
+#[derive(prost::Message, Clone, Serialize, Deserialize)]
+#[prost(skip_debug)]
 pub struct Enrollment {
+    #[prost(message, required, tag = "1")]
     keys: Keys,
+    #[prost(string, required, tag = "2")]
     manager: String,
+    #[prost(string, required, tag = "3")]
     space: String,
+    #[prost(string, required, tag = "4")]
     owner: String,
+    #[prost(message, required, tag = "5")]
     signature: DualSignature,
 }
 impl Enrollment {
@@ -130,9 +139,12 @@ pub struct Witness {
     #[prost(uint64, tag = "10")]
     expires: u64,
 }
-#[derive(Clone, Serialize, Deserialize)]
+#[derive(prost::Message, Clone, Serialize, Deserialize)]
+#[prost(skip_debug)]
 pub struct Evidence {
+    #[prost(message, required, tag = "1")]
     state: Witness,
+    #[prost(message, required, tag = "2")]
     signature: DualSignature,
 }
 impl Evidence {
@@ -153,11 +165,16 @@ impl Evidence {
         Ok(())
     }
 }
-#[derive(Clone, Serialize, Deserialize)]
+#[derive(prost::Message, Clone, Serialize, Deserialize)]
+#[prost(skip_debug)]
 pub struct Claim {
+    #[prost(message, required, tag = "1")]
     proof: Evidence,
+    #[prost(message, required, tag = "2")]
     successor: Enrollment,
+    #[prost(message, required, tag = "3")]
     device: Public,
+    #[prost(message, required, tag = "4")]
     signature: DualSignature,
 }
 impl Claim {

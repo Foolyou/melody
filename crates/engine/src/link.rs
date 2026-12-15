@@ -1,11 +1,11 @@
 use crate::domain::{Assignment, Evidence};
+use crate::wire::{self, VERSION};
 use crate::{
     domain::{self, Command, Grant, Receipt, Role},
     replica::{Probe, Transfer},
     security::{Device, Exchange, Key, Public, derive, lock, unlock},
     transport::{
-        Channel, Endpoint, Frame, Mode, Op, Service, StreamService, VERSION, b64, digest, now,
-        random, un64,
+        Channel, Endpoint, Frame, Mode, Op, Service, StreamService, b64, digest, now, random, un64,
     },
 };
 use anyhow::{Context, Result, ensure};
@@ -18,21 +18,33 @@ use std::{
 };
 use zeroize::Zeroizing;
 
-#[derive(Clone, Serialize, Deserialize)]
+#[derive(prost::Message, Clone, Serialize, Deserialize)]
+#[prost(skip_debug)]
 pub struct Link {
+    #[prost(string, required, tag = "1")]
     pub space: String,
+    #[prost(message, required, tag = "2")]
     pub peer: Public,
+    #[prost(string, required, tag = "3")]
     pub mailbox: String,
+    #[prost(string, optional, tag = "4")]
     pub ipc: Option<String>,
+    #[prost(message, optional, tag = "5")]
     pub lan: Option<Endpoint>,
+    #[prost(message, optional, tag = "6")]
     pub server: Option<Endpoint>,
 }
-#[derive(Serialize, Deserialize, Clone, PartialEq, Eq)]
+#[derive(prost::Message, Serialize, Deserialize, Clone, PartialEq, Eq)]
+#[prost(skip_debug)]
 pub struct Candidate {
+    #[prost(string, required, tag = "1")]
     #[serde(default)]
     pub request: String,
+    #[prost(string, required, tag = "2")]
     pub id: String,
+    #[prost(string, required, tag = "3")]
     pub name: String,
+    #[prost(uint64, required, tag = "4")]
     pub expires: u64,
 }
 impl Candidate {
@@ -58,11 +70,16 @@ pub enum WorkerRequest {
     Unavailable(Assignment),
     Report(Evidence),
 }
-#[derive(Serialize, Deserialize, Clone)]
+#[derive(prost::Message, Serialize, Deserialize, Clone)]
+#[prost(skip_debug)]
 pub struct NativeThread {
+    #[prost(string, required, tag = "1")]
     pub id: String,
+    #[prost(string, required, tag = "2")]
     pub title: String,
+    #[prost(uint64, required, tag = "3")]
     pub updated: u64,
+    #[prost(string, required, tag = "4")]
     pub version: String,
 }
 #[derive(Serialize, Deserialize, Clone)]
@@ -136,15 +153,20 @@ pub enum Reply {
     Unchanged,
     Transfer(Transfer),
     Live(Box<crate::replica::live::Signed>),
-    Page(String),
+    Page(Vec<u8>),
     Recorded(Receipt),
     Missing,
     Witness(Box<crate::recovery::Evidence>),
     BackedUp(String),
 }
-#[derive(Serialize, Deserialize)]
+#[derive(prost::Message, Serialize, Deserialize)]
+#[prost(skip_debug)]
 struct Offer {
+    #[prost(uint32, required, tag = "3")]
+    version: u32,
+    #[prost(message, required, tag = "1")]
     link: Link,
+    #[prost(uint64, required, tag = "2")]
     until: u64,
 }
 pub struct Invitation {
@@ -168,10 +190,11 @@ impl Invitation {
         let proof = b64(*derive(&*secret, b"joining-device"));
         let until = now() + ttl;
         let route = b64(*derive(&*secret, b"invitation-index"));
-        let data = Zeroizing::new(serde_json::to_vec(&Offer {
+        let data = crate::wire::encode(&Offer {
             link: public,
             until,
-        })?);
+            version: VERSION,
+        });
         let mut frame = Frame::new(Op::Publish, &route);
         frame.expires = until;
         frame.data = lock(&secret, route.as_bytes(), &data)?;
@@ -181,7 +204,7 @@ impl Invitation {
             .await?;
         let material = Zeroizing::new([&pin[..], &secret[..]].concat());
         Ok(Self {
-            code: Zeroizing::new(format!("M1 {} {}", dst.address, b64(material.as_slice()))),
+            code: Zeroizing::new(format!("M2 {} {}", dst.address, b64(material.as_slice()))),
             proof,
             until,
         })
@@ -191,7 +214,7 @@ impl Invitation {
             return false;
         }
         let mut parts = code.split_whitespace();
-        let (Some("M1"), Some(host), Some(data), None) =
+        let (Some("M2"), Some(host), Some(data), None) =
             (parts.next(), parts.next(), parts.next(), parts.next())
         else {
             return false;
@@ -228,7 +251,8 @@ impl Invitation {
             .send(Frame::new(Op::Locate, &route))
             .await?;
         let raw = unlock(secret, route.as_bytes(), &packet.data)?;
-        let offer: Offer = serde_json::from_slice(&raw)?;
+        let offer: Offer = crate::wire::decode(&raw).context("invalid invitation")?;
+        ensure!(offer.version == VERSION, "invalid invitation");
         ensure!(
             offer.until > now() && offer.until <= now() + 630 && offer.link.ipc.is_none(),
             "expired invitation"
@@ -252,6 +276,7 @@ impl Invitation {
 }
 
 #[derive(Clone, PartialEq, Message)]
+#[prost(skip_debug)]
 struct Packet {
     #[prost(uint32, tag = "1")]
     version: u32,
@@ -263,6 +288,7 @@ struct Packet {
     data: Vec<u8>,
 }
 #[derive(Clone, PartialEq, Message)]
+#[prost(skip_debug)]
 struct Hello {
     #[prost(string, tag = "1")]
     space: String,
@@ -273,7 +299,8 @@ struct Hello {
     #[prost(bytes = "vec", tag = "4")]
     nonce: Vec<u8>,
 }
-#[derive(Clone, PartialEq, Message)]
+#[derive(Clone, PartialEq, Message, zeroize::ZeroizeOnDrop)]
+#[prost(skip_debug)]
 struct Welcome {
     #[prost(string, tag = "1")]
     channel: String,
@@ -298,7 +325,7 @@ impl SessionKey {
             w.entropy.len() == 32 && w.channel.len() == 22 && w.nonce.len() == 32,
             "invalid handshake"
         );
-        let info = format!("melody/channel/1/{space}/{}/{}", w.channel, b64(&w.nonce));
+        let info = format!("melody/channel/2/{space}/{}/{}", w.channel, b64(&w.nonce));
         Ok(Self {
             id: w.channel.clone(),
             peer: peer.into(),
@@ -309,7 +336,7 @@ impl SessionKey {
         })
     }
     fn aad(&self, seq: u64) -> Vec<u8> {
-        format!("melody/1/{}/{}", self.id, seq).into_bytes()
+        format!("melody/2/{}/{}", self.id, seq).into_bytes()
     }
 }
 type Channels = Arc<Mutex<Map<String, SessionKey>>>;
@@ -329,19 +356,16 @@ where
         async move {
             tokio::task::spawn_blocking(move || {
                 ensure!(frame.op() == Op::Direct, "unsupported operation");
-                let packet = Packet::decode(frame.data.as_slice())?;
-                ensure!(
-                    packet.version == VERSION && packet.encode_to_vec() == frame.data,
-                    "invalid packet"
-                );
+                let packet: Packet = wire::decode(&frame.data)?;
+                ensure!(packet.version == VERSION, "invalid packet");
                 let mut reply = frame.response();
                 if packet.channel == "offline" {
                     ensure!(
                         packet.seq == 0 && packet.data.len() <= 512 * 1024,
                         "bad offline envelope"
                     );
-                    let (peer, bytes) = manager.open("offline/1", &packet.data)?;
-                    let command: Command = serde_json::from_slice(&bytes)?;
+                    let (peer, bytes) = manager.open("offline/2", &packet.data)?;
+                    let command = wire::read_command(&bytes)?;
                     ensure!(
                         command.space == space && command.action.may_queue(),
                         "invalid offline command"
@@ -358,8 +382,8 @@ where
                         packet.seq == 0 && packet.data.len() < 32768,
                         "invalid hello"
                     );
-                    let (peer, body) = manager.open("hello/1", &packet.data)?;
-                    let hello = Hello::decode(body.as_slice())?;
+                    let (peer, body) = manager.open("hello/2", &packet.data)?;
+                    let hello: Hello = wire::decode(&body)?;
                     ensure!(
                         hello.space == space
                             && now().abs_diff(hello.issued) <= 60
@@ -373,11 +397,7 @@ where
                         nonce: hello.nonce,
                     };
                     let session = SessionKey::establish(&w, &peer.id(), &space)?;
-                    reply.data = manager.seal(
-                        &hello.reply_key,
-                        "welcome/1",
-                        &Zeroizing::new(w.encode_to_vec()),
-                    )?;
+                    reply.data = manager.seal(&hello.reply_key, "welcome/2", &wire::encode(&w))?;
                     let mut all = sessions
                         .lock()
                         .map_err(|_| anyhow::anyhow!("session state unavailable"))?;
@@ -402,9 +422,9 @@ where
                         s.seq = packet.seq;
                         (s.peer.clone(), body, s.down.clone(), aad)
                     };
-                    let request: Request = serde_json::from_slice(&raw)?;
+                    let request = wire::read_request(&raw)?;
                     let answer = handle(&peer, request)?;
-                    let bytes = Zeroizing::new(serde_json::to_vec(&answer)?);
+                    let bytes = wire::reply(answer);
                     reply.data = lock(&down, &aad, &bytes)?;
                 }
                 Ok(reply)
@@ -637,14 +657,14 @@ impl Client {
             !self.blocked && command.space == self.link.space && command.action.may_queue(),
             "live confirmation required"
         );
-        let raw = Zeroizing::new(serde_json::to_vec(command)?);
+        let raw = wire::command(command.clone());
         let packet = Packet {
             version: VERSION,
             channel: "offline".into(),
             seq: 0,
             data: self
                 .device
-                .seal(self.link.peer.encryption_key(), "offline/1", &raw)?,
+                .seal(self.link.peer.encryption_key(), "offline/2", &raw)?,
         };
         ensure!(packet.data.len() <= 512 * 1024, "offline request too large");
         Ok(Frame::post(
@@ -706,8 +726,8 @@ impl Client {
         };
         let data = self.device.seal(
             self.link.peer.encryption_key(),
-            "hello/1",
-            &hello.encode_to_vec(),
+            "hello/2",
+            &wire::encode(&hello),
         )?;
         let response = self
             .transmit(Packet {
@@ -717,10 +737,10 @@ impl Client {
             })
             .await?;
         let (from, bytes) = ephemeral
-            .open("welcome/1", &response)
+            .open("welcome/2", &response)
             .context("trust check failed")?;
         ensure!(from == self.link.peer, "manager identity mismatch");
-        let welcome = Welcome::decode(bytes.as_slice()).context("trust check failed")?;
+        let welcome: Welcome = wire::decode(&bytes).context("trust check failed")?;
         ensure!(
             welcome.nonce == hello.nonce && (now() + 1..=now() + 365).contains(&welcome.expires),
             "stale welcome"
@@ -732,12 +752,12 @@ impl Client {
         )?);
         Ok(())
     }
-    async fn perform(&mut self, request: &Request) -> Result<Reply> {
+    async fn perform(&mut self, request: &[u8]) -> Result<Reply> {
         let s = self.session.as_mut().context("no session")?;
         s.seq += 1;
         let aad = s.aad(s.seq);
         let down = s.down.clone();
-        let data = lock(&s.up, &aad, &Zeroizing::new(serde_json::to_vec(request)?))?;
+        let data = lock(&s.up, &aad, request)?;
         let packet = Packet {
             version: VERSION,
             channel: s.id.clone(),
@@ -746,7 +766,7 @@ impl Client {
         };
         let answer = self.transmit(packet).await?;
         let reply = unlock(&down, &aad, &answer).context("trust check failed")?;
-        serde_json::from_slice(&reply).context("trust check failed")
+        wire::read_reply(&reply).context("trust check failed")
     }
     async fn prepare(&mut self) -> Result<()> {
         self.choose().await?;
@@ -762,6 +782,7 @@ impl Client {
         );
         let bulk = matches!(request, Request::Part { .. })
             || matches!(&request, Request::Sync(probe) if probe.previous.is_empty());
+        let request = wire::request(request);
         let mut attempted = false;
         loop {
             if let Err(error) = self.prepare().await {
