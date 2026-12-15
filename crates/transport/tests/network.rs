@@ -108,3 +108,64 @@ async fn invalid_messages_do_not_enter_queue() -> Result<()> {
     );
     Ok(())
 }
+
+#[tokio::test]
+async fn live_replies_consume_only_the_matching_delivery_and_leave_offline_work_durable()
+-> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let path = dir.path().join("delivery.sqlite");
+    let server = Mailbox::open(&path)?;
+    let route = digest("fixture");
+    let mut posting = Frame::post(&route, b"live".to_vec(), now() + 60);
+    posting.wait_ms = 2500;
+    let mut read = Frame::new(Op::Receive, route.clone());
+    read.wait_ms = 2000;
+    let relay = server.clone();
+    let original = posting.clone();
+    let pending = tokio::spawn(async move { relay.exchange(original).await });
+    let first = server.exchange(read.clone()).await?;
+    assert_eq!(first.id, posting.id);
+    let queued = Frame::post(&route, b"queued".to_vec(), now() + 60);
+    assert_eq!(server.exchange(queued.clone()).await?.status, 202);
+    let mut answer = Frame::post(&posting.id, b"sealed response".to_vec(), now() + 60);
+    answer.ack_route = digest("another route");
+    assert!(server.exchange(answer.clone()).await.is_err());
+    assert_eq!(server.exchange(read.clone()).await?.id, posting.id);
+    assert_eq!(
+        server
+            .exchange(Frame::new(Op::Receive, &posting.id))
+            .await?
+            .status,
+        204
+    );
+    answer.ack_route = route.clone();
+    let confirmed = server.exchange(answer.clone()).await?;
+    assert_eq!(confirmed.ack_route, route);
+    let reply = pending.await??;
+    assert_eq!(reply.status, 200);
+    assert_eq!(reply.id, posting.id);
+    assert_eq!(reply.reply_digest, digest(&reply.data));
+    assert_eq!(reply.data, answer.data);
+    assert!(server.exchange(answer).await.is_err());
+    assert_eq!(
+        server
+            .exchange(Frame::new(Op::Receive, &posting.id))
+            .await?
+            .status,
+        204
+    );
+    drop(server);
+    let reopened = Mailbox::open(path)?;
+    assert_eq!(reopened.exchange(read).await?.id, queued.id);
+    let mut request = Frame::post(&route, b"timeout".to_vec(), now() + 60);
+    request.wait_ms = 20;
+    let timeout = reopened.exchange(request.clone()).await?;
+    assert_eq!(timeout.status, 204);
+    assert_eq!(timeout.id, request.id);
+    reopened.exchange(queued.ack()).await?;
+    assert_eq!(
+        reopened.exchange(Frame::new(Op::Receive, &route)).await?.id,
+        request.id
+    );
+    Ok(())
+}

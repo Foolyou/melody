@@ -100,6 +100,10 @@ pub struct Frame {
     pub wait_ms: u32,
     #[prost(uint32, tag = "9")]
     pub status: u32,
+    #[prost(string, tag = "10")]
+    pub reply_digest: String,
+    #[prost(string, tag = "11")]
+    pub ack_route: String,
 }
 impl Frame {
     pub fn new(op: Op, route: impl Into<String>) -> Self {

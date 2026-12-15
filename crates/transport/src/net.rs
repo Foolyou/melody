@@ -25,6 +25,7 @@ use tokio_tungstenite::{
 };
 const NAME: &str = "melody.local";
 const HANDSHAKE: Duration = Duration::from_secs(5);
+const AUTO_PROBE: Duration = Duration::from_millis(180);
 const IDLE: Duration = Duration::from_secs(65);
 const ALPN: &[u8] = b"melody/1";
 
@@ -320,24 +321,31 @@ impl Channel {
             .collect();
         ensure!(!addrs.is_empty(), "no address");
         if mode != Mode::Wss {
+            let until = tokio::time::Instant::now() + 2 * AUTO_PROBE;
             for addr in &addrs {
+                let limit = if mode == Mode::Auto {
+                    let remaining = until.saturating_duration_since(tokio::time::Instant::now());
+                    if remaining.is_zero() {
+                        break;
+                    }
+                    remaining.min(AUTO_PROBE)
+                } else {
+                    HANDSHAKE
+                };
                 let bind = if addr.is_ipv4() {
                     "0.0.0.0:0"
                 } else {
                     "[::]:0"
                 };
-                let mut endpoint = Quic::client(bind.parse()?)?;
+                let Ok(mut endpoint) = Quic::client(bind.parse()?) else {
+                    continue;
+                };
                 let mut tls = client_tls(target)?;
                 tls.alpn_protocols = vec![ALPN.to_vec()];
                 let mut cfg = quinn::ClientConfig::new(Arc::new(QuicClientConfig::try_from(tls)?));
                 cfg.transport_config(transport());
                 endpoint.set_default_client_config(cfg);
                 let attempt = endpoint.connect(*addr, NAME)?;
-                let limit = if mode == Mode::Auto {
-                    Duration::from_millis(700)
-                } else {
-                    HANDSHAKE
-                };
                 match timeout(limit, attempt).await {
                     Ok(Ok(conn)) => {
                         return Ok(Self {

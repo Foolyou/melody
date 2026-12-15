@@ -603,13 +603,20 @@ impl Client {
             ensure!(response.status != 204, "expired channel");
             return Ok(response.data);
         }
-        let send = Frame::post(&self.link.mailbox, frame.data, now() + 35);
+        let mut send = Frame::post(&self.link.mailbox, frame.data, now() + 35);
+        send.wait_ms = 4000;
         let id = send.id.clone();
         let submitted = conn.send(send).await?;
-        ensure!(
-            submitted.status == 202 && submitted.id == id,
-            "unconfirmed or rejected response"
-        );
+        ensure!(submitted.id == id, "unconfirmed or rejected response");
+        if submitted.status == 200 {
+            ensure!(
+                !submitted.data.is_empty() && submitted.reply_digest == digest(&submitted.data),
+                "unconfirmed or rejected response"
+            );
+            return Ok(submitted.data);
+        }
+        ensure!(submitted.status != 204, "manager receipt pending");
+        ensure!(submitted.status == 202, "unconfirmed or rejected response");
         let mut read = Frame::new(Op::Receive, id);
         read.wait_ms = 4000;
         let response = conn.send(read).await?;
@@ -757,8 +764,21 @@ pub async fn relay_service(endpoint: &Endpoint, route: &str, svc: Service) -> Re
             if let Ok(reply) = svc.dispatch(direct).await {
                 ensure!(reply.status != 503, "delivery not persisted");
                 if reply.status == 200 {
-                    conn.send(Frame::post(&frame.id, reply.data, now() + 60))
-                        .await?;
+                    let mut answer = Frame::post(&frame.id, reply.data, now() + 60);
+                    answer.ack_route.clone_from(&frame.route);
+                    let expected = answer.id.clone();
+                    let posted = conn.send(answer).await?;
+                    ensure!(
+                        posted.status == 202 && posted.id == expected,
+                        "unconfirmed or rejected response"
+                    );
+                    if posted.ack_route == frame.route {
+                        continue;
+                    }
+                    ensure!(
+                        posted.ack_route.is_empty(),
+                        "unconfirmed or rejected response"
+                    );
                 }
             }
         }

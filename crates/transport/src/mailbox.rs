@@ -26,7 +26,7 @@ impl Mailbox {
             changed: Notify::new(),
         }))
     }
-    fn perform(&self, req: &Frame) -> Result<Frame> {
+    fn perform(&self, req: &Frame, consume: bool) -> Result<Frame> {
         let mut reply = req.response();
         if req.op() == Op::Ping {
             return Ok(reply);
@@ -92,17 +92,29 @@ impl Mailbox {
                     count < 16384 && size < 128 * 1024 * 1024,
                     "queue capacity reached"
                 );
-                db.execute(
+                let transaction=db.unchecked_transaction()?;
+                if !req.ack_route.is_empty(){
+                    ensure!(req.wait_ms==0 && req.ack_route.len()==43 && transaction.execute(
+                        "DELETE FROM queue WHERE route=?1 AND id=?2",params![req.ack_route,req.route]
+                    )?==1,"unknown original delivery");
+                    reply.ack_route.clone_from(&req.ack_route);
+                }
+                transaction.execute(
                     "INSERT OR IGNORE INTO queue(route,id,payload,expiry) VALUES (?1,?2,?3,?4)",
                     params![req.route, req.id, req.data, req.expires as i64],
                 )?;
+                transaction.commit()?;
                 reply.status = 202;
                 self.changed.notify_waiters();
             }
             Op::Receive => {
                 if let Some((id, data, expires)) = db
                     .query_row(
-                        "SELECT id,payload,expiry FROM queue WHERE route=?1 ORDER BY seq LIMIT 1",
+                        if consume{
+                            "DELETE FROM queue WHERE seq=(SELECT seq FROM queue WHERE route=?1 ORDER BY seq LIMIT 1) RETURNING id,payload,expiry"
+                        }else{
+                            "SELECT id,payload,expiry FROM queue WHERE route=?1 ORDER BY seq LIMIT 1"
+                        },
                         [&req.route],
                         |r| Ok((r.get(0)?, r.get(1)?, r.get::<_, i64>(2)? as u64)),
                     )
@@ -163,18 +175,33 @@ impl Mailbox {
     pub async fn exchange(self: &Arc<Self>, req: Frame) -> Result<Frame> {
         let deadline =
             tokio::time::Instant::now() + Duration::from_millis(req.wait_ms.min(15000).into());
-        let req = Arc::new(req);
+        let mut req = Arc::new(req);
+        let mut posted = None;
         loop {
             let changed = self.changed.notified();
             let db = self.clone();
             let request = req.clone();
-            let reply = tokio::task::spawn_blocking(move || db.perform(&request)).await??;
-            if reply.status != 204
-                || req.op() != Op::Receive
-                || tokio::time::timeout_at(deadline, changed).await.is_err()
-            {
-                return Ok(reply);
+            let consume = posted.is_some();
+            let reply =
+                tokio::task::spawn_blocking(move || db.perform(&request, consume)).await??;
+            if req.op() == Op::Post && req.wait_ms != 0 && reply.status == 202 {
+                req = Arc::new(Frame::new(Op::Receive, &req.id));
+                posted = Some(reply);
+                continue;
             }
+            if reply.status == 204
+                && req.op() == Op::Receive
+                && tokio::time::timeout_at(deadline, changed).await.is_ok()
+            {
+                continue;
+            }
+            if let Some(mut delivery) = posted {
+                delivery.status = reply.status;
+                delivery.reply_digest = reply.id;
+                delivery.data = reply.data;
+                return Ok(delivery);
+            }
+            return Ok(reply);
         }
     }
     pub fn service(self: &Arc<Self>) -> Service {

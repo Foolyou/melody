@@ -43,7 +43,9 @@ impl Scenario {
             reply.data[0] ^= 1;
             self.next = Fault::None;
         }
-        if frame.op() != Op::Receive || frame.route == self.mailbox || reply.status != 200 {
+        let combined = frame.op() == Op::Post && frame.route == self.mailbox && frame.wait_ms > 0;
+        let separate = frame.op() == Op::Receive && frame.route != self.mailbox;
+        if !(combined || separate) || reply.status != 200 {
             return;
         }
         match self.next {
@@ -54,7 +56,11 @@ impl Scenario {
                     reply.data[0] ^= 1;
                 }
                 if !matches!(self.next, Fault::Damaged) {
-                    reply.id = digest(&reply.data);
+                    if combined {
+                        reply.reply_digest = digest(&reply.data);
+                    } else {
+                        reply.id = digest(&reply.data);
+                    }
                 }
                 self.next = Fault::None;
             }
@@ -64,6 +70,13 @@ impl Scenario {
 }
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn server_cannot_rewrite_pairing_or_replay_operations_and_signed_state() -> Result<()> {
+    exercise_untrusted(false).await
+}
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn separate_acknowledgements_do_not_bypass_integrity_checks() -> Result<()> {
+    exercise_untrusted(true).await
+}
+async fn exercise_untrusted(legacy: bool) -> Result<()> {
     let root = tempfile::tempdir()?;
     let path = root.path();
     let id_server = Identity::create()?;
@@ -71,7 +84,11 @@ async fn server_cannot_rewrite_pairing_or_replay_operations_and_signed_state() -
     let mailbox = Mailbox::open(path.join("queue.sqlite"))?;
     let service = {
         let state = state.clone();
-        StreamService::new(move |frame| {
+        StreamService::new(move |mut frame| {
+            if legacy && frame.op() == Op::Post {
+                frame.wait_ms = 0;
+                frame.ack_route.clear();
+            }
             let state = state.clone();
             let db = mailbox.clone();
             async move {
