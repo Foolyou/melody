@@ -1,5 +1,7 @@
 #![cfg(windows)]
 
+#[path = "workflow/delegation.rs"]
+mod delegation;
 use anyhow::{Context, Result, ensure};
 use melody_engine::{
     codex::Codex,
@@ -327,7 +329,7 @@ struct DropReceipt {
     applied: tokio::sync::Notify,
 }
 
-async fn workflow(real: bool) -> Result<()> {
+async fn workflow(real: bool, schedule: bool) -> Result<()> {
     let folder = std::env::current_dir()?.join("../../target/fixtures");
     std::fs::create_dir_all(&folder)?;
     let samples = dunce::canonicalize(folder)?;
@@ -359,9 +361,13 @@ async fn workflow(real: bool) -> Result<()> {
         lan: None,
         synthetic: !real,
     };
-    let mut station =
-        Station::create(Store::create(&base.join("station"), &id())?, setup, &a.id())?;
-    station.set_node(true, ["codex".to_string()].into())?;
+    let password = zeroize::Zeroizing::new(id());
+    let mut station = Station::create(
+        Store::create(&base.join("station"), &password)?,
+        setup,
+        &a.id(),
+    )?;
+    station.set_node(true, ["codex".to_string(), "windows".to_string()].into())?;
     let shared = Arc::new(Mutex::new(station));
     let rpc = Station::service(&shared)?;
     let identity = shared.lock().unwrap().identity().clone();
@@ -402,10 +408,13 @@ async fn workflow(real: bool) -> Result<()> {
     b.connection()?.mode = Mode::Wss;
     b.connection()?.force_relay = true;
     let manager = tokio::spawn(runner::run(shared.clone()));
-    let result = timeout(
-        Duration::from_secs(220),
-        exercise(real, &alpha, &mut a, &mut b, fault, &shared),
-    )
+    let result = timeout(Duration::from_secs(260), async {
+        if schedule {
+            delegation::exercise(real, &mut a, &mut b, &shared, base, &password).await
+        } else {
+            exercise(real, &alpha, &mut a, &mut b, fault, &shared).await
+        }
+    })
     .await;
     manager.abort();
     let _ = manager.await;
@@ -425,10 +434,10 @@ async fn workflow(real: bool) -> Result<()> {
 }
 #[tokio::test(flavor = "multi_thread", worker_threads = 5)]
 async fn two_clients_control_the_same_work() -> Result<()> {
-    workflow(false).await
+    workflow(false, false).await
 }
 #[tokio::test(flavor = "multi_thread", worker_threads = 5)]
 #[ignore = "requires local Codex, uses only generated content in isolated projects"]
 async fn codex_control_from_two_clients() -> Result<()> {
-    workflow(true).await
+    workflow(true, false).await
 }
