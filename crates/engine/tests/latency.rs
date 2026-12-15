@@ -1,58 +1,22 @@
 #![cfg(windows)]
-use anyhow::{Result, ensure};
+#[path = "latency/emulator.rs"]
+mod emulator;
+#[path = "latency/receipts.rs"]
+mod receipts;
+use anyhow::Result;
 use melody_engine::{
     domain::id,
-    link::{Client, Reply, Request, Route, relay_service},
+    link::{Route, relay_service},
     pipe::Pipe,
     sdk::Sdk,
     station::{Setup, Station},
     store::Store,
-    transport::{Endpoint, Identity, Listener, Mailbox, Mode},
+    transport::{Endpoint, Identity, Listener, Mailbox},
 };
 use std::{
     sync::{Arc, Mutex},
-    time::{Duration, Instant},
+    time::Duration,
 };
-
-fn percentiles(name: &str, mut data: Vec<Duration>) {
-    data.sort_unstable();
-    let at = |n: usize| data[(n * data.len()).div_ceil(100) - 1];
-    println!(
-        "{name} n={} P50 {:?} P95 {:?} max {:?}",
-        data.len(),
-        at(50),
-        at(95),
-        at(100)
-    );
-}
-
-async fn verify(peer: &mut Client, expected: Route) -> Result<()> {
-    let receipt = peer.call(Request::Lookup(id())).await?;
-    ensure!(matches!(receipt, Reply::Missing), "unexpected receipt");
-    ensure!(peer.route() == Some(expected), "unexpected transport");
-    Ok(())
-}
-
-async fn measure(peer: &mut Client, expected: Route, reconnect: usize) -> Result<()> {
-    peer.disconnect();
-    let mut connection = vec![];
-    for _ in 0..reconnect {
-        peer.disconnect();
-        let start = Instant::now();
-        verify(peer, expected).await?;
-        connection.push(start.elapsed());
-    }
-    let label = peer.description();
-    percentiles(&format!("{label} first authenticated request"), connection);
-    let mut warm = vec![];
-    for _ in 0..100 {
-        let start = Instant::now();
-        verify(peer, expected).await?;
-        warm.push(start.elapsed());
-    }
-    percentiles(&format!("{label} warm receipt lookup"), warm);
-    Ok(())
-}
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 #[ignore = "performance measurements use an optional private endpoint and a release build"]
@@ -101,18 +65,19 @@ async fn measure_authenticated_receipt_paths() -> Result<()> {
     link.lan = Some(identity.endpoint(direct.address.to_string()));
     let key = link.mailbox.clone();
     let relay = tokio::spawn(async move { relay_service(&target, &key, service).await });
-    client.trust_local(link, actor.lock().unwrap().ledger.view.clone())?;
-    let peer = client.connection()?;
-    measure(peer, Route::Local, 20).await?;
-    peer.link.ipc = None;
-    println!("loopback direct");
-    measure(peer, Route::Direct, 20).await?;
-    peer.mode = Mode::Wss;
-    measure(peer, Route::Direct, 20).await?;
-    peer.force_relay = true;
-    measure(peer, Route::Server, 20).await?;
-    peer.mode = Mode::Auto;
-    measure(peer, Route::Server, 20).await?;
+    if std::env::var_os("MELODY_QA_AVD").is_some() {
+        tokio::time::timeout(
+            Duration::from_secs(180),
+            emulator::run(&actor, link, local.is_some()),
+        )
+        .await??;
+    } else {
+        client.trust_local(link, actor.lock().unwrap().ledger.view.clone())?;
+        let peer = client.connection()?;
+        receipts::measure(peer, Route::Local, 20).await?;
+        println!("loopback direct");
+        receipts::network(peer).await?;
+    }
     ipc.abort();
     relay.abort();
     drop(local);

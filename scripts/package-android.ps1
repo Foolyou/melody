@@ -1,7 +1,8 @@
 [CmdletBinding()]
 param(
     [ValidateSet('x86_64','arm64-v8a')] [string] $Abi = 'x86_64',
-    [switch] $Offline
+    [switch] $Offline,
+    [switch] $ReceiptProbe
 )
 $ErrorActionPreference = 'Stop'
 $root = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '..')).Path
@@ -31,6 +32,18 @@ $env:CARGO_PROFILE_RUNNER_CODEGEN_UNITS = '16'
 $env:CARGO_PROFILE_RUNNER_LTO = 'off'
 if ($Offline) { $env:CARGO_NET_OFFLINE = 'true' }
 & (Join-Path $PSScriptRoot 'build-crypto-android.ps1') -Target $target -Offline:$Offline
+if ($ReceiptProbe) {
+    Push-Location -LiteralPath $root
+    try {
+        cargo build --release --target $target --locked -p melody-engine --example latency_peer
+        if ($LASTEXITCODE) { throw 'Receipt probe build failed' }
+        $probe = Join-Path $env:CARGO_TARGET_DIR "$target/release/examples/latency_peer"
+        & (Join-Path $PSScriptRoot 'check-artifacts.ps1') -Path $probe
+    } finally {
+        Pop-Location
+    }
+    return
+}
 $runner = Join-Path $root 'packaging/android/runner.lock'
 $dir = Join-Path $root 'apps/melody'
 $workspace = Join-Path $dir '.nsh/rust-describe'
