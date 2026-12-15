@@ -8,6 +8,8 @@ pub mod codex;
 mod history;
 pub mod link;
 #[cfg(windows)]
+pub mod monitor;
+#[cfg(windows)]
 mod native;
 #[cfg(windows)]
 pub mod pipe;

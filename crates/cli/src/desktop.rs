@@ -32,6 +32,11 @@ pub enum Switch {
 pub enum Work {
     #[command(hide = true)]
     UnregisterInstallation,
+    #[command(about = "Short-lived read-only local session status")]
+    Monitor {
+        #[command(subcommand)]
+        action: Monitor,
+    },
     Init {
         #[arg(long)]
         project: Vec<PathBuf>,
@@ -56,6 +61,7 @@ pub enum Work {
     },
     Revoke,
     Sessions,
+    Receipts,
     Attach {
         #[arg(long)]
         project: String,
@@ -114,6 +120,16 @@ pub enum Work {
     },
     ChangePassword,
     Diagnose,
+}
+#[derive(Subcommand)]
+pub enum Monitor {
+    Grant {
+        session: String,
+        #[arg(long,default_value_t=900,value_parser=clap::value_parser!(u64).range(1..=900))]
+        seconds: u64,
+    },
+    Status,
+    Revoke,
 }
 #[derive(Subcommand)]
 pub enum Manager {
@@ -265,6 +281,18 @@ pub async fn work(c: &Config, cmd: Work) -> Result<()> {
     let i = instance(c)?;
     let dir = i.dir("client");
     match cmd {
+        Work::Monitor {
+            action: Monitor::Status,
+        } => {
+            let (state, until) = melody_engine::monitor::status(&dir).await?;
+            c.print(
+                "Session status",
+                "会话状态",
+                json!({"state":state,"expires":until}),
+            );
+            return Ok(());
+        }
+        Work::Monitor { .. } => ensure!(c.interactive, "interactive input required"),
         Work::UnregisterInstallation => return Instance::unregister_installation(),
         Work::Status | Work::Diagnose => return status(c).await,
         Work::Manager {
@@ -370,9 +398,58 @@ pub async fn work(c: &Config, cmd: Work) -> Result<()> {
         return sdk.change_password(&old, &next);
     }
     sdk.sync(true).await?;
+    if matches!(cmd, Work::Receipts) {
+        let confirmed = sdk.check_receipts().await?;
+        let outstanding = sdk
+            .current()?
+            .outbox
+            .iter()
+            .map(|item| json!({"id":item.cmd.id,"status":item.status,"expires":item.cmd.expires}))
+            .collect::<Vec<_>>();
+        c.print(
+            "Delivery receipts",
+            "投递回执",
+            json!({"confirmed":confirmed,"outstanding":outstanding}),
+        );
+        return Ok(());
+    }
     let current = sdk.current()?;
     let v = &current.view;
     let action = match cmd {
+        Work::Monitor {
+            action: Monitor::Grant { session, seconds },
+        } => {
+            let s = v.sessions.get(&session).context("unknown session")?;
+            eprintln!(
+                "{}",
+                json!({"space":v.name,"session":s.title,"scope":"read_state","seconds":seconds})
+            );
+            eprintln!(
+                "{}",
+                if c.zh {
+                    "此 Windows 用户的脚本可读取该会话状态，取代本 Space 旧的脚本授权。"
+                } else {
+                    "Scripts under this Windows user can read this session's state. This replaces the previous monitor in this space."
+                }
+            );
+            confirm(c)?;
+            let until = sdk.grant_monitor(&dir, &session, seconds).await?;
+            c.print(
+                "Monitor enabled",
+                "脚本授权已生效",
+                json!({"expires":until}),
+            );
+            return Ok(());
+        }
+        Work::Monitor {
+            action: Monitor::Revoke,
+        } => {
+            eprintln!("{}", json!({"space":v.name,"operation":"revoke_monitor"}));
+            confirm(c)?;
+            sdk.revoke_monitor(&dir).await?;
+            c.print("Monitor revoked", "脚本授权已撤销", Value::Null);
+            return Ok(());
+        }
         Work::Invite => {
             ensure!(c.interactive, "interactive input required");
             let ticket = sdk.invite().await?;

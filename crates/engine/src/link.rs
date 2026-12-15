@@ -52,6 +52,8 @@ pub struct NativeThread {
 }
 #[derive(Serialize, Deserialize, Clone)]
 pub enum Request {
+    #[cfg(windows)]
+    Monitor(crate::monitor::Operation),
     Native {
         project: String,
         selection: Option<(String, String)>,
@@ -96,6 +98,8 @@ impl Request {
                 | WorkerRequest::Report(_)
                 | WorkerRequest::Unavailable(_),
             ) => false,
+            #[cfg(windows)]
+            Self::Monitor(op) => matches!(op, crate::monitor::Operation::Grant { .. }),
             Self::Execute(cmd) => cmd.action.sensitive(),
             _ => true,
         }
@@ -103,6 +107,8 @@ impl Request {
 }
 #[derive(Serialize, Deserialize)]
 pub enum Reply {
+    #[cfg(windows)]
+    Observed(crate::domain::State, u64),
     NativeList(Vec<NativeThread>),
     Attached(String),
     Offer(Assignment),

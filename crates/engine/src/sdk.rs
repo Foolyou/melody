@@ -596,7 +596,10 @@ impl Sdk {
         op.status = Delivery::Unconfirmed;
         self.store.set_book(&cached(key), cache)?;
         let id = cmd.id.clone();
-        let result = client.call(Request::Execute(cmd)).await?;
+        let result = client
+            .call(Request::Execute(cmd))
+            .await
+            .context("delivery unconfirmed")?;
         if let Reply::Recorded(receipt) = result {
             ensure!(receipt.command == id, "wrong receipt");
             cache.outbox.retain(|q| q.cmd.id != id);
@@ -662,6 +665,12 @@ impl Sdk {
         Ok(count)
     }
     pub async fn reconcile(&mut self) -> Result<usize> {
+        self.reconcile_pending(true).await
+    }
+    pub async fn check_receipts(&mut self) -> Result<usize> {
+        self.reconcile_pending(false).await
+    }
+    async fn reconcile_pending(&mut self, submit: bool) -> Result<usize> {
         let key = self.book.selected.clone();
         let pending = self.current()?.outbox.clone();
         let mut count = 0;
@@ -693,6 +702,7 @@ impl Sdk {
                         _ => anyhow::bail!("wrong receipt"),
                     }
                 }
+                Delivery::Local if !submit => continue,
                 Delivery::Local if !expired => {
                     let result = self.dispatch(&key, item.cmd).await;
                     if let Err(err) = result {

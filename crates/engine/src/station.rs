@@ -61,6 +61,8 @@ struct Ticket {
     epoch: u64,
 }
 pub struct Station {
+    #[cfg(windows)]
+    pub(crate) monitor: Option<crate::monitor::Lease>,
     pub ledger: Ledger,
     profile: Profile,
     pub(crate) store: Store,
@@ -145,6 +147,8 @@ impl Station {
             approvals: Map::new(),
             online: true,
             publisher: Default::default(),
+            #[cfg(windows)]
+            monitor: None,
         })
     }
     pub fn resume(store: Store) -> Result<Self> {
@@ -170,6 +174,8 @@ impl Station {
             approvals: Map::new(),
             online: true,
             publisher: Default::default(),
+            #[cfg(windows)]
+            monitor: None,
         })
     }
     pub(crate) fn founder(&self) -> &str {
@@ -187,6 +193,10 @@ impl Station {
     pub(crate) fn invalidate(&mut self) {
         self.invites.clear();
         self.approvals.clear();
+        #[cfg(windows)]
+        {
+            self.monitor = None;
+        }
         self.publisher = Default::default();
     }
     pub fn setup(&self) -> &Setup {
@@ -290,6 +300,13 @@ impl Station {
                 let mut s = manager
                     .lock()
                     .map_err(|_| anyhow::anyhow!("instance unavailable"))?;
+                #[cfg(windows)]
+                if let Request::Monitor(op) = req {
+                    if !local {
+                        return Ok(Reply::Denied);
+                    }
+                    return Ok(s.observe(actor, op, now()).unwrap_or(Reply::Denied));
+                }
                 s.handle(actor, req)
             },
         );
@@ -475,6 +492,8 @@ impl Station {
             return Ok(Reply::Denied);
         };
         match request {
+            #[cfg(windows)]
+            Request::Monitor(_) => Ok(Reply::Denied),
             Request::Native { .. } => Ok(Reply::Denied),
             Request::Worker(_) | Request::Join { .. } => unreachable!(),
             Request::Invite { proof, until } => {

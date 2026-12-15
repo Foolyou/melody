@@ -13,6 +13,7 @@ use std::{
 
 #[cfg(feature = "workstation")]
 mod desktop;
+mod output;
 
 #[derive(Parser)]
 #[command(
@@ -173,9 +174,8 @@ async fn server(config: &Config, action: Server) -> Result<()> {
     Ok(())
 }
 
-async fn launch() -> Result<()> {
+async fn launch(args: Args, zh: bool) -> Result<()> {
     use io::IsTerminal;
-    let args = Args::parse();
     ensure!(
         !args.instance.is_empty()
             && args.instance.len() <= 32
@@ -195,11 +195,7 @@ async fn launch() -> Result<()> {
         instance: args.instance,
         json: args.json,
         interactive: !args.non_interactive && io::stdin().is_terminal() && !args.json,
-        zh: args
-            .lang
-            .as_deref()
-            .map(|s| s == "zh")
-            .unwrap_or_else(|| std::env::var("LANG").unwrap_or_default().starts_with("zh")),
+        zh,
     };
     match args.command {
         Some(Commands::Server { action }) => server(&config, action).await?,
@@ -220,49 +216,18 @@ async fn launch() -> Result<()> {
 }
 #[tokio::main(worker_threads = 4)]
 async fn main() -> ExitCode {
-    match Box::pin(launch()).await {
-        Ok(()) => ExitCode::SUCCESS,
-        Err(err) => {
-            let reason = err.to_string();
-            let public = match reason.as_str() {
-                "invalid instance"
-                | "instance not initialized"
-                | "endpoint unavailable"
-                | "invalid endpoint"
-                | "cannot create private file"
-                | "QUIC unavailable"
-                | "unconfirmed or rejected response"
-                | "device authorization unavailable"
-                | "service not running"
-                | "unlock required"
-                | "authentication failed"
-                | "interactive input required"
-                | "incorrect password or damaged database"
-                | "use at least ten characters"
-                | "operation not allowed"
-                | "invalid instance address"
-                | "service did not start"
-                | "startup entry conflict"
-                | "startup update denied"
-                | "startup path too long"
-                | "service still running"
-                | "already initialized"
-                | "recovery already enabled"
-                | "choose a new recovery file with --out"
-                | "invalid recovery file"
-                | "current archive missing"
-                | "backup not confirmed"
-                | "backup missing or altered"
-                | "fresh credentials required"
-                | "recovery not confirmed"
-                | "recovery rejected"
-                | "recovery enrollment rejected"
-                | "recovery unavailable"
-                | "untrusted checkpoint" => &reason,
-                _ => "operation failed; check instance, authorization and connectivity",
-            };
-            eprintln!("{}", json!({"error":public}));
-            ExitCode::from(1)
+    let args = match Args::try_parse() {
+        Ok(args) => args,
+        Err(e) if !e.use_stderr() => {
+            let _ = e.print();
+            return ExitCode::SUCCESS;
         }
+        Err(_) => return output::parse_error(),
+    };
+    let json = args.json;
+    let zh = output::chinese(args.lang.as_deref());
+    match Box::pin(launch(args, zh)).await {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(err) => output::failure(&err.to_string(), json, zh),
     }
 }
