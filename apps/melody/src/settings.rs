@@ -399,6 +399,71 @@ fn devices(a: Ui, s: Arc<Snapshot>) -> View {
     }
     column
 }
+fn history_controls(a: Ui) -> View {
+    let s = a.status.get();
+    let mut ranges = row();
+    for (days, caption) in [
+        (30, a.t("30 天", "30d")),
+        (90, a.t("90 天", "90d")),
+        (365, a.t("一年", "1y")),
+        (0, a.t("全部", "All")),
+    ] {
+        ranges = ranges.child(tab(caption, s.cache_days == days, move || {
+            a.send(Event::CacheDays(days))
+        }));
+    }
+    let mut card = panel()
+        .child(sub(a.t("本机历史缓存", "History on this device")))
+        .child(ranges)
+        .child(help(a.t(
+            "仅影响本机。可在搜索时临时载入更早的消息。",
+            "Only on this device. Load older messages from Search until lock.",
+        )));
+    if let Some(v) = &s.view
+        && v.grant(&s.device, now()).is_ok_and(|g| g.admin())
+    {
+        card=card.child(sub(format!("{} · {}",v.name,a.t("已归档会话保留期","Archived conversations"))))
+            .child(help(a.t("到期后会从整个工作区删除。保留有草稿或未决任务的会话。","Expired conversations are deleted across this space. Pending work and drafts are kept.")));
+        if s.online {
+            let mut options = row();
+            for (days, caption) in [
+                (0, a.t("永久", "Keep")),
+                (30, a.t("30 天", "30d")),
+                (90, a.t("90 天", "90d")),
+                (365, a.t("一年", "1y")),
+            ] {
+                let key = format!("expire/{}/{days}", v.id);
+                let active = v.retention_days == days;
+                options = options.child(tab(caption, active, move || {
+                    if !active {
+                        a.confirmation.set(key.clone());
+                    }
+                }));
+            }
+            card = card.child(options);
+            for days in [0, 30, 90, 365] {
+                if a.confirmation.get() == format!("expire/{}/{days}", v.id) {
+                    let version = v.retention_version;
+                    let caption = if days == 0 {
+                        a.t("确认永久保留", "Confirm no expiry").to_string()
+                    } else {
+                        format!(
+                            "{} {days} {}",
+                            a.t("确认保留", "Confirm"),
+                            a.t("天后删除", "days then delete")
+                        )
+                    };
+                    card = card.child(button(&caption, true, move || {
+                        a.send(Event::Submit(Action::Retention { days, version }))
+                    }));
+                }
+            }
+        } else {
+            card = card.child(help(a.t("联网后可修改", "Connect to change retention")));
+        }
+    }
+    card
+}
 fn preferences(a: Ui) -> View {
     let mut result = view().gap_4().child(
         panel()
@@ -434,7 +499,7 @@ fn preferences(a: Ui) -> View {
             ),
         );
     }
-    result.child(
+    result.child(dynamic(move || history_controls(a))).child(
         panel()
             .child(sub(a.t("隐私与安全", "Privacy & security")))
             .child(help(if cfg!(windows) {

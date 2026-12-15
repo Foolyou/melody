@@ -67,6 +67,10 @@ pub enum Action {
     Delete {
         session: String,
     },
+    Retention {
+        days: u64,
+        version: u64,
+    },
     Propose {
         session: String,
         goal: String,
@@ -92,6 +96,84 @@ pub enum Action {
     Revoke {
         device: String,
     },
+}
+impl View {
+    pub fn can_remove(&self, session: &str) -> bool {
+        let Some(s) = self.sessions.get(session) else {
+            return false;
+        };
+        if s.state.busy() || s.approval.is_some() || s.turn.is_some() {
+            return false;
+        }
+        let own: Set<_> = self
+            .jobs
+            .values()
+            .filter(|j| j.session == session)
+            .map(|j| &j.id)
+            .collect();
+        !self.jobs.values().any(|job| {
+            (job.state.busy() || job.state == State::Blocked)
+                && (job.session == session
+                    || job.parent.as_deref() == Some(session)
+                    || job.dependencies.iter().any(|dep| own.contains(dep)))
+        })
+    }
+    fn erase(&mut self, session: &str) {
+        self.sessions.remove(session);
+        self.removed.insert(session.into());
+        self.jobs.retain(|_, j| j.session != session);
+        let kept: Set<_> = self.jobs.keys().cloned().collect();
+        for job in self.jobs.values_mut() {
+            job.dependencies.retain(|id| kept.contains(id));
+            if job.parent.as_deref() == Some(session) {
+                job.parent = None;
+            }
+        }
+        for bot in self.bots.values_mut() {
+            if bot.main.as_deref() == Some(session) {
+                bot.main = None;
+            }
+        }
+    }
+    pub fn expire_history(&mut self, at: u64) -> usize {
+        if self.retention_days == 0 {
+            return 0;
+        }
+        let limit = at.saturating_sub(self.retention_days.saturating_mul(86400));
+        let removed: Vec<_> = self
+            .sessions
+            .values()
+            .filter(|s| {
+                s.archived && s.updated <= limit && s.drafts.is_empty() && self.can_remove(&s.id)
+            })
+            .map(|s| s.id.clone())
+            .collect();
+        for id in &removed {
+            self.erase(id);
+        }
+        if !removed.is_empty() {
+            self.revision += 1;
+        }
+        removed.len()
+    }
+}
+impl Action {
+    pub fn subject(&self) -> Option<&str> {
+        match self {
+            Self::Send { session, .. }
+            | Self::Stop { session, .. }
+            | Self::Decide { session, .. }
+            | Self::Read { session, .. }
+            | Self::Draft { session, .. }
+            | Self::Associate { session, .. }
+            | Self::Archive { session, .. }
+            | Self::Delete { session }
+            | Self::Propose { session, .. } => Some(session),
+            Self::Plan { parent, .. } => Some(parent),
+            Self::Main { session, .. } => session.as_deref(),
+            _ => None,
+        }
+    }
 }
 impl Action {
     pub fn sensitive(&self) -> bool {
@@ -543,30 +625,27 @@ impl View {
                 self.id.clone()
             }
             Action::Archive { session, archived } => {
-                self.editable(g, session)?.archived = *archived;
+                let s = self.editable(g, session)?;
+                s.archived = *archived;
+                s.updated = at;
                 session.clone()
             }
             Action::Delete { session } => {
                 ensure!(
-                    g.admin() && !self.editable(g, session)?.state.busy(),
+                    g.admin() && self.can_remove(session),
                     "cannot remove session"
                 );
-                ensure!(
-                    !self
-                        .jobs
-                        .values()
-                        .any(|j| j.parent.as_ref() == Some(session) && j.state.busy()),
-                    "delegated work pending"
-                );
-                self.sessions.remove(session);
-                self.removed.insert(session.clone());
-                self.jobs.retain(|_, j| &j.session != session);
-                for bot in self.bots.values_mut() {
-                    if bot.main.as_ref() == Some(session) {
-                        bot.main = None;
-                    }
-                }
+                self.erase(session);
                 session.clone()
+            }
+            Action::Retention { days, version } => {
+                ensure!(
+                    g.admin() && self.retention_version == *version && *days <= 36500,
+                    "check current version"
+                );
+                self.retention_days = *days;
+                self.retention_version += 1;
+                self.id.clone()
             }
             Action::Propose { session, goal } => self.request_plan(g, session, goal, at)?,
             Action::Plan {

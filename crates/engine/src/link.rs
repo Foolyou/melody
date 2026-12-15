@@ -1,6 +1,7 @@
 use crate::domain::{Assignment, Evidence};
 use crate::{
-    domain::{self, Command, Receipt, Role, View},
+    domain::{self, Command, Receipt, Role},
+    replica::{Probe, Transfer},
     security::{Device, Exchange, Key, Public, derive, lock, unlock},
     transport::{
         Channel, Endpoint, Frame, Mode, Op, Service, StreamService, VERSION, b64, digest, now,
@@ -69,8 +70,10 @@ pub enum Request {
         allow: bool,
         role: Role,
     },
-    Sync {
-        since: u64,
+    Sync(Probe),
+    Part {
+        payload: String,
+        offset: u64,
     },
     Execute(Command),
     Lookup(String),
@@ -84,7 +87,8 @@ pub enum Request {
 impl Request {
     pub fn needs_server(&self) -> bool {
         match self {
-            Self::Sync { .. }
+            Self::Sync(_)
+            | Self::Part { .. }
             | Self::Lookup(_)
             | Self::Inspect { .. }
             | Self::Worker(
@@ -110,10 +114,8 @@ pub enum Reply {
     Expired,
     Ok,
     Unchanged,
-    State {
-        view: Box<View>,
-        pending: Vec<Candidate>,
-    },
+    Transfer(Transfer),
+    Page(String),
     Recorded(Receipt),
     Missing,
     Backup {
@@ -660,7 +662,7 @@ impl Client {
     pub async fn call(&mut self, request: Request) -> Result<Reply> {
         let read = matches!(
             request,
-            Request::Sync { .. } | Request::Lookup(_) | Request::Inspect { .. }
+            Request::Sync(_) | Request::Part { .. } | Request::Lookup(_) | Request::Inspect { .. }
         );
         let mut attempted = false;
         loop {

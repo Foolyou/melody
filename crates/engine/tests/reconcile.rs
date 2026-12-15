@@ -59,7 +59,10 @@ fn reconcile_a_missing_worker_reply_without_starting_again() -> Result<()> {
         Reply::Unchanged
     ));
     assert!(matches!(
-        station.handle(&worker, Request::Sync { since: 0 })?,
+        station.handle(
+            &worker,
+            Request::Sync(melody_engine::replica::Probe::start(0))
+        )?,
         Reply::Denied
     ));
     let submit = Command::new(

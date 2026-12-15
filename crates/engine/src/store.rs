@@ -97,20 +97,26 @@ impl Store {
     }
     pub fn set<T: Serialize>(&self, key: &str, value: &T) -> Result<()> {
         let raw = Zeroizing::new(serde_json::to_vec(value)?);
+        self.set_bytes(key, &raw)
+    }
+    pub(crate) fn set_bytes(&self, key: &str, raw: &[u8]) -> Result<()> {
         self.db.execute(
             "INSERT INTO kv VALUES(?1,?2) ON CONFLICT(name) DO UPDATE SET value=excluded.value",
-            params![key, &*raw],
+            params![key, raw],
         )?;
         Ok(())
     }
     pub fn get<T: DeserializeOwned>(&self, key: &str) -> Result<Option<T>> {
+        self.bytes(key)?
+            .map(|v| Ok(serde_json::from_slice(&v)?))
+            .transpose()
+    }
+    pub(crate) fn bytes(&self, key: &str) -> Result<Option<Zeroizing<Vec<u8>>>> {
         let bytes: Option<Vec<u8>> = self
             .db
             .query_row("SELECT value FROM kv WHERE name=?1", [key], |r| r.get(0))
             .optional()?;
-        bytes
-            .map(|v| Ok(serde_json::from_slice(&Zeroizing::new(v))?))
-            .transpose()
+        Ok(bytes.map(Zeroizing::new))
     }
     pub fn clear(&self, key: &str) -> Result<()> {
         self.db.execute("DELETE FROM kv WHERE name=?1", [key])?;
@@ -140,6 +146,13 @@ impl Store {
             params![space, i64::try_from(through)?],
         )?;
         Ok(())
+    }
+    pub(crate) fn atomic<T>(&self, f: impl FnOnce(&Self) -> Result<T>) -> Result<T> {
+        if self.db.is_autocommit() {
+            self.transaction(f)
+        } else {
+            f(self)
+        }
     }
     pub fn transaction<T>(&self, f: impl FnOnce(&Self) -> Result<T>) -> Result<T> {
         let tx = self.db.unchecked_transaction()?;

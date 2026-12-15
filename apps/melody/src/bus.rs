@@ -33,6 +33,8 @@ pub enum Event {
     Choose(String),
     Retry,
     DismissRejected,
+    CacheDays(u64),
+    Earlier,
     Submit(Action),
     Draft(String, Edit),
     Load(String),
@@ -70,6 +72,8 @@ pub struct Snapshot {
     pub server: bool,
     #[cfg(windows)]
     pub manager: bool,
+    pub cache_days: u64,
+    pub partial: bool,
     pub local_pending: usize,
     pub staged: usize,
     pub uncertain: usize,
@@ -269,6 +273,7 @@ struct Worker {
     last_check: u64,
     slow_tick: u64,
     last_delivery: u64,
+    earlier: Option<View>,
     due: BTreeMap<String, std::time::Instant>,
 }
 impl Worker {
@@ -285,6 +290,7 @@ impl Worker {
             last_check: 0,
             slow_tick: 0,
             last_delivery: 0,
+            earlier: None,
             due: BTreeMap::new(),
         }
     }
@@ -294,6 +300,7 @@ impl Worker {
     fn project(&mut self) {
         if let Some(sdk) = self.sdk.as_ref() {
             self.ui.unlocked = true;
+            self.ui.cache_days = sdk.days();
             self.ui.exists = true;
             self.ui.device = sdk.id();
             self.ui.waiting = sdk.joining();
@@ -311,7 +318,32 @@ impl Worker {
                 })
                 .collect();
             if let Ok(c) = sdk.current() {
-                self.ui.view = Some(Arc::new(c.view.clone()));
+                let mut display = c.view.clone();
+                self.ui.partial = c.history_from > 0;
+                self.earlier = self
+                    .earlier
+                    .take()
+                    .filter(|v| v.id == display.id && v.epoch == display.epoch && self.ui.partial);
+                if let Some(history) = &mut self.earlier {
+                    history
+                        .sessions
+                        .retain(|id, _| display.sessions.contains_key(id));
+                    for (key, s) in &mut display.sessions {
+                        if let Some(older) = history.sessions.get(key) {
+                            let first = s.messages.first().map_or(u64::MAX, |m| m.seq);
+                            let mut stored: Vec<_> = older
+                                .messages
+                                .iter()
+                                .filter(|m| m.time < c.history_from && m.seq < first)
+                                .cloned()
+                                .collect();
+                            stored.append(&mut s.messages);
+                            s.messages = stored;
+                        }
+                    }
+                    self.ui.partial = false;
+                }
+                self.ui.view = Some(Arc::new(display));
                 self.ui.pending = c.pending.clone();
                 self.ui.synced = c.last_verified;
                 let count = |kind| c.outbox.iter().filter(|q| q.status == kind).count();
@@ -324,6 +356,7 @@ impl Worker {
                     .retain(|id, _| c.view.sessions.contains_key(id));
                 self.due.retain(|id, _| c.view.sessions.contains_key(id));
             } else {
+                self.earlier = None;
                 self.ui.view = None;
                 self.ui.pending.clear();
                 self.ui.local.clear();
@@ -453,6 +486,7 @@ impl Worker {
                 self.ui.state = "已处理 · Updated";
             }
             Event::Choose(id) => {
+                self.earlier = None;
                 sdk.select(&id)?;
                 #[cfg(windows)]
                 {
@@ -522,6 +556,19 @@ impl Worker {
                 );
                 self.ui.local.insert(sid, edit);
                 changed = false;
+            }
+            Event::CacheDays(days) => {
+                self.earlier = None;
+                sdk.set_days(days)?;
+                self.ui.state = "本机缓存周期已更新 · Cache preference saved";
+                if self.ui.online && sdk.current().is_ok() {
+                    sdk.sync(true).await?;
+                }
+            }
+            Event::Earlier => {
+                self.earlier = Some(Box::pin(sdk.earlier()).await?);
+                self.ui.state = "较早消息仅在本次解锁期间可用 · Loaded until lock";
+                sdk.sync(false).await?;
             }
             Event::DismissRejected => {
                 sdk.dismiss_rejections()?;

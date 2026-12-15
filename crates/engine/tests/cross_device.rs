@@ -65,7 +65,9 @@ async fn trusted_onboarding_is_scoped_and_revocable() -> Result<()> {
     let mut guest = Client::new(link.clone(), Arc::new(Device::from_seed(&random())));
     guest.force_relay = true;
     assert!(matches!(
-        guest.call(Request::Sync { since: 0 }).await?,
+        guest
+            .call(Request::Sync(melody_engine::replica::Probe::start(0)))
+            .await?,
         Reply::Denied
     ));
     assert!(!mobile.begin_join(&invite.code, "Android").await?);

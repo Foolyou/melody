@@ -38,6 +38,32 @@ fn run(l: &mut Ledger, action: Action) -> Result<String> {
     Ok(l.apply("desktop", &cmd, 100, true)?.object)
 }
 #[test]
+fn automatic_expiry_requires_owner_opt_in_and_skips_pending_work() -> Result<()> {
+    let (mut ledger, key, _, _) = workspace();
+    run(
+        &mut ledger,
+        Action::Archive {
+            session: key.clone(),
+            archived: true,
+        },
+    )?;
+    assert_eq!(ledger.view.expire_history(100 * 86400), 0);
+    let change = Action::Retention {
+        days: 30,
+        version: 0,
+    };
+    run(&mut ledger, change.clone())?;
+    assert!(run(&mut ledger, change).is_err());
+    assert_eq!(ledger.view.expire_history(29 * 86400), 0);
+    ledger.view.sessions.get_mut(&key).unwrap().state = State::Unconfirmed;
+    assert_eq!(ledger.view.expire_history(31 * 86400), 0);
+    ledger.view.sessions.get_mut(&key).unwrap().state = State::Complete;
+    assert_eq!(ledger.view.expire_history(31 * 86400), 1);
+    assert!(!ledger.view.sessions.contains_key(&key));
+    assert!(ledger.view.removed.contains(&key));
+    Ok(())
+}
+#[test]
 fn simultaneous_decisions_are_consumed_once_and_retries_keep_receipt() -> Result<()> {
     for first in [false, true] {
         let (mut l, sid, _, _) = workspace();

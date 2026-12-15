@@ -404,6 +404,7 @@ fn conversation(a: Ui, id: &str, secondary: bool) -> View {
     let mut column = view()
         .flex_1()
         .child(dynamic(move || header(a, &caption, secondary)))
+        .child(dynamic(move || older_history(a)))
         .child(feed)
         .child(planning::summary(a, id))
         .child(dynamic(move || decision(a, &k)))
@@ -434,6 +435,21 @@ fn conversation(a: Ui, id: &str, secondary: bool) -> View {
         };
     }
     column
+}
+fn older_history(a: Ui) -> View {
+    let snap = a.status.get();
+    if !snap.partial {
+        return view();
+    }
+    if !snap.online || snap.busy {
+        return view().child(help(
+            a.t("较早消息未缓存", "Earlier messages are not cached"),
+        ));
+    }
+    link(
+        a.t("临时载入较早消息", "Load older messages until lock"),
+        move || a.send(Event::Earlier),
+    )
 }
 fn header(a: Ui, id: &str, secondary: bool) -> View {
     let snap = a.status.get();
@@ -767,7 +783,7 @@ pub(super) fn edit(a: Ui, page: Page) -> View {
                 .child(dynamic(move || {
                     let query = a.query.get();
                     let snapshot = a.status.get();
-                    let mut results = view().gap_2();
+                    let mut results = view().gap_2().child(older_history(a));
                     if let Some(v) = &snapshot.view {
                         for s in v.search(&query) {
                             results =

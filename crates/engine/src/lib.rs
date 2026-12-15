@@ -5,11 +5,13 @@ pub use melody_security as security;
 pub use melody_transport as transport;
 #[cfg(windows)]
 pub mod codex;
+mod history;
 pub mod link;
 #[cfg(windows)]
 mod native;
 #[cfg(windows)]
 pub mod pipe;
+pub mod replica;
 #[cfg(windows)]
 pub mod runner;
 pub mod sdk;

@@ -41,6 +41,7 @@ pub async fn run(shared: Shared) -> Result<()> {
     let mut poll = interval(Duration::from_millis(15));
     let mut checked = 0;
     let mut checked_workers = 0;
+    let mut expired_through = 0;
     let mut checks = JoinSet::<bool>::new();
     loop {
         poll.tick().await;
@@ -105,6 +106,12 @@ pub async fn run(shared: Shared) -> Result<()> {
         }
         let mut station = guard(&shared)?;
         let m = &mut *station;
+        if now() >= expired_through + 60 {
+            expired_through = now();
+            if m.ledger.view.expire_history(expired_through) > 0 {
+                m.save()?;
+            }
+        }
         if checked_workers != now() {
             checked_workers = now();
             if m.ledger.view.expire_workers(checked_workers) {

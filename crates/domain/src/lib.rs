@@ -316,6 +316,10 @@ pub struct View {
     pub revision: u64,
     pub epoch: u64,
     pub primary_bot: Option<String>,
+    #[serde(default)]
+    pub retention_days: u64,
+    #[serde(default)]
+    pub retention_version: u64,
     pub projects: Map<String, Project>,
     pub nodes: Map<String, Node>,
     #[serde(default)]
@@ -334,6 +338,8 @@ impl View {
             revision: 0,
             epoch: 1,
             primary_bot: None,
+            retention_days: 0,
+            retention_version: 0,
             projects: Map::new(),
             nodes: Map::new(),
             verifiers: Map::new(),
@@ -468,6 +474,16 @@ impl View {
         if cutoff > 0 {
             for s in self.sessions.values_mut() {
                 s.messages.retain(|m| m.time >= cutoff);
+            }
+            for job in self
+                .jobs
+                .values_mut()
+                .filter(|j| j.created < cutoff && !j.state.busy() && j.state != State::Blocked)
+            {
+                job.prompt.clear();
+                job.artifact = None;
+                job.summary = None;
+                job.proposal = None;
             }
         }
     }

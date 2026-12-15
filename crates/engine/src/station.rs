@@ -67,6 +67,7 @@ pub struct Station {
     invites: Map<String, Ticket>,
     approvals: Map<String, (String, u64)>,
     pub online: bool,
+    publisher: crate::replica::Publisher,
 }
 pub type Shared = Arc<Mutex<Station>>;
 impl Station {
@@ -127,7 +128,7 @@ impl Station {
         let ledger = Ledger::new(v);
         store.transaction(|db| {
             db.set("profile", &profile)?;
-            db.set("ledger", &ledger)
+            db.set_book("ledger", &ledger)
         })?;
         Ok(Self {
             ledger,
@@ -137,6 +138,7 @@ impl Station {
             invites: Map::new(),
             approvals: Map::new(),
             online: true,
+            publisher: Default::default(),
         })
     }
     pub fn resume(store: Store) -> Result<Self> {
@@ -146,11 +148,11 @@ impl Station {
             id.public().id() == profile.node,
             "station identity inconsistent"
         );
-        let mut ledger: Ledger = store.get("ledger")?.context("missing ledger")?;
+        let mut ledger: Ledger = store.get_book("ledger")?.context("missing ledger")?;
         ledger.view.recover_uncertain(now());
         ledger.pending.clear();
         ledger.view.revision += 1;
-        store.set("ledger", &ledger)?;
+        store.set_book("ledger", &ledger)?;
         Ok(Self {
             profile,
             store,
@@ -159,6 +161,7 @@ impl Station {
             invites: Map::new(),
             approvals: Map::new(),
             online: true,
+            publisher: Default::default(),
         })
     }
     pub fn setup(&self) -> &Setup {
@@ -202,8 +205,8 @@ impl Station {
             || now().saturating_sub(node.last_seen) >= 20;
         node.available = available;
         node.capabilities = capabilities;
-        node.last_seen = now();
         if changed {
+            node.last_seen = now();
             self.changed()?;
         }
         Ok(())
@@ -213,7 +216,7 @@ impl Station {
         self.save()
     }
     pub fn save(&self) -> Result<()> {
-        self.store.set("ledger", &self.ledger)
+        self.store.set_book("ledger", &self.ledger)
     }
     pub fn service(shared: &Shared) -> Result<Service> {
         Self::endpoint(shared, false)
@@ -293,7 +296,7 @@ impl Station {
             at: receipt.when,
         };
         self.store.transaction(|tx| {
-            tx.set("ledger", &next)?;
+            tx.set_book("ledger", &next)?;
             tx.event(&next.view.id, next.view.revision, &event)?;
             tx.compact(&next.view.id, next.view.revision.saturating_sub(1000))
         })?;
@@ -320,10 +323,10 @@ impl Station {
             WorkerRequest::Poll { installed, .. } => *installed,
             _ => node.available,
         };
-        let changed = node.available != ready || at >= node.last_seen + 20;
+        let changed = node.available != ready || at >= node.last_seen + 3;
         node.available = ready;
-        node.last_seen = at;
         if changed {
+            node.last_seen = at;
             self.changed()?;
         }
         if !ready {
@@ -381,7 +384,7 @@ impl Station {
             WorkerRequest::Report(result) => v.report(actor, &result, at)?,
             WorkerRequest::Poll { .. } => unreachable!(),
         }
-        self.store.set("ledger", &next)?;
+        self.store.set_book("ledger", &next)?;
         self.ledger = next;
         Ok(Reply::Ok)
     }
@@ -497,13 +500,10 @@ impl Station {
                 self.invites.remove(&key);
                 Ok(Reply::Ok)
             }
-            Request::Sync { since } => {
-                if since > view.revision {
-                    return Ok(Reply::Conflict);
-                }
-                if since == view.revision {
-                    return Ok(Reply::Unchanged);
-                }
+            Request::Part { payload, offset } => {
+                Ok(self.publisher.part(actor, view.epoch, &payload, offset, at))
+            }
+            Request::Sync(probe) => {
                 let pending = if g.admin() {
                     self.invites
                         .values()
@@ -512,10 +512,8 @@ impl Station {
                 } else {
                     vec![]
                 };
-                Ok(Reply::State {
-                    view: Box::new(view.for_device(actor, at)?),
-                    pending,
-                })
+                self.publisher
+                    .publish(view, actor, probe, pending, &self.id, at)
             }
             Request::Inspect {
                 command,

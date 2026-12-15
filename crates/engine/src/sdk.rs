@@ -1,6 +1,7 @@
 use crate::{
     domain::*,
     link::{Candidate, Client, Invitation, Link, Reply, Request},
+    replica::{Probe, Update},
     security::{Device, Recovery, lock, unlock},
     store::Store,
     transport::{Channel, Frame, Mode, Op, digest, now, random},
@@ -30,6 +31,8 @@ pub struct Cache {
     pub view: View,
     pub last_verified: u64,
     pub history_from: u64,
+    #[serde(default)]
+    checkpoint: String,
     pub pending: Vec<Candidate>,
     pub outbox: Vec<Queued>,
 }
@@ -120,7 +123,7 @@ impl Sdk {
         };
         let mut clients = BTreeMap::new();
         for key in index.spaces {
-            let cache: Cache = store.get(&cached(&key))?.context("missing cache")?;
+            let cache: Cache = store.get_book(&cached(&key))?.context("missing cache")?;
             ensure!(
                 cache.view.id == key && cache.link.space == key,
                 "wrong cache"
@@ -173,9 +176,20 @@ impl Sdk {
             link.space == view.id && view.grant(&self.id(), now())?.admin(),
             "setup rejected"
         );
-        self.insert(Client::new(link, self.device.clone()), view, vec![])
+        self.insert(
+            Client::new(link, self.device.clone()),
+            view,
+            vec![],
+            String::new(),
+        )
     }
-    fn insert(&mut self, client: Client, view: View, pending: Vec<Candidate>) -> Result<()> {
+    fn insert(
+        &mut self,
+        client: Client,
+        view: View,
+        pending: Vec<Candidate>,
+        checkpoint: String,
+    ) -> Result<()> {
         let key = client.link.space.clone();
         ensure!(
             view.id == key && !self.book.spaces.contains_key(&key),
@@ -189,6 +203,7 @@ impl Sdk {
             pending,
             last_verified: now(),
             history_from: self.cutoff(),
+            checkpoint,
             outbox: vec![],
         };
         cache.view.trim_cache(cache.history_from);
@@ -203,7 +218,8 @@ impl Sdk {
         let cutoff = self.cutoff();
         for cache in self.book.spaces.values_mut() {
             cache.view.trim_cache(cutoff);
-            cache.history_from = cutoff;
+            cache.history_from = cache.history_from.max(cutoff);
+            cache.checkpoint.clear();
         }
         self.persist()
     }
@@ -211,7 +227,7 @@ impl Sdk {
         if self.days == 0 {
             0
         } else {
-            now().saturating_sub(self.days * 86400)
+            (now() / 86400).saturating_sub(self.days - 1) * 86400
         }
     }
     fn persist(&self) -> Result<()> {
@@ -222,7 +238,7 @@ impl Sdk {
         self.store.transaction(|db| {
             db.set("index", &index)?;
             for (key, cache) in &self.book.spaces {
-                db.set(&cached(key), cache)?;
+                db.set_book(&cached(key), cache)?;
             }
             Ok(())
         })
@@ -323,6 +339,8 @@ impl Sdk {
         self.join = None;
     }
     pub async fn poll_join(&mut self) -> Result<bool> {
+        let actor = self.id();
+        let cutoff = self.cutoff();
         let join = self.join.as_mut().context("not joining")?;
         if join.deadline <= now() {
             self.join = None;
@@ -339,11 +357,11 @@ impl Sdk {
             Reply::Pending => Ok(false),
             Reply::Offline => anyhow::bail!("server confirmation unavailable"),
             Reply::Joined => {
-                if let Reply::State { view, pending } =
-                    join.client.call(Request::Sync { since: 0 }).await?
+                if let Update::Received(state) =
+                    Box::pin(join.client.fetch(Probe::start(cutoff), &actor, None)).await?
                 {
                     let join = self.join.take().unwrap();
-                    self.insert(join.client, *view, pending)?;
+                    self.insert(join.client, state.view, state.pending, state.root)?;
                     Ok(true)
                 } else {
                     anyhow::bail!("permission denied")
@@ -384,20 +402,30 @@ impl Sdk {
         self.sync_space(&key, full).await
     }
     pub async fn sync_space(&mut self, key: &str, full: bool) -> Result<bool> {
+        let actor = self.id();
+        let cutoff = self.cutoff();
         let peer = self.clients.get_mut(key).context("unknown space")?;
         let cache = self.book.spaces.get(key).context("unknown space")?;
-        let since = if full { 0 } else { cache.view.revision };
-        let answer = peer.call(Request::Sync { since }).await?;
+        let mut probe = Probe::start(cutoff);
+        probe.since = cache.view.revision;
+        probe.epoch = cache.view.epoch;
+        if !full && cache.history_from == cutoff {
+            probe.previous.clone_from(&cache.checkpoint);
+        }
+        let answer = Box::pin(peer.fetch(probe, &actor, Some(&cache.view))).await?;
         match answer {
-            Reply::State { mut view, pending } => {
-                ensure!(
-                    view.id == key
-                        && view.revision >= cache.view.revision
-                        && view.epoch >= cache.view.epoch,
-                    "untrusted checkpoint"
-                );
-                view.grant(&self.id(), now())?;
-                view.trim_cache(self.cutoff());
+            Update::Received(state) => {
+                let crate::replica::Verified {
+                    view,
+                    pending,
+                    root,
+                } = *state;
+                if cache.view.revision == view.revision
+                    && cache.history_from == cutoff
+                    && !cache.checkpoint.is_empty()
+                {
+                    ensure!(cache.checkpoint == root, "untrusted checkpoint");
+                }
                 let deleted: Vec<_> = cache
                     .view
                     .sessions
@@ -406,22 +434,31 @@ impl Sdk {
                     .cloned()
                     .collect();
                 let target = self.book.spaces.get_mut(key).unwrap();
-                target.view = *view;
+                target.outbox.retain(|q| {
+                    q.cmd
+                        .action
+                        .subject()
+                        .is_none_or(|sid| view.sessions.contains_key(sid))
+                });
+                target.view = view;
+                target.history_from = cutoff;
+                target.checkpoint = root;
                 target.pending = pending;
                 target.last_verified = now();
                 self.store.transaction(|db| {
                     for sid in deleted {
                         db.clear(&format!("draft/{key}/{sid}"))?;
                     }
-                    db.set(&cached(key), target)
+                    db.set_book(&cached(key), target)
                 })?;
                 Ok(true)
             }
-            Reply::Unchanged => {
+            Update::Unchanged => {
+                cache.view.grant(&actor, now())?;
                 self.book.spaces.get_mut(key).unwrap().last_verified = now();
                 Ok(false)
             }
-            Reply::Denied => {
+            Update::Revoked => {
                 for sid in cache.view.sessions.keys() {
                     self.store.clear(&format!("draft/{key}/{sid}"))?;
                 }
@@ -431,13 +468,32 @@ impl Sdk {
                     self.book.selected =
                         self.book.spaces.keys().next().cloned().unwrap_or_default();
                 }
-                self.store.clear(&cached(key))?;
+                self.store.clear_book(&cached(key))?;
                 self.store.clear(&format!("backup/{key}"))?;
                 self.persist()?;
                 anyhow::bail!("device authorization unavailable")
             }
-            _ => anyhow::bail!("untrusted checkpoint"),
         }
+    }
+    pub async fn earlier(&mut self) -> Result<View> {
+        let actor = self.id();
+        let cache = self.current()?;
+        let mut probe = Probe::start(0);
+        probe.since = cache.view.revision;
+        probe.epoch = cache.view.epoch;
+        let Update::Received(full) =
+            Box::pin(self.connection()?.fetch(probe, &actor, None)).await?
+        else {
+            anyhow::bail!("device authorization unavailable")
+        };
+        ensure!(
+            full.view.epoch == self.current()?.view.epoch,
+            "authorization changed"
+        );
+        Ok(full.view)
+    }
+    pub fn days(&self) -> u64 {
+        self.days
     }
     pub fn enqueue(&mut self, action: Action) -> Result<String> {
         let key = self.book.selected.clone();
@@ -455,7 +511,7 @@ impl Sdk {
             cmd,
             status: Delivery::Local,
         });
-        self.store.set(&cached(&key), cache)?;
+        self.store.set_book(&cached(&key), cache)?;
         Ok(id)
     }
     pub async fn execute(&mut self, action: Action) -> Result<Receipt> {
@@ -468,7 +524,7 @@ impl Sdk {
             cmd: cmd.clone(),
             status: Delivery::Unconfirmed,
         });
-        self.store.set(&cached(&key), cache)?;
+        self.store.set_book(&cached(&key), cache)?;
         self.dispatch(&key, cmd).await
     }
     async fn dispatch(&mut self, key: &str, cmd: Command) -> Result<Receipt> {
@@ -480,13 +536,13 @@ impl Sdk {
             .find(|x| x.cmd.id == cmd.id)
             .context("unknown request")?;
         op.status = Delivery::Unconfirmed;
-        self.store.set(&cached(key), cache)?;
+        self.store.set_book(&cached(key), cache)?;
         let id = cmd.id.clone();
         let result = client.call(Request::Execute(cmd)).await?;
         if let Reply::Recorded(receipt) = result {
             ensure!(receipt.command == id, "wrong receipt");
             cache.outbox.retain(|q| q.cmd.id != id);
-            self.store.set(&cached(key), cache)?;
+            self.store.set_book(&cached(key), cache)?;
             Ok(receipt)
         } else {
             cache
@@ -495,7 +551,7 @@ impl Sdk {
                 .find(|q| q.cmd.id == id)
                 .unwrap()
                 .status = Delivery::Rejected;
-            self.store.set(&cached(key), cache)?;
+            self.store.set_book(&cached(key), cache)?;
             if matches!(result, Reply::Offline) {
                 anyhow::bail!("server confirmation unavailable")
             }
@@ -506,7 +562,7 @@ impl Sdk {
         let key = self.book.selected.clone();
         let cache = self.book.spaces.get_mut(&key).context("unknown space")?;
         cache.outbox.retain(|q| q.status != Delivery::Rejected);
-        self.store.set(&cached(&key), cache)
+        self.store.set_book(&cached(&key), cache)
     }
     pub async fn stage_pending(&mut self) -> Result<usize> {
         let key = self.book.selected.clone();
@@ -523,7 +579,7 @@ impl Sdk {
             }
             if item.cmd.expires <= now() || item.cmd.epoch != cache.view.epoch {
                 cache.outbox[index].status = Delivery::Rejected;
-                self.store.set(&cached(&key), cache)?;
+                self.store.set_book(&cached(&key), cache)?;
                 continue;
             }
             if client.link.server.is_none() {
@@ -535,14 +591,14 @@ impl Sdk {
             let message = client.mail(&item.cmd)?;
             let expected = message.id.clone();
             cache.outbox[index].status = Delivery::Unconfirmed;
-            self.store.set(&cached(&key), cache)?;
+            self.store.set_book(&cached(&key), cache)?;
             let result = channel.as_mut().context("offline")?.send(message).await?;
             ensure!(
                 result.status == 202 && result.id == expected,
                 "unconfirmed or rejected response"
             );
             cache.outbox[index].status = Delivery::Staged;
-            self.store.set(&cached(&key), cache)?;
+            self.store.set_book(&cached(&key), cache)?;
             count += 1;
         }
         Ok(count)
@@ -569,7 +625,7 @@ impl Sdk {
                         Reply::Recorded(r) if r.command == id => {
                             let cache = self.book.spaces.get_mut(&key).unwrap();
                             cache.outbox.retain(|q| q.cmd.id != id);
-                            self.store.set(&cached(&key), cache)?;
+                            self.store.set_book(&cached(&key), cache)?;
                             count += 1;
                             continue;
                         }
@@ -604,7 +660,7 @@ impl Sdk {
                 .find(|q| q.cmd.id == id)
                 .context("missing command")?
                 .status = Delivery::Rejected;
-            self.store.set(&cached(&key), cache)?;
+            self.store.set_book(&cached(&key), cache)?;
         }
         Ok(count)
     }
