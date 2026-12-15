@@ -698,7 +698,10 @@ fn frame(a: Ui) -> View {
                             .items_center()
                             .justify_between()
                             .child(brand())
-                            .child(link(a.t("收起", "Hide"), move || a.collapsed.set(true))),
+                            .child(
+                                link(a.t("收起", "Hide"), move || a.collapsed.set(true))
+                                    .test_id("hide-sidebar"),
+                            ),
                     )
                     .child(navigation(a, false))
                     .child(workspace::sidebar(a))

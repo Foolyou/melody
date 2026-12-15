@@ -2,7 +2,7 @@ use super::*;
 use melody_engine::domain::{Author, Grant, Node, Session, View as Ledger};
 use nsh_core::{
     element::Root,
-    platform::{Idiom, Os},
+    platform::{ColorScheme, Idiom, Os},
 };
 use nsh_engine::EngineConfig;
 use nsh_testing::Headless;
@@ -74,14 +74,42 @@ fn TestWorkspace() -> impl IntoElement {
     )
 }
 
-fn workspace() -> Result<Headless, String> {
+fn workspace_in(scheme: ColorScheme) -> Result<Headless, String> {
     let mut config = EngineConfig::new(Root::of::<TestWorkspace>());
+    config.environment.color_scheme = scheme;
     config.viewport = size(px(1260.), px(800.));
     config.environment.os = Os::Windows;
     config.environment.idiom = Idiom::Desktop;
     let mut app = Headless::start(config).map_err(|e| e.to_string())?;
     app.wait_for("Rehearsal")?;
     Ok(app)
+}
+
+fn workspace() -> Result<Headless, String> {
+    workspace_in(ColorScheme::Light)
+}
+
+#[test]
+fn tab_focus_and_enter_collapse_in_both_themes() -> Result<(), String> {
+    let mut normal = vec![];
+    for scheme in [ColorScheme::Light, ColorScheme::Dark] {
+        let mut app = workspace_in(scheme)?;
+        let selector = "id:hide-sidebar";
+        app.wait_for(selector)?;
+        let background = |app: &Headless| -> Result<_, String> {
+            Ok(app.screen().view_style(selector)?.unwrap().background_color)
+        };
+        let base = background(&app)?;
+        app.press_key("tab")?;
+        app.wait(Duration::from_millis(30))?;
+        assert_ne!(background(&app)?, base);
+        normal.push(base);
+        app.press_key("enter")?;
+        app.wait_for("Sidebar")?;
+        app.wait_for_gone(selector, Duration::from_secs(1))?;
+    }
+    assert_ne!(normal[0], normal[1]);
+    Ok(())
 }
 
 #[test]

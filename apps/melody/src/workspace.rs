@@ -87,6 +87,12 @@ fn session_row(a: Ui, s: &Session, project: &str) -> View {
         })
         .focusable(true)
         .hover(move |v| v.bg(p.tint))
+        .focus_visible(move |s| {
+            s.bg(p.tint)
+                .outline(px(2.))
+                .outline_offset(px(-2.))
+                .outline_color(p.accent)
+        })
         .on_press(move || a.open(&key));
     cell = match a.density.get() {
         0 => cell.py_1(),
@@ -877,6 +883,11 @@ fn composer(a: Ui, id: &str) -> View {
         .bg(p.field)
         .border_1()
         .border_color(p.soft)
+        .focus_visible(move |s| {
+            s.outline(px(2.))
+                .outline_offset(px(1.))
+                .outline_color(p.accent)
+        })
         .text_color(p.ink)
         .text_size(px(16.))
         .px_3()

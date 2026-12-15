@@ -12,6 +12,7 @@ pub(super) fn setup(a: Ui) -> View {
         .child(title(a.t("接入工作区", "Connect your workspace")));
     #[cfg(windows)]
     {
+        let p = palette();
         content = content.child(
             panel()
                 .child(title(a.t("创建工作站", "Create a workstation")))
@@ -27,11 +28,17 @@ pub(super) fn setup(a: Ui) -> View {
                         .text_size(px(15.))
                         .rounded(px(9.))
                         .border_1()
-                        .border_color(palette().soft)
-                        .text_color(palette().ink)
+                        .border_color(p.soft)
+                        .focus_visible(move |s| {
+                            s.outline(px(2.))
+                                .outline_offset(px(1.))
+                                .outline_color(p.accent)
+                        })
+                        .text_color(p.ink)
                         .multiline(true)
+                        .label(a.t("项目目录，每行一个", "Project folders, one per line"))
                         .placeholder(a.t("粘贴项目目录", "Paste project folder"))
-                        .placeholder_color(palette().soft)
+                        .placeholder_color(p.soft)
                         .value(move || a.folder.get())
                         .on_change(move |v: &str| {
                             a.folder.set(v.into());
