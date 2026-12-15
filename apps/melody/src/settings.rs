@@ -166,10 +166,10 @@ fn pair(a: Ui) -> View {
         .child(link(
             a.t("粘贴邀请码", "Paste invitation"),
             move || {
-                let _ = spawn(async move {
+                drop(spawn(async move {
                     let code = clipboard_text().await;
                     a.code.set(code.trim().to_owned());
-                });
+                }));
             },
         ))
         .child(dynamic(move || {
@@ -383,7 +383,7 @@ fn devices(a: Ui, s: Arc<Snapshot>) -> View {
                         a.t("复制邀请码", "Copy invitation"),
                         true,
                         move || {
-                            let _ = set_clipboard_text(value.to_string());
+                            drop(set_clipboard_text(value.to_string()));
                         },
                     ))
                     .child(link(a.t("隐藏邀请码", "Hide invitation"), move || {

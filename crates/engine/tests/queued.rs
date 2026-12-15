@@ -159,14 +159,15 @@ async fn queued_posts_are_opaque_rechecked_and_recover_original_receipts() -> Re
         bot: None,
     })?;
     assert_eq!(phone.stage_pending().await?, 1);
-    let mut m = shared.lock().unwrap();
-    let revoke = melody_engine::domain::Command::new(
-        &m.ledger.view,
-        Action::Revoke { device: phone.id() },
-        now(),
-    );
-    m.handle(&owner.id(), melody_engine::link::Request::Execute(revoke))?;
-    drop(m);
+    {
+        let mut m = shared.lock().unwrap();
+        let revoke = melody_engine::domain::Command::new(
+            &m.ledger.view,
+            Action::Revoke { device: phone.id() },
+            now(),
+        );
+        m.handle(&owner.id(), melody_engine::link::Request::Execute(revoke))?;
+    }
     let target = link.server.clone().unwrap();
     let route = link.mailbox.clone();
     let forward = tokio::spawn(async move { relay_service(&target, &route, rpc).await });
