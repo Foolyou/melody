@@ -28,8 +28,14 @@ fn screen_data() -> Snapshot {
             agent_issue: None,
         },
     );
+    let lead = v.bot("Director", &project).unwrap();
+    v.primary_bot = Some(lead.clone());
     for title in ["Alto", "Bass"] {
         let mut s = Session::new(&project, &node, title, now());
+        s.bot = Some(lead.clone());
+        if title == "Alto" {
+            v.bots.get_mut(&lead).unwrap().main = Some(s.id.clone());
+        }
         for i in 0..200 {
             s.add(Author::User, format!("{title} 第 {i} 段"), &actor, now());
         }
@@ -166,5 +172,22 @@ fn owner_resource_change_requires_confirmation_and_discards_unsubmitted_edits() 
     app.press("Configure resources")?;
     app.wait_for("codex  ·  Enabled")?;
     app.wait_for_gone("Confirm changes", Duration::from_secs(1))?;
+    Ok(())
+}
+
+#[test]
+fn pinned_lead_keeps_other_sessions_visible_and_preselects_the_right_bot() -> Result<(), String> {
+    let mut app = workspace()?;
+    assert!(app.screen().selected("label:Projects")?);
+    for mode in ["Timeline", "Projects"] {
+        app.press(mode)?;
+        app.wait_for("Bass")?;
+        app.wait_for("Alto")?;
+        assert_eq!(app.screen().count("Alto")?, 1);
+    }
+    app.press("Start lead conversation")?;
+    app.wait_for("Independent")?;
+    assert!(!app.screen().selected("label:Independent")?);
+    assert!(app.screen().selected("label:Director")?);
     Ok(())
 }

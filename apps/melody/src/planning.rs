@@ -534,12 +534,27 @@ pub(super) fn details(a: Ui, v: &Book, s: &Session, device: &str) -> View {
     content
 }
 pub(super) fn compose(a: Ui, v: &Book, device: &str) -> View {
-    let admin = v.devices.get(device).is_some_and(|g| g.admin());
+    let Ok(grant) = v.grant(device, now()) else {
+        return view();
+    };
+    let admin = grant.admin();
+    if grant.role == melody_engine::domain::Role::Viewer || !grant.permits("codex") {
+        return view().child(help(a.t(
+            "当前设备没有新建 Codex 会话的权限",
+            "This device cannot start Codex sessions",
+        )));
+    }
+    let desired = a.new_bot.get();
+    let assigned = v.bots.get(&desired);
     let mut content = view()
         .gap_3()
         .child(field(a, a.query, a.t("会话名称", "Title"), false));
-    for p in v.projects.values() {
-        let bot = signal(None::<String>);
+    for p in v
+        .projects
+        .values()
+        .filter(|p| assigned.is_none_or(|bot| bot.project == p.id))
+    {
+        let bot = signal(assigned.map(|bot| bot.id.clone()));
         let mut group = panel().child(sub(p.name.clone())).child(dynamic(move || {
             tab(
                 a.t("独立会话", "Independent"),
@@ -564,7 +579,22 @@ pub(super) fn compose(a: Ui, v: &Book, device: &str) -> View {
         {
             let device = node.id.clone();
             let project = p.id.clone();
+            let ready =
+                a.status.get_untracked().online && node.ready(&["codex".into()].into(), now());
+            if !node.configured("codex") || !admin && !node.capabilities.contains("codex") {
+                continue;
+            }
             let label = format!("{} · Codex · {}", a.t("创建", "Create"), node.name);
+            if !ready {
+                group = group.child(help(format!(
+                    "{} · {}",
+                    node.name,
+                    a.t(
+                        "可建会话，暂不能执行",
+                        "Available for history. Execution unavailable."
+                    )
+                )));
+            }
             group = group.child(button(&label, true, move || {
                 let title = a.query.get_untracked();
                 if title.trim().is_empty() {

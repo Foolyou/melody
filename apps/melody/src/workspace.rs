@@ -81,6 +81,10 @@ fn session_row(a: Ui, s: &Session, project: &str) -> View {
         .bg(if active { p.tint } else { p.base })
         .role(AccessibilityRole::Button)
         .label(label)
+        .accessibility_state(nsh_core::AccessibilityState {
+            selected: active,
+            ..Default::default()
+        })
         .focusable(true)
         .hover(move |v| v.bg(p.tint))
         .on_press(move || a.open(&key));
@@ -118,18 +122,47 @@ fn grouped(a: Ui, v: &Book) -> View {
                 move || a.timeline.set(true),
             )),
     );
-    if let Some(bot) = v.primary_bot.as_ref().and_then(|id| v.bots.get(id)) {
-        group = group.child(view().px_3().pt_3().child(sub(a.t("主 Bot", "Lead bot"))));
-        if let Some(main) = bot.main.as_ref().and_then(|id| v.sessions.get(id)) {
-            group = group.child(session_row(a, main, ""));
+    let lead = v.primary_bot.as_ref().and_then(|id| v.bots.get(id));
+    let pinned = lead
+        .and_then(|bot| bot.main.as_ref())
+        .and_then(|key| v.sessions.get(key))
+        .filter(|s| !s.archived || s.state.waiting());
+    let state = a.status.get();
+    let grant = v.grant(&state.device, now()).ok();
+    group = group.child(view().px_3().pt_3().child(sub(a.t("主 Bot", "Lead bot"))));
+    if let Some(bot) = lead {
+        if let Some(main) = pinned {
+            group = group.child(session_row(a, main, &bot.name));
         } else {
-            group = group.child(help(a.t("未设置主会话", "No main session")));
+            group = group.child(help(format!(
+                "{} · {}",
+                bot.name,
+                a.t("未设置主会话", "No main session")
+            )));
         }
+        if grant
+            .is_some_and(|g| g.role != melody_engine::domain::Role::Viewer && g.permits("codex"))
+        {
+            let id = bot.id.clone();
+            group = group.child(link(
+                a.t("新建主 Bot 会话", "Start lead conversation"),
+                move || a.new_for(&id),
+            ));
+        }
+    } else {
+        group = group.child(help(if grant.is_some_and(|g| g.admin()) {
+            a.t(
+                "可从会话详情指定主 Bot",
+                "Choose a lead bot in session details",
+            )
+        } else {
+            a.t("暂无可用的主 Bot", "No lead bot available")
+        }));
     }
     let rows = v.ordered(false);
     if a.timeline.get() {
         for session in rows {
-            if session.bot.is_none() || session.bot != v.primary_bot {
+            if pinned.is_none_or(|main| main.id != session.id) {
                 group = group.child(session_row(a, session, &v.projects[&session.project].name));
             }
         }
@@ -147,7 +180,10 @@ fn grouped(a: Ui, v: &Book) -> View {
                 .child(link(&project.name, move || a.follow(item.clone()))),
         );
         for s in &rows {
-            if s.project == project.id && s.bot.is_some() && s.bot != v.primary_bot {
+            if s.project == project.id
+                && s.bot.is_some()
+                && pinned.is_none_or(|main| main.id != s.id)
+            {
                 entries = entries.child(session_row(a, s, ""));
             }
         }

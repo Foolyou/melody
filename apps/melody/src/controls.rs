@@ -129,6 +129,10 @@ pub(super) fn tab(label: &str, selected: bool, press: impl Fn() + 'static) -> Vi
         .focusable(true)
         .role(AccessibilityRole::Button)
         .label(label.to_owned())
+        .accessibility_state(nsh_core::AccessibilityState {
+            selected,
+            ..Default::default()
+        })
         .hover(move |s| s.bg(p.tint))
         .active(|s| s.opacity(0.7))
         .on_press(press)
@@ -154,6 +158,7 @@ pub(super) fn field(a: Ui, s: Signal<String>, placeholder: &'static str, secure:
             .min_h(px(46.))
             .px_3()
             .py_2()
+            .label(placeholder.to_string())
             .masked(secure)
             .rounded(px(9.))
             .border_1()

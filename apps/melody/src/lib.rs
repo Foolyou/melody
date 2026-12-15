@@ -71,6 +71,7 @@ struct Ui {
     #[cfg(windows)]
     positions: Signal<std::collections::BTreeMap<Destination, usize>>,
     project: Signal<String>,
+    new_bot: Signal<String>,
     collapsed: Signal<bool>,
     status: Signal<Arc<Snapshot>>,
     page: Signal<Page>,
@@ -208,8 +209,13 @@ impl Ui {
             }));
         }
     }
+    fn new_for(self, bot: &str) {
+        self.go(Page::Compose);
+        self.new_bot.set(bot.to_owned());
+    }
     fn go(self, p: Page) {
         self.bus.touch();
+        self.new_bot.set(String::new());
         if p != self.page.get_untracked() {
             self.query.set(String::new());
             self.confirmation.set(String::new());
@@ -249,6 +255,7 @@ impl Ui {
             self.alert,
             self.selected,
             self.project,
+            self.new_bot,
             self.split,
         ] {
             s.set(String::new());
@@ -412,6 +419,7 @@ fn surface_on(bus: &'static Bus, slot: u8) -> impl IntoElement {
         zh: signal(locale().language() == "zh"),
         selected: signal(String::new()),
         project: signal(String::new()),
+        new_bot: signal(String::new()),
         collapsed: signal(false),
         tabs: signal(Vec::new()),
         pending: signal(None),
