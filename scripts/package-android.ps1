@@ -17,7 +17,12 @@ $cc = Join-Path $bin ($target + '26-clang' + $ext)
 $cxx = Join-Path $bin ($target + '26-clang++' + $ext)
 [Environment]::SetEnvironmentVariable("CC_$tag", $cc)
 [Environment]::SetEnvironmentVariable("CXX_$tag", $cxx)
-[Environment]::SetEnvironmentVariable("AR_$tag", (Join-Path $bin $(if ($IsWindows) { 'llvm-ar.exe' } else { 'llvm-ar' })))
+foreach ($tool in @('ar','ranlib')) {
+    $name = "llvm-$tool" + $(if ($IsWindows) { '.exe' } else { '' })
+    $path = Join-Path $bin $name
+    if (!(Test-Path -LiteralPath $path -PathType Leaf)) { throw "Android NDK utility missing ($name)" }
+    [Environment]::SetEnvironmentVariable("$($tool.ToUpperInvariant())_$tag", $path)
+}
 [Environment]::SetEnvironmentVariable("CARGO_TARGET_$($targetKey)_LINKER", $cc)
 [Environment]::SetEnvironmentVariable("CARGO_TARGET_$($targetKey)_RUSTFLAGS", "--remap-path-prefix=$HOME=/build --remap-path-prefix=$($HOME.Replace('\','/'))=/build")
 $env:CARGO_TARGET_DIR = Join-Path $root 'target/nsh-build'
