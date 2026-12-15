@@ -33,18 +33,46 @@ struct MelodyApp: App {
 
 private struct WorkspaceScene: View {
     let store: Store
+    #if os(iOS)
+    @State private var visible = false
+
+    private func resume() {
+        store.activate()
+        visible = true
+    }
+    #else
     @Environment(\.scenePhase) private var phase
+    private var visible: Bool { phase == .active }
+    #endif
 
     var body: some View {
-        Root()
-            .environment(store)
-            .tint(.melody)
-            .onChange(of: phase, initial: true) { _, next in
-                if next == .active { store.activate() }
-                if next == .background { store.suspend() }
-            }
-            .accessibilityHidden(phase != .active)
-            .overlay { if phase != .active { Curtain() } }
+        ZStack {
+            Root()
+                .environment(store)
+                .tint(.melody)
+                .accessibilityHidden(!visible)
+            if !visible { Curtain() }
+        }
+        #if os(iOS)
+        .onAppear {
+            if UIApplication.shared.applicationState == .active { resume() }
+        }
+        .onReceive(NotificationCenter.default.publisher(for: UIApplication.willResignActiveNotification)) { _ in
+            visible = false
+        }
+        .onReceive(NotificationCenter.default.publisher(for: UIApplication.didEnterBackgroundNotification)) { _ in
+            visible = false
+            store.suspend()
+        }
+        .onReceive(NotificationCenter.default.publisher(for: UIApplication.didBecomeActiveNotification)) { _ in
+            resume()
+        }
+        #else
+        .onChange(of: phase, initial: true) { _, next in
+            if next == .active { store.activate() }
+            if next == .background { store.suspend() }
+        }
+        #endif
     }
 }
 

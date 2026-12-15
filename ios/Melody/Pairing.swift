@@ -16,7 +16,15 @@ struct Pairing: View {
     enum Field { case address, pin, code, name }
 
     var body: some View {
-        NavigationStack {
+        #if os(macOS)
+        NavigationStack { form }
+        #else
+        form
+        #endif
+    }
+
+    private var form: some View {
+        VStack(spacing: 0) {
             ScrollView {
                 VStack(alignment: .leading, spacing: 22) {
                     HStack(spacing: 12) {

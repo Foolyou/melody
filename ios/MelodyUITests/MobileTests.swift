@@ -92,7 +92,15 @@ final class MobileTests: XCTestCase {
             XCTAssertTrue(app.wait(for: .runningBackground, timeout: 3) || app.state == .runningBackgroundSuspended)
             app.activate()
             XCTAssertTrue(app.wait(for: .runningForeground, timeout: 10))
-            XCTAssertTrue(server.waitForExistence(timeout: 10))
+            guard server.waitForExistence(timeout: 10) else {
+                if app.staticTexts["连接工作空间"].exists { XCTFail("Pairing field missing") }
+                else if app.buttons["pair"].exists { XCTFail("Pairing header missing") }
+                else if app.staticTexts.containing(NSPredicate(format: "label CONTAINS %@", "钥匙串")).count > 0 {
+                    XCTFail("Pairing keychain unavailable")
+                } else if app.scrollViews.firstMatch.exists { XCTFail("Pairing scroll view empty") }
+                else { XCTFail("Pairing screen hidden") }
+                return
+            }
             XCTAssertEqual(server.value as? String, address)
         }
 
