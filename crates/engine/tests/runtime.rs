@@ -163,3 +163,21 @@ async fn native_desktop_fixture() -> Result<()> {
     println!("Context and follow-up retained");
     Ok(())
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[ignore = "requires local Codex; plans a synthetic project goal"]
+async fn codex_proposes_a_bound_dag() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let list=timeout(Duration::from_secs(100),Codex::suggest(dir.path(),"This is a synthetic text exercise only. No tools.",
+        "Make exactly three tasks. Write the name of a green fruit and independently name an orange fruit, then combine both results. No tools or files.")).await??;
+    ensure!(
+        list.len() == 3
+            && list[0].depends_on.is_empty()
+            && list[1].depends_on.is_empty()
+            && list[2].depends_on.len() == 2
+            && list[2].depends_on.contains(&0)
+            && list[2].depends_on.contains(&1),
+        "unexpected dependency graph"
+    );
+    Ok(())
+}

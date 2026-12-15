@@ -1,6 +1,5 @@
 use super::*;
-use melody_engine::domain::{Author, Message, Session, State, Step, View as Book};
-use std::collections::BTreeSet;
+use melody_engine::domain::{Author, Message, Session, State, View as Book};
 
 pub(super) fn sidebar(a: Ui) -> View {
     view().flex_1().child(dynamic(move || {
@@ -378,6 +377,7 @@ fn conversation(a: Ui, id: &str, secondary: bool) -> View {
         .flex_1()
         .child(dynamic(move || header(a, &caption, secondary)))
         .child(feed)
+        .child(planning::summary(a, id))
         .child(dynamic(move || decision(a, &k)))
         .child(notice(a));
     if secondary {
@@ -386,7 +386,24 @@ fn conversation(a: Ui, id: &str, secondary: bool) -> View {
             move || a.open(&selected),
         ));
     } else {
-        column = column.child(composer(a, id));
+        let snap = a.status.get_untracked();
+        let writable = snap.view.as_ref().is_some_and(|v| {
+            v.devices
+                .get(&snap.device)
+                .is_some_and(|g| g.role != melody_engine::domain::Role::Viewer)
+                && v.sessions
+                    .get(id)
+                    .is_some_and(|s| !v.verifiers.contains_key(&s.node))
+        });
+        if writable {
+            column = column.child(composer(a, id));
+        } else {
+            column = column.child(
+                view()
+                    .p_3()
+                    .child(help(a.t("只读记录", "Read-only record"))),
+            )
+        };
     }
     column
 }
@@ -496,7 +513,14 @@ fn decision(a: Ui, sid: &str) -> View {
                     .max_h(px(158.))
                     .child(view().selectable(true).child(body(approval.detail.clone()))),
             );
-        if snap.online && approval.expires > now() && !snap.busy {
+        if snap.online
+            && approval.expires > now()
+            && !snap.busy
+            && book
+                .devices
+                .get(&snap.device)
+                .is_some_and(|g| g.role != melody_engine::domain::Role::Viewer)
+        {
             detail = detail.child(
                 row()
                     .child(button(
@@ -726,135 +750,12 @@ pub(super) fn edit(a: Ui, page: Page) -> View {
                 }));
         }
         Page::Plans => {
-            if let Some(session) = v.sessions.get(&a.selected.get_untracked()) {
-                let sid = session.id.clone();
-                content = content
-                    .child(title(session.title.clone()))
-                    .child(help(format!(
-                        "{}  ·  {}",
-                        v.name, v.projects[&session.project].name
-                    )));
-                for bot in v.bots.values().filter(|b| b.project == session.project) {
-                    let action = if session.bot.as_ref() == Some(&bot.id) {
-                        Action::Main {
-                            bot: bot.id.clone(),
-                            session: Some(sid.clone()),
-                        }
-                    } else {
-                        Action::Associate {
-                            session: sid.clone(),
-                            bot: Some(bot.id.clone()),
-                        }
-                    };
-                    let label = if matches!(action, Action::Main { .. }) {
-                        a.t("设为主会话", "Make main")
-                    } else {
-                        a.t("关联", "Associate")
-                    };
-                    content = content.child(button(
-                        &format!("{} · {}", bot.name, label),
-                        false,
-                        move || a.send(Event::Submit(action.clone())),
-                    ));
-                }
-                if session.bot.is_some() {
-                    let mut goals = Vec::new();
-                    for project in v
-                        .projects
-                        .values()
-                        .filter(|p| session.bot == v.primary_bot || p.id == session.project)
-                    {
-                        let bot = v.bots.values().find(|b| {
-                            b.project == project.id && Some(&b.id) != v.primary_bot.as_ref()
-                        });
-                        goals.push(Step {
-                            project: project.id.clone(),
-                            node: None,
-                            bot: bot.map(|b| b.id.clone()),
-                            required: BTreeSet::new(),
-                            goal: String::new(),
-                            depends_on: vec![],
-                        });
-                    }
-                    let parent = sid.clone();
-                    content = content.child(
-                        panel()
-                            .child(sub(a.t("项目调度", "Project delegation")))
-                            .child(help(
-                                goals
-                                    .iter()
-                                    .map(|x| v.projects[&x.project].name.clone())
-                                    .collect::<Vec<_>>()
-                                    .join(" · "),
-                            ))
-                            .child(field(
-                                a,
-                                a.query,
-                                a.t("为以上各项目指定同一目标", "Goal for each project above"),
-                                false,
-                            ))
-                            .child(button(
-                                a.t("分派到各项目", "Delegate to projects"),
-                                true,
-                                move || {
-                                    let mut steps = goals.clone();
-                                    for step in &mut steps {
-                                        step.goal = a.query.get_untracked();
-                                    }
-                                    a.send(Event::Submit(Action::Plan {
-                                        parent: parent.clone(),
-                                        version: "current".into(),
-                                        steps,
-                                    }));
-                                },
-                            )),
-                    );
-                }
-                for job in v.jobs.values().filter(|j| j.parent.as_ref() == Some(&sid)) {
-                    if let Some(child) = v.sessions.get(&job.session) {
-                        content =
-                            content.child(session_row(a, child, &v.projects[&child.project].name));
-                    }
-                }
-                let arch = Action::Archive {
-                    session: sid.clone(),
-                    archived: !session.archived,
-                };
-                content = content.child(link(
-                    a.t("归档 / 恢复", "Archive / restore"),
-                    move || a.send(Event::Submit(arch.clone())),
-                ));
+            if let Some(session) = v.sessions.get(&a.selected.get()) {
+                content = content.child(planning::details(a, v, session, &snapshot.device));
             }
         }
         _ => {
-            content = content
-                .child(field(a, a.query, a.t("会话名称", "Title"), false))
-                .child(sub(
-                    a.t("选择项目和执行设备", "Project and execution device")
-                ));
-            for p in v.projects.values() {
-                for node in v.nodes.values() {
-                    let project = p.id.clone();
-                    let device = node.id.clone();
-                    content = content.child(button(
-                        &format!("{}  ·  {}", p.name, node.name),
-                        false,
-                        move || {
-                            let title = a.query.get_untracked();
-                            if title.trim().is_empty() {
-                                a.alert.set(a.t("请输入名称", "Enter a title").into());
-                                return;
-                            }
-                            a.send(Event::Submit(Action::Create {
-                                project: project.clone(),
-                                node: device.clone(),
-                                title,
-                                bot: None,
-                            }));
-                        },
-                    ));
-                }
-            }
+            content = content.child(planning::compose(a, v, &snapshot.device));
         }
     }
     view().flex_1().child(

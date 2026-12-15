@@ -254,7 +254,17 @@ impl View {
                     .get(k)
                     .is_none_or(|prior| matches!(prior.state, State::Stopped | State::Failed))
             });
-            if job.state == State::Queued && (denied || offline || blocked_dependency) {
+            if job.state == State::Approval
+                && job.proposal.is_some()
+                && (denied
+                    || self
+                        .sessions
+                        .get(&job.session)
+                        .and_then(|s| s.approval.as_ref())
+                        .is_none_or(|a| a.expires <= at))
+            {
+                shifts.push((job.id.clone(), State::Stopped, "方案已失效 · Plan expired"));
+            } else if job.state == State::Queued && (denied || offline || blocked_dependency) {
                 let reason = if denied {
                     "授权已变化 · Authorization changed"
                 } else if offline {

@@ -23,6 +23,12 @@ pub struct Job {
     pub artifact: Option<String>,
     #[serde(default)]
     pub evidence: Option<Evidence>,
+    #[serde(default)]
+    pub proposal: Option<Proposal>,
+    #[serde(default)]
+    pub summary: Option<String>,
+    #[serde(default)]
+    pub start_seq: u64,
     pub reason: String,
     pub group: String,
     pub parent: Option<String>,
@@ -43,6 +49,9 @@ impl Job {
             state: State::Queued,
             artifact: None,
             evidence: None,
+            proposal: None,
+            summary: None,
+            start_seq: session.messages.last().map_or(0, |m| m.seq),
             reason: String::new(),
             group: id(),
             parent: None,
@@ -233,12 +242,20 @@ impl View {
         if next == State::Queued {
             ensure!(j.state == State::Blocked, "only blocked work can retry");
         }
+        if next == State::Complete && j.parent.is_some() {
+            j.summary = session
+                .messages
+                .iter()
+                .rev()
+                .find(|m| m.seq > j.start_seq && m.author == Author::Agent)
+                .map(|m| m.body.chars().take(4096).collect());
+        }
         j.state = next;
         j.reason = reason.into();
         j.artifact = artifact;
         session.state = next;
         session.updated = at;
-        if !next.busy() {
+        if !next.busy() || next == State::Unconfirmed {
             session.turn = None;
             session.approval = None;
             if !reason.is_empty() {

@@ -41,6 +41,12 @@ pub enum Action {
         bot: String,
         session: Option<String>,
     },
+    ConfigureBot {
+        bot: String,
+        version: u64,
+        background: String,
+        name: String,
+    },
     Remember {
         bot: String,
         version: u64,
@@ -60,6 +66,10 @@ pub enum Action {
     },
     Delete {
         session: String,
+    },
+    Propose {
+        session: String,
+        goal: String,
     },
     Plan {
         parent: String,
@@ -272,6 +282,15 @@ impl View {
                 turn,
             } => {
                 valid_text(text, 65536)?;
+                ensure!(
+                    !self
+                        .sessions
+                        .get(session)
+                        .and_then(|s| s.current_job.as_ref())
+                        .and_then(|k| self.jobs.get(k))
+                        .is_some_and(|j| j.proposal.is_some() && j.state.busy()),
+                    "previous plan still active"
+                );
                 if let Some(s) = self.sessions.get(session) {
                     ensure!(
                         !self.verifiers.contains_key(&s.node),
@@ -326,6 +345,14 @@ impl View {
                 s.approval = None;
                 s.state = State::Unconfirmed;
                 s.add(Author::System, "Stop requested".into(), actor, at);
+                if let Some(key) = s.current_job.clone().filter(|key| {
+                    self.jobs
+                        .get(key)
+                        .is_some_and(|j| j.proposal.is_some() && j.state == State::Approval)
+                }) {
+                    self.transition(&key, State::Stopped, "未调度 · Plan cancelled", None, at)?;
+                    return Ok((session.clone(), None));
+                }
                 effect = Some(Effect::Stop {
                     session: session.clone(),
                     turn: turn.clone(),
@@ -358,6 +385,13 @@ impl View {
                 );
                 s.approval = None;
                 s.state = State::Unconfirmed;
+                let planning = s.current_job.clone();
+                if let Some(key) =
+                    planning.filter(|id| self.jobs.get(id).is_some_and(|j| j.proposal.is_some()))
+                {
+                    self.decide_plan(&key, g, *allow, at)?;
+                    return Ok((session.clone(), None));
+                }
                 effect = Some(Effect::Respond {
                     session: session.clone(),
                     approval: approval.clone(),
@@ -451,6 +485,21 @@ impl View {
                 self.bots.get_mut(&id).unwrap().background = background.clone();
                 id
             }
+            Action::ConfigureBot {
+                bot,
+                version,
+                background,
+                name,
+            } => {
+                ensure!(g.admin() && background.len() <= 8192, "owner required");
+                valid_text(name, 160)?;
+                let entry = self.bots.get_mut(bot).context("unknown bot")?;
+                ensure!(entry.version == *version, "configuration changed");
+                entry.name = name.clone();
+                entry.background = background.clone();
+                entry.version += 1;
+                bot.clone()
+            }
             Action::Remember {
                 bot,
                 version,
@@ -501,6 +550,7 @@ impl View {
                 }
                 session.clone()
             }
+            Action::Propose { session, goal } => self.request_plan(g, session, goal, at)?,
             Action::Plan {
                 parent,
                 version,

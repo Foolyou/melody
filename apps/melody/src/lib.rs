@@ -2,6 +2,7 @@ mod bus;
 #[cfg(target_os = "android")]
 mod camera;
 mod controls;
+mod planning;
 mod privacy;
 mod settings;
 mod workspace;

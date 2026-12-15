@@ -147,7 +147,9 @@ pub async fn run(shared: Shared) -> Result<()> {
             let task = shared.clone();
             let synthetic = m.setup().synthetic;
             workers.spawn(async move {
-                let result = if matches!(Check::required(&job.required), Ok(Some(_))) {
+                let result = if job.proposal.is_some() {
+                    suggest(task, &job, rx, synthetic).await
+                } else if matches!(Check::required(&job.required), Ok(Some(_))) {
                     verify_job(task, &job).await
                 } else if synthetic {
                     sample(task, &job, rx).await
@@ -160,6 +162,49 @@ pub async fn run(shared: Shared) -> Result<()> {
     }
 }
 
+async fn suggest(shared: Shared, job: &Job, mut commands: Controls, sample: bool) -> Result<()> {
+    let context = update(&shared, |v| {
+        v.check_job(job, now())?;
+        let p = job.proposal.as_ref().context("missing plan")?;
+        let b = v.bots.get(&p.bot).context("missing bot")?;
+        ensure!(p.version == b.version, "bot changed");
+        let digest = format!("{}\n{}", b.background, b.decisions.join("\n"));
+        ensure!(digest.len() <= 65536, "reduce bot context");
+        v.transition(&job.id, State::Running, "", None, now())?;
+        v.sessions.get_mut(&job.session).unwrap().turn = Some(job.id.clone());
+        Ok(digest)
+    })?;
+    let generate = async {
+        if sample {
+            return Ok::<_, anyhow::Error>(vec![
+                Part {
+                    goal: format!("核对范围 · Check scope — {}", job.prompt),
+                    depends_on: vec![],
+                },
+                Part {
+                    goal: format!("核对条件 · Check requirements — {}", job.prompt),
+                    depends_on: vec![],
+                },
+                Part {
+                    goal: "整理两项检查结论 · Summarize both checks".into(),
+                    depends_on: vec![0, 1],
+                },
+            ]);
+        }
+        let dir = tempfile::tempdir()?;
+        Codex::suggest(dir.path(), &context, &job.prompt).await
+    };
+    tokio::select! {
+        result=tokio::time::timeout(Duration::from_secs(100),generate)=>{
+            update(&shared,|v|{
+                if let Ok(Ok(parts))=result && v.sessions.get(&job.session).is_some_and(|s|s.state==State::Running)
+                    && v.publish_plan(&job.id,parts,now()).is_ok() {return Ok(())}
+                v.transition(&job.id,State::Failed,"未获得有效方案，未创建子任务 · No verified plan. No tasks scheduled.",None,now())
+            })
+        }
+        _=commands.recv()=>update(&shared,|v|v.transition(&job.id,State::Stopped,"已停止规划 · Planning stopped",None,now()))
+    }
+}
 async fn verify_job(shared: Shared, job: &Job) -> Result<()> {
     let (path, task) = {
         let m = guard(&shared)?;
@@ -296,7 +341,7 @@ struct Question {
     field: String,
 }
 async fn real(shared: Shared, j: &Job, mut commands: Controls) -> Result<()> {
-    let (dir, existing, background) = {
+    let (dir, existing, background, prompt) = {
         let s = guard(&shared)?;
         let v = &s.ledger.view;
         v.check_job(j, now())?;
@@ -311,6 +356,7 @@ async fn real(shared: Shared, j: &Job, mut commands: Controls) -> Result<()> {
             PathBuf::from(&v.projects[&session.project].directory),
             session.thread.clone(),
             background,
+            v.prompt_for(j, now())?,
         )
     };
     ensure!(dir.is_dir(), "project missing");
@@ -330,7 +376,7 @@ async fn real(shared: Shared, j: &Job, mut commands: Controls) -> Result<()> {
         Err(error) => return Err(error),
     };
     update(&shared, |view| start_job(view, j, thread.clone(), None))?;
-    let turn = c.run(&thread, &j.prompt).await?;
+    let turn = c.run(&thread, &prompt).await?;
     update(&shared, |v| {
         v.sessions.get_mut(&j.session).unwrap().turn = Some(turn.clone());
         Ok(())

@@ -301,3 +301,103 @@ fn parallel_jobs_recheck_locality_dependencies_and_version() -> Result<()> {
     assert!(l.view.nodes.values().all(|n| !n.ready(&needs, 105)));
     Ok(())
 }
+
+#[test]
+fn proposed_steps_cannot_broaden_a_project_or_execute_before_consent() -> Result<()> {
+    let (mut ledger, sid, project, _) = workspace();
+    let bot = ledger.view.bot("Fixture", &project)?;
+    ledger.view.sessions.get_mut(&sid).unwrap().bot = Some(bot.clone());
+    let plan = run(
+        &mut ledger,
+        Action::Propose {
+            session: sid.clone(),
+            goal: "Combine two results".into(),
+        },
+    )?;
+    let v = &mut ledger.view;
+    v.transition(&plan, State::Running, "", None, 100)?;
+    v.sessions.get_mut(&sid).unwrap().turn = Some(plan.clone());
+    let part = |goal: &str, depends_on| Part {
+        goal: goal.into(),
+        depends_on,
+    };
+    assert!(
+        v.publish_plan(&plan, vec![part("cycle", vec![0])], 100)
+            .is_err()
+    );
+    v.publish_plan(
+        &plan,
+        vec![
+            part("one", vec![]),
+            part("two", vec![]),
+            part("both", vec![0, 1]),
+        ],
+        100,
+    )?;
+    assert_eq!(v.jobs.len(), 1);
+    let request = v.sessions[&sid].approval.clone().unwrap();
+    let action = Action::Decide {
+        session: sid.clone(),
+        approval: request.id.clone(),
+        fingerprint: request.fingerprint(),
+        allow: true,
+    };
+    let mut rejected = ledger.clone();
+    run(
+        &mut rejected,
+        Action::Decide {
+            session: sid.clone(),
+            approval: request.id.clone(),
+            fingerprint: request.fingerprint(),
+            allow: false,
+        },
+    )?;
+    assert_eq!(rejected.view.jobs.len(), 1);
+    assert_eq!(rejected.view.sessions[&sid].state, State::Stopped);
+    let mut changed = ledger.clone();
+    run(
+        &mut changed,
+        Action::Remember {
+            bot: bot.clone(),
+            version: 1,
+            decision: "New constraints".into(),
+        },
+    )?;
+    assert!(run(&mut changed, action.clone()).is_err());
+    assert_eq!(changed.view.jobs.len(), 1);
+    run(&mut ledger, action.clone())?;
+    assert!(run(&mut ledger, action).is_err());
+    let v = &mut ledger.view;
+    let ready = v.runnable("one", 101);
+    assert_eq!(ready.len(), 2);
+    for key in &ready {
+        let job = v.jobs[key].clone();
+        let session = &v.sessions[&job.session];
+        assert_eq!(session.bot.as_ref(), Some(&bot));
+        assert_eq!(session.project, project);
+        assert_eq!(session.node, "one");
+        v.transition(key, State::Running, "", None, 101)?;
+        v.sessions.get_mut(&job.session).unwrap().add(
+            Author::Agent,
+            format!("fact-{}", job.prompt),
+            "codex",
+            102,
+        );
+        v.transition(key, State::Complete, "", None, 102)?;
+        v.sessions.get_mut(&job.session).unwrap().add(
+            Author::Agent,
+            "Later message".into(),
+            "codex",
+            102,
+        );
+    }
+    let keys = v.runnable("one", 102);
+    assert_eq!(keys.len(), 1);
+    let prompt = v.prompt_for(&v.jobs[&keys[0]], 102)?;
+    assert!(
+        prompt.contains("fact-one")
+            && prompt.contains("fact-two")
+            && !prompt.contains("Later message")
+    );
+    Ok(())
+}

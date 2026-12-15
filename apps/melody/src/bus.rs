@@ -23,7 +23,11 @@ pub enum Event {
     Lock,
     Pair(Zeroizing<String>),
     Cancel,
-    Allow(String, bool),
+    Allow(String, Role, bool),
+    #[cfg(windows)]
+    Discover(String),
+    #[cfg(windows)]
+    Attach(String, melody_engine::link::NativeThread),
     Invite,
     ClearInvite,
     Choose(String),
@@ -58,6 +62,8 @@ pub struct Snapshot {
     pub device: String,
     pub invite: Option<(Zeroizing<String>, u64)>,
     pub pending: Vec<Candidate>,
+    #[cfg(windows)]
+    pub discovered: Option<(String, Vec<melody_engine::link::NativeThread>)>,
     pub waiting: bool,
     #[cfg(windows)]
     pub server: bool,
@@ -156,6 +162,7 @@ impl Bus {
                                         "use at least ten characters" => {
                                             "主密码至少 10 个字符 · Use 10 or more characters"
                                         }
+                                        "history unavailable" | "cannot link history" => "请核对本机 Codex 登录和会话版本 · Check Codex or refresh the list",
                                         "missing project" => "找不到项目目录 · Folder not found",
                                         "invitation unavailable"
                                         | "invitation expired"
@@ -408,13 +415,32 @@ impl Worker {
                 self.ui.state = "";
                 self.ui.invite = None;
             }
-            Event::Allow(device, yes) => {
-                sdk.authorize(&device, Role::Owner, yes).await?;
+            #[cfg(windows)]
+            Event::Discover(project) => {
+                self.ui.discovered = None;
+                let threads = sdk.discover(&project).await?;
+                self.ui.discovered = Some((project, threads));
+                self.ui.state = "";
+            }
+            #[cfg(windows)]
+            Event::Attach(project, card) => {
+                let sid = sdk.adopt(&project, &card).await?;
+                self.ui.discovered = None;
+                self.ui.created = Some(sid);
+                self.ui.state = "已关联原会话 · Original thread linked";
+            }
+            Event::Allow(device, role, yes) => {
+                sdk.authorize(&device, role, yes).await?;
                 self.ui.invite = None;
                 self.ui.state = "已处理 · Updated";
             }
             Event::Choose(id) => {
                 sdk.select(&id)?;
+                #[cfg(windows)]
+                {
+                    self.ui.discovered = None;
+                }
+                self.ui.invite = None;
                 self.ui.local.clear();
                 self.ui.loaded = None;
                 self.due.clear();
