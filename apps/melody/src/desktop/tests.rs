@@ -296,3 +296,87 @@ fn restore_split_after_changing_space() -> Result<(), String> {
     app.wait_for("Bass 第 199 段")?;
     Ok(())
 }
+
+#[test]
+fn compact_window_restores_tabs_split_and_draft_at_large_text() -> Result<(), String> {
+    let mut config = EngineConfig::new(Root::of::<TestWorkspace>());
+    config.viewport = size(px(1260.), px(800.));
+    config.environment.os = Os::Windows;
+    config.environment.idiom = Idiom::Desktop;
+    config.environment.font_scale = 1.4;
+    let mut app = Headless::start(config).map_err(|e| e.to_string())?;
+    app.wait_for("Alto")?;
+    app.press("Alto")?;
+    app.wait_for("id:composer")?;
+    app.type_text("id:composer", "进度核对")?;
+    app.press("Split")?;
+    app.wait_for("Open in main pane")?;
+    app.set_viewport(size(px(490.), px(780.)))?;
+    app.wait_for_gone("Open in main pane", Duration::from_secs(1))?;
+    app.wait_for_gone("Hide", Duration::from_secs(1))?;
+    app.wait_for("id:composer")?;
+    assert_eq!(app.screen().input_text("id:composer")?, Some("进度核对"));
+    app.set_viewport(size(px(1300.), px(820.)))?;
+    app.wait_for("Hide")?;
+    app.wait_for("Open in main pane")?;
+    assert_eq!(app.screen().input_text("id:composer")?, Some("进度核对"));
+    app.press_key("ctrl+b")?;
+    app.wait_for("Sidebar")?;
+    app.press("Sidebar")?;
+    app.wait_for("Hide")?;
+    Ok(())
+}
+
+#[component]
+fn StreamingWorkspace() -> impl IntoElement {
+    let bus = Bus::preview(screen_data());
+    managed(
+        app_window()
+            .id("main")
+            .title("Melody")
+            .default_size(size(px(1260.), px(800.)))
+            .content(move || {
+                let remaining = signal(0u8);
+                on_key("ctrl+j", move |_| remaining.set(10));
+                let _feed = set_interval(Duration::from_millis(32), move || {
+                    let steps = remaining.get_untracked();
+                    if steps == 0 {
+                        return;
+                    }
+                    bus.preview_update(|state| {
+                        let view = Arc::make_mut(state.view.as_mut().unwrap());
+                        let session = view
+                            .sessions
+                            .values_mut()
+                            .find(|s| s.title == "Alto")
+                            .unwrap();
+                        let message = session.messages.last_mut().unwrap();
+                        message.author = Author::Agent;
+                        message.body = format!("Reply segment {}", 11 - steps);
+                    });
+                    remaining.set(steps - 1);
+                });
+                surface_on(bus, 0)
+            }),
+    )
+}
+
+#[test]
+fn context_copy_keeps_the_selected_message_during_streaming() -> Result<(), String> {
+    let mut config = EngineConfig::new(Root::of::<StreamingWorkspace>());
+    config.viewport = size(px(1260.), px(800.));
+    config.environment.os = Os::Windows;
+    config.environment.idiom = Idiom::Desktop;
+    let mut app = Headless::start(config).map_err(|e| e.to_string())?;
+    app.wait_for("Alto")?;
+    app.press("Alto")?;
+    app.wait_for("Alto 第 198 段")?;
+    app.press_key("ctrl+j")?;
+    app.wait_for_gone("Alto 第 199 段", Duration::from_secs(2))?;
+    app.right_click("Alto 第 198 段")?;
+    app.wait_for("Reply segment 10")?;
+    app.choose_menu_item("Copy message")?;
+    assert_eq!(app.screen().clipboard(), Some("Alto 第 198 段"));
+    assert!(app.screen().in_selectable_view("Reply segment 10")?);
+    Ok(())
+}
