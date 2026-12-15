@@ -236,28 +236,8 @@ impl Station {
                 if let Some(endpoint) = &relay
                     && req.needs_server()
                 {
-                    let live = tokio::runtime::Handle::current().block_on(async {
-                        let mut connection = checker.lock().await;
-                        let reply =
-                            tokio::time::timeout(std::time::Duration::from_millis(1500), async {
-                                if connection.is_none() {
-                                    *connection =
-                                        Some(Channel::connect(endpoint, Mode::Auto).await?);
-                                }
-                                connection
-                                    .as_mut()
-                                    .context("relay absent")?
-                                    .send(Frame::new(Op::Ping, ""))
-                                    .await
-                            })
-                            .await;
-                        if matches!(reply, Ok(Ok(ref f)) if f.status==200) {
-                            true
-                        } else {
-                            *connection = None;
-                            false
-                        }
-                    });
+                    let live = tokio::runtime::Handle::current()
+                        .block_on(server_online(&checker, endpoint));
                     if !live {
                         return Ok(Reply::Offline);
                     }
@@ -564,6 +544,38 @@ impl Station {
         }
     }
 }
+async fn server_online(checker: &tokio::sync::Mutex<Option<Channel>>, endpoint: &Endpoint) -> bool {
+    use tokio::time::{Duration, timeout};
+    let mut slot = checker.lock().await;
+    if let Some(mut warm) = slot.take() {
+        match timeout(
+            Duration::from_millis(550),
+            warm.send(Frame::new(Op::Ping, "")),
+        )
+        .await
+        {
+            Ok(Ok(frame)) if frame.status == 200 => {
+                *slot = Some(warm);
+                return true;
+            }
+            Ok(Ok(_)) => return false,
+            Ok(Err(error)) if crate::link::trust_error(&error) => return false,
+            _ => {}
+        }
+    }
+    let attempt = timeout(Duration::from_millis(1700), async {
+        let mut channel = Channel::connect(endpoint, Mode::Auto).await?;
+        let valid = channel.send(Frame::new(Op::Ping, "")).await?.status == 200;
+        Ok::<_, anyhow::Error>((channel, valid))
+    })
+    .await;
+    if let Ok(Ok((ready, true))) = attempt {
+        *slot = Some(ready);
+        return true;
+    }
+    false
+}
+
 pub fn project_directory(dir: &Path) -> Result<PathBuf> {
     ensure!(dir.is_dir(), "missing directory");
     Ok(dir.canonicalize()?)

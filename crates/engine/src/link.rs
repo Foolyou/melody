@@ -545,13 +545,19 @@ impl Client {
         result
     }
 }
-fn trust_error(e: &anyhow::Error) -> bool {
+pub(crate) fn trust_error(e: &anyhow::Error) -> bool {
     e.chain().any(|error| {
         let message = error.to_string().to_lowercase();
         message.contains("certificate")
             || message.contains("identity mismatch")
             || message.contains("handshake rejected")
             || message.contains("peer incompatible")
+            || message.contains("signature")
+            || message.contains("authentication failed")
+            || message.contains("wrong space")
+            || message.contains("encapsulation")
+            || message.contains("stale welcome")
+            || message.contains("unconfirmed or rejected response")
     })
 }
 pub async fn relay_service(endpoint: &Endpoint, route: &str, svc: Service) -> Result<()> {
