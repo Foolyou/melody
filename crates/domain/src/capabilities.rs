@@ -143,3 +143,91 @@ impl View {
         Ok(id.into())
     }
 }
+
+#[derive(Clone, Debug, Default, Eq, PartialEq, Serialize, Deserialize)]
+pub struct Execution {
+    pub node: Option<String>,
+    pub required: Set<String>,
+}
+impl Execution {
+    pub(crate) fn empty(&self) -> bool {
+        self.node.is_none() && self.required.is_empty()
+    }
+    pub fn visible(&self, grant: &Grant) -> bool {
+        self.node.as_ref().is_none_or(|key| grant.may_node(key))
+            && grant.permits_all(&self.required)
+    }
+    pub fn compatible(&self, node: &str) -> bool {
+        self.node.as_ref().is_none_or(|key| key == node)
+    }
+    pub fn needs(&self) -> Set<String> {
+        let mut set = self.required.clone();
+        set.insert("codex".into());
+        set
+    }
+}
+
+impl View {
+    pub fn execution_choices(&self, selected: Option<&str>) -> Set<String> {
+        self.nodes
+            .values()
+            .filter(|n| !self.verifiers.contains_key(&n.id) && selected.is_none_or(|k| k == n.id))
+            .flat_map(|n| n.capabilities.union(&n.resources.declared))
+            .filter(|c| c.as_str() != "codex" && !c.starts_with("verify:"))
+            .cloned()
+            .collect()
+    }
+    pub(crate) fn set_execution(
+        &mut self,
+        id: &str,
+        version: u64,
+        next: &Execution,
+    ) -> Result<String> {
+        let current = self.bots.get(id).context("unknown bot")?;
+        ensure!(version == current.version, "bot settings changed");
+        ensure!(
+            next.node
+                .as_ref()
+                .is_none_or(|k| self.nodes.contains_key(k) && !self.verifiers.contains_key(k)),
+            "agent not available on verifier"
+        );
+        ensure!(
+            next.required.len() <= 15
+                && next
+                    .required
+                    .is_subset(&self.execution_choices(next.node.as_deref())),
+            "unsupported requirements"
+        );
+        ensure!(
+            !self
+                .sessions
+                .values()
+                .any(|s| s.bot.as_deref() == Some(id) && s.state.busy()),
+            "bot in use"
+        );
+        let bot = self.bots.get_mut(id).unwrap();
+        bot.execution = next.clone();
+        bot.version += 1;
+        Ok(id.to_owned())
+    }
+    pub(crate) fn execution(
+        &self,
+        bot: Option<&str>,
+        grant: &Grant,
+        desired: Option<&str>,
+    ) -> Result<Execution> {
+        let Some(id) = bot else {
+            return Ok(Execution::default());
+        };
+        let config = self.bots.get(id).context("missing bot")?;
+        ensure!(
+            grant.may_project(&config.project) && config.execution.visible(grant),
+            "bot outside grant"
+        );
+        ensure!(
+            desired.is_none_or(|n| config.execution.compatible(n)),
+            "requested node conflicts with bot"
+        );
+        Ok(config.execution.clone())
+    }
+}

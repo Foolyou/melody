@@ -21,6 +21,7 @@ impl View {
         at: u64,
     ) -> Result<String> {
         valid_text(goal, 8192)?;
+        ensure!(self.can_access(grant, sid), "session unavailable");
         let s = self
             .sessions
             .get_mut(sid)
@@ -32,10 +33,14 @@ impl View {
             .and_then(|key| self.bots.get(key))
             .context("project bot needed")?;
         ensure!(
-            bot.project == s.project && !self.verifiers.contains_key(&s.node),
+            bot.project == s.project
+                && !self.verifiers.contains_key(&s.node)
+                && bot.execution.visible(grant)
+                && bot.execution.compatible(&s.node),
             "invalid bot environment"
         );
         let mut job = Job::direct(s, &grant.device, self.epoch, goal.into(), at);
+        job.required = bot.execution.needs();
         job.proposal = Some(Proposal {
             bot: bot.id.clone(),
             version: bot.version,

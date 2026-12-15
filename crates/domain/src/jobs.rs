@@ -101,20 +101,15 @@ impl View {
     ) -> Result<String> {
         valid_text(version, 160)?;
         ensure!((1..=24).contains(&steps.len()), "invalid step count");
+        ensure!(self.can_access(grant, parent), "unknown origin");
         let source = self
             .sessions
             .get(parent)
-            .filter(|s| {
-                !s.archived
-                    && grant.allows(s)
-                    && s.current_job
-                        .as_ref()
-                        .and_then(|k| self.jobs.get(k))
-                        .is_none_or(|j| grant.permits_all(&j.required))
-            })
+            .filter(|s| !s.archived)
             .context("unknown origin")?;
         let bot = source.bot.as_ref().context("delegation requires a bot")?;
         let multi = self.primary_bot.as_ref() == Some(bot);
+        self.execution(Some(bot), grant, Some(&source.node))?;
         let project = source.project.clone();
         let group = id();
         let mut deps: Vec<String> = vec![];
@@ -143,13 +138,19 @@ impl View {
                 required.len() <= 16 && required.iter().all(|x| valid_text(x, 80).is_ok()),
                 "invalid capability"
             );
+            let mut desired = step.node.clone();
             if Check::required(&required)?.is_some() {
                 ensure!(valid_commit(version), "verification needs a full commit");
+                if let Some(bot) = &step.bot {
+                    self.execution(Some(bot), grant, None)?;
+                }
             } else {
-                required.insert("codex".into());
+                let cfg = self.execution(step.bot.as_deref(), grant, desired.as_deref())?;
+                required.extend(cfg.needs());
+                ensure!(required.len() <= 16, "excessive requirements");
+                desired = desired.or(cfg.node);
             }
-            let node =
-                self.select_node(grant, &step.project, step.node.as_deref(), &required, at)?;
+            let node = self.select_node(grant, &step.project, desired.as_deref(), &required, at)?;
             let mut child = Session::new(
                 &step.project,
                 &node,
@@ -222,6 +223,13 @@ impl View {
                 .is_some_and(|n| n.ready(&job.required, at)),
             "environment unavailable"
         );
+        if job.required.contains("codex") {
+            let cfg = self.execution(session.bot.as_deref(), grant, Some(&job.node))?;
+            ensure!(
+                cfg.required.is_subset(&job.required),
+                "bot requirements changed"
+            );
+        }
         ensure!(session.current_job.as_ref() == Some(&job.id), "stale job");
         Ok(())
     }

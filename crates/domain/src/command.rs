@@ -41,6 +41,11 @@ pub enum Action {
         bot: String,
         session: Option<String>,
     },
+    SetExecution {
+        bot: String,
+        version: u64,
+        execution: Execution,
+    },
     ConfigureBot {
         bot: String,
         version: u64,
@@ -186,7 +191,7 @@ impl Action {
             return matches!(self, Self::Read { .. });
         }
         match self {
-            Self::ConfigureNode { .. } => grant.admin(),
+            Self::ConfigureNode { .. } | Self::SetExecution { .. } => grant.admin(),
             Self::Create { project, node, .. } => {
                 grant.may_project(project) && grant.may_node(node) && grant.permits("codex")
             }
@@ -384,16 +389,8 @@ impl View {
             .is_none_or(|caps| !grant.admin() && caps.is_subset(&self.grantable(&grant.nodes)))
     }
     fn editable(&mut self, grant: &Grant, sid: &str) -> Result<&mut Session> {
-        self.sessions
-            .get_mut(sid)
-            .filter(|s| {
-                grant.allows(s)
-                    && s.current_job
-                        .as_ref()
-                        .and_then(|k| self.jobs.get(k))
-                        .is_none_or(|j| grant.permits_all(&j.required))
-            })
-            .context("session unavailable")
+        ensure!(self.can_access(grant, sid), "session unavailable");
+        self.sessions.get_mut(sid).context("session unavailable")
     }
     fn execute(&mut self, g: &Grant, action: &Action, at: u64) -> Result<(String, Option<Effect>)> {
         let actor = &g.device;
@@ -421,6 +418,7 @@ impl View {
                         "invalid bot"
                     );
                 }
+                self.execution(bot.as_deref(), g, Some(node))?;
                 let mut s = Session::new(project, node, title, at);
                 s.bot = bot.clone();
                 let id = s.id.clone();
@@ -449,6 +447,8 @@ impl View {
                         "read-only verification endpoint"
                     );
                 }
+                let original = self.sessions.get(session).context("missing session")?;
+                let execution = self.execution(original.bot.as_deref(), g, Some(&original.node))?;
                 let s = self.editable(g, session)?;
                 ensure!(
                     !s.archived && s.generation == *generation && s.turn == *turn,
@@ -469,6 +469,7 @@ impl View {
                 } else {
                     ensure!(!s.state.busy(), "execution already pending");
                     let mut job = Job::direct(s, actor, epoch, text.clone(), at);
+                    job.required = execution.needs();
                     s.add(Author::User, text.clone(), actor, at);
                     s.current_job = Some(job.id.clone());
                     s.generation += 1;
@@ -594,7 +595,11 @@ impl View {
                 session.clone()
             }
             Action::Associate { session, bot } => {
-                let project = self.editable(g, session)?.project.clone();
+                let target = self.editable(g, session)?;
+                ensure!(!target.state.busy(), "session in use");
+                let project = target.project.clone();
+                let node = target.node.clone();
+                self.execution(bot.as_deref(), g, Some(&node))?;
                 if let Some(b) = bot {
                     ensure!(
                         self.bots.get(b).is_some_and(|x| x.project == project),
@@ -621,7 +626,7 @@ impl View {
                 let b = self
                     .bots
                     .get_mut(bot)
-                    .filter(|b| g.may_project(&b.project))
+                    .filter(|b| g.may_project(&b.project) && b.execution.visible(g))
                     .context("bot unavailable")?;
                 b.main = session.clone();
                 b.version += 1;
@@ -637,6 +642,14 @@ impl View {
                 let id = self.bot(name, project)?;
                 self.bots.get_mut(&id).unwrap().background = background.clone();
                 id
+            }
+            Action::SetExecution {
+                bot,
+                version,
+                execution,
+            } => {
+                ensure!(g.admin(), "owner required");
+                self.set_execution(bot, *version, execution)?
             }
             Action::ConfigureBot {
                 bot,
@@ -662,7 +675,7 @@ impl View {
                 let b = self
                     .bots
                     .get_mut(bot)
-                    .filter(|b| g.may_project(&b.project))
+                    .filter(|b| g.may_project(&b.project) && b.execution.visible(g))
                     .context("unknown bot")?;
                 ensure!(b.version == *version, "check current version");
                 b.decisions.push(decision.clone());

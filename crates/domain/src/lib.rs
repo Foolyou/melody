@@ -152,6 +152,8 @@ pub struct Bot {
     pub name: String,
     pub background: String,
     pub decisions: Vec<String>,
+    #[serde(default, skip_serializing_if = "Execution::empty")]
+    pub execution: Execution,
     pub main: Option<String>,
     pub version: u64,
 }
@@ -395,6 +397,7 @@ impl View {
                 project: project.into(),
                 background: String::new(),
                 decisions: vec![],
+                execution: Execution::default(),
                 main: None,
                 version: 1,
             },
@@ -410,6 +413,19 @@ impl View {
             }
         }
         caps
+    }
+    pub(crate) fn can_access(&self, grant: &Grant, sid: &str) -> bool {
+        self.sessions.get(sid).is_some_and(|s| {
+            grant.allows(s)
+                && s.bot
+                    .as_ref()
+                    .is_none_or(|b| self.bots.get(b).is_some_and(|b| b.execution.visible(grant)))
+        }) && (grant.admin()
+            || self
+                .jobs
+                .values()
+                .filter(|j| j.session == sid)
+                .all(|j| grant.permits_all(&j.required)))
     }
     pub fn for_device(&self, device: &str, now: u64) -> Result<Self> {
         let grant = self.grant(device, now)?;
@@ -437,13 +453,19 @@ impl View {
             }
             !self.verifiers.contains_key(id) || out.verifiers.contains_key(id)
         });
+        let restricted: Set<_> = self
+            .jobs
+            .values()
+            .filter(|j| !grant.permits_all(&j.required))
+            .map(|j| &j.session)
+            .collect();
         out.sessions.retain(|_, session| {
             out.nodes.contains_key(&session.node)
+                && !restricted.contains(&session.id)
                 && session
-                    .current_job
+                    .bot
                     .as_ref()
-                    .and_then(|id| self.jobs.get(id))
-                    .is_none_or(|j| grant.permits_all(&j.required))
+                    .is_none_or(|b| self.bots.get(b).is_some_and(|b| b.execution.visible(grant)))
         });
         if !grant.admin() {
             for project in out.projects.values_mut() {
@@ -461,7 +483,8 @@ impl View {
                 .take()
                 .filter(|key| out.sessions.contains_key(key));
         }
-        out.bots.retain(|_, b| grant.may_project(&b.project));
+        out.bots
+            .retain(|_, b| grant.may_project(&b.project) && b.execution.visible(grant));
         for bot in out.bots.values_mut() {
             bot.main = bot.main.take().filter(|id| out.sessions.contains_key(id));
         }

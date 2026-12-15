@@ -673,3 +673,127 @@ fn worker_preflight_blocks_unstarted_work_and_protects_in_progress_runs() -> Res
     assert!(l.view.nodes["one"].configured("codex"));
     Ok(())
 }
+
+#[test]
+fn bot_policy_applies_to_direct_work_planning_and_delegation_without_leaking_history() -> Result<()>
+{
+    let (mut l, sid, project, other) = workspace();
+    let lead = l.view.bot("Lead", &project)?;
+    let reviewer = l.view.bot("Review", &other)?;
+    run(
+        &mut l,
+        Action::Primary {
+            bot: Some(lead.clone()),
+        },
+    )?;
+    l.view.sessions.get_mut(&sid).unwrap().bot = Some(lead);
+    let guest = Grant {
+        device: "viewer".into(),
+        name: "Restricted".into(),
+        role: Role::Operator,
+        projects: [project.clone(), other.clone()].into(),
+        nodes: ["one".into(), "two".into()].into(),
+        capabilities: Some(["codex".into()].into()),
+        until: 180,
+    };
+    run(
+        &mut l,
+        Action::Grant {
+            grant: guest.clone(),
+        },
+    )?;
+    let configure = Action::SetExecution {
+        bot: reviewer.clone(),
+        version: 1,
+        execution: Execution {
+            node: Some("two".into()),
+            required: ["build".into()].into(),
+        },
+    };
+    let cmd = Command::new(&l.view, configure.clone(), 100);
+    assert!(l.apply(&guest.device, &cmd, 101, true).is_err());
+    run(&mut l, configure.clone())?;
+    assert!(run(&mut l, configure).is_err());
+    let create = |node: &str| Action::Create {
+        project: other.clone(),
+        node: node.into(),
+        bot: Some(reviewer.clone()),
+        title: "Review".into(),
+    };
+    assert!(run(&mut l, create("one")).is_err());
+    let own = run(&mut l, create("two"))?;
+    let hidden = l.view.for_device("viewer", 100)?;
+    assert!(!hidden.sessions.contains_key(&own));
+    assert!(!hidden.bots.contains_key(&reviewer));
+    let plan = |node| Action::Plan {
+        parent: sid.clone(),
+        version: "request".into(),
+        steps: vec![Step {
+            project: other.clone(),
+            bot: Some(reviewer.clone()),
+            node,
+            required: Set::new(),
+            goal: "Review".into(),
+            depends_on: vec![],
+        }],
+    };
+    let forbidden = Command::new(&l.view, plan(None), 100);
+    assert!(l.apply(&guest.device, &forbidden, 100, true).is_err());
+    assert!(run(&mut l, plan(Some("one".into()))).is_err());
+    run(&mut l, plan(None))?;
+    let job = queue_direct(&mut l, &own)?;
+    let expected = Set::from(["codex".into(), "build".into()]);
+    assert_eq!(l.view.runnable("two", 101).len(), 2);
+    assert!(
+        l.view
+            .jobs
+            .values()
+            .all(|j| j.required == expected && j.node == "two")
+    );
+    assert!(
+        run(
+            &mut l,
+            Action::Associate {
+                session: own.clone(),
+                bot: None
+            }
+        )
+        .is_err()
+    );
+    let reset = Action::SetExecution {
+        bot: reviewer.clone(),
+        version: 2,
+        execution: Execution::default(),
+    };
+    assert!(run(&mut l, reset.clone()).is_err());
+    for key in l.view.runnable("two", 101) {
+        l.view.transition(&key, State::Running, "", None, 101)?;
+        l.view.transition(&key, State::Complete, "", None, 102)?;
+    }
+    run(&mut l, reset)?;
+    let planner = run(
+        &mut l,
+        Action::Propose {
+            session: own.clone(),
+            goal: "Plan".into(),
+        },
+    )?;
+    assert_ne!(job, planner);
+    assert_eq!(l.view.jobs[&planner].required, Set::from(["codex".into()]));
+    assert!(
+        !l.view
+            .for_device("viewer", 103)?
+            .sessions
+            .contains_key(&own)
+    );
+    let denied = Command::new(
+        &l.view,
+        Action::Read {
+            session: own,
+            seq: 1,
+        },
+        103,
+    );
+    assert!(l.apply("viewer", &denied, 103, true).is_err());
+    Ok(())
+}
