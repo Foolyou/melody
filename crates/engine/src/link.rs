@@ -412,6 +412,38 @@ where
         }
     })
 }
+struct RouteCheck {
+    route: Route,
+    target: Endpoint,
+    mode: Mode,
+    task: tokio::task::JoinHandle<Result<Channel>>,
+}
+
+impl Drop for RouteCheck {
+    fn drop(&mut self) {
+        self.task.abort()
+    }
+}
+
+impl RouteCheck {
+    fn start(route: Route, target: &Endpoint, mode: Mode, budget: u64) -> Self {
+        let endpoint = target.clone();
+        let task = tokio::spawn(async move {
+            tokio::time::timeout(
+                Duration::from_millis(budget),
+                Channel::connect(&endpoint, mode),
+            )
+            .await?
+        });
+        Self {
+            route,
+            target: target.clone(),
+            mode,
+            task,
+        }
+    }
+}
+
 pub struct Client {
     pub link: Link,
     device: Arc<Device>,
@@ -421,6 +453,8 @@ pub struct Client {
     retry_direct: u64,
     retry_quic: u64,
     retry_local: u64,
+    checked_lan: Option<Endpoint>,
+    probing: Option<RouteCheck>,
     blocked: bool,
     pub force_relay: bool,
     pub mode: Mode,
@@ -442,6 +476,8 @@ impl Client {
             retry_direct: 0,
             retry_quic: 0,
             retry_local: 0,
+            checked_lan: None,
+            probing: None,
             blocked: false,
             force_relay: false,
             mode: Mode::Auto,
@@ -458,6 +494,8 @@ impl Client {
         }
     }
     fn reset_transport(&mut self) {
+        self.probing = None;
+        self.checked_lan = None;
         self.path = None;
         self.socket = None;
         self.session = None;
@@ -484,10 +522,43 @@ impl Client {
         cfg!(windows) && !self.force_relay && self.link.ipc.is_some() && self.retry_local <= now()
     }
     fn switch(&mut self, route: Route, socket: Channel) {
+        self.probing = None;
+        self.checked_lan = self.link.lan.clone();
         self.session = None;
         self.retry_quic = now() + 30;
         self.socket = Some(socket);
         self.path = Some(route);
+    }
+    fn endpoint(&self, route: Route) -> Option<&Endpoint> {
+        match route {
+            Route::Direct => self.link.lan.as_ref(),
+            Route::Server => self.link.server.as_ref(),
+            Route::Local => None,
+        }
+    }
+    async fn update_route(&mut self) -> Result<()> {
+        let Some(check) = self.probing.as_ref() else {
+            return Ok(());
+        };
+        if self.endpoint(check.route) != Some(&check.target)
+            || check.route == Route::Direct && self.force_relay
+            || self.mode != Mode::Auto && self.mode != check.mode
+        {
+            self.probing = None;
+            return Ok(());
+        }
+        if check.task.is_finished() {
+            let check = self.probing.as_mut().unwrap();
+            let route = check.route;
+            let result = (&mut check.task).await;
+            self.probing = None;
+            match result {
+                Ok(Ok(socket)) => self.switch(route, socket),
+                Ok(Err(error)) if trust_error(&error) => return Err(error),
+                _ => {}
+            }
+        }
+        Ok(())
     }
     async fn choose(&mut self) -> Result<()> {
         ensure!(!self.blocked, "trust check failed");
@@ -501,11 +572,21 @@ impl Client {
         if self.path == Some(Route::Local) {
             return Ok(());
         }
+        self.update_route().await?;
+        if self.probing.is_some() {
+            return Ok(());
+        }
         if !self.force_relay
             && self.path != Some(Route::Direct)
             && self.retry_direct <= now()
             && let Some(lan) = &self.link.lan
         {
+            if self.path == Some(Route::Server) && self.checked_lan.as_ref() == Some(lan) {
+                self.probing = Some(RouteCheck::start(Route::Direct, lan, self.mode, 1200));
+                self.retry_direct = now() + 15;
+                return Ok(());
+            }
+            self.checked_lan = Some(lan.clone());
             match tokio::time::timeout(
                 Duration::from_millis(1200),
                 Channel::connect(lan, self.mode),
@@ -527,25 +608,10 @@ impl Client {
                     .socket
                     .as_ref()
                     .is_some_and(|c| c.path() == crate::transport::Path::Wss)
+                && let Some(target) = self.endpoint(route)
             {
+                self.probing = Some(RouteCheck::start(route, target, Mode::Quic, 300));
                 self.retry_quic = now() + 30;
-                let endpoint = if route == Route::Direct {
-                    self.link.lan.as_ref()
-                } else {
-                    self.link.server.as_ref()
-                };
-                if let Some(target) = endpoint {
-                    match tokio::time::timeout(
-                        Duration::from_millis(300),
-                        Channel::connect(target, Mode::Quic),
-                    )
-                    .await
-                    {
-                        Ok(Ok(socket)) => self.switch(route, socket),
-                        Ok(Err(error)) if trust_error(&error) => return Err(error),
-                        _ => {}
-                    }
-                }
             }
             return Ok(());
         }
@@ -787,3 +853,6 @@ pub async fn relay_service(endpoint: &Endpoint, route: &str, svc: Service) -> Re
         conn.send(frame.ack()).await?;
     }
 }
+
+#[cfg(test)]
+mod recheck;
