@@ -199,7 +199,7 @@ struct NetworkNotice: View {
             Image(systemName: "wifi.exclamationmark")
             Text(store.connection).font(.footnote)
             Spacer()
-            Button("重试") { Task { await store.refresh() } }.font(.subheadline.bold())
+            Button("重试") { store.reconnect() }.disabled(store.busy).font(.subheadline.bold())
         }
         .padding(12).background(Color.amber.opacity(0.12))
     }
@@ -215,8 +215,8 @@ struct ConnectionProblem: View {
         } actions: {
             Button("重新连接") {
                 if !store.ready { store.suspend(); store.activate() }
-                else { Task { await store.refresh() } }
-            }.melodyPrimary()
+                else { store.reconnect() }
+            }.melodyPrimary().disabled(store.busy)
             if store.hasBothRoutes {
                 if store.mode != .auto { Button("自动选择连接") { store.chooseRoute(.auto) } }
                 if store.remote {

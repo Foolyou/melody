@@ -12,4 +12,9 @@ func MelodyExchange(input *C.char) *C.char {
 	return C.CString(string(reply))
 }
 
+//export MelodyResetConnections
+func MelodyResetConnections() {
+	native.ResetConnections()
+}
+
 func main() {}

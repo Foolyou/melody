@@ -253,33 +253,6 @@ func (l *secureLink) join(kind string, body, out any) error {
 	return decode(response.Value, out)
 }
 
-func (d *device) tunnel(ctx context.Context, parcel object) (string, error) {
-	if d.Relay == nil {
-		return "", invalid
-	}
-	link, err := openLink(ctx, d.Relay.URL, d)
-	if err != nil {
-		return "", err
-	}
-	defer link.closeSocket()
-	inner := link.Conn
-	id := nonce()
-	if err = writeFrame(inner, object{"id": id, "packet": parcel}); err != nil {
-		return "", err
-	}
-	var result struct {
-		ID   string `json:"id"`
-		Data string `json:"data"`
-	}
-	if err = readFrame(inner, &result); err != nil || result.ID != id {
-		return "", invalid
-	}
-	if result.Data == "" {
-		return "", unavailable
-	}
-	return result.Data, nil
-}
-
 var unavailable = errors.New("access not confirmed")
 
 func writeFrame(stream io.Writer, value any) error {

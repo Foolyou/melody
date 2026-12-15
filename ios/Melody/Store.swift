@@ -85,7 +85,17 @@ final class Store {
         generation += 1
     }
 
+    func reconnect() {
+        guard active, !busy else { return }
+        MelodyResetConnections()
+        ticket += 1
+        generation += 1
+        online = false
+        connection = ""
+    }
+
     func suspend() {
+        MelodyResetConnections()
         active = false
         created = nil
         checked = ""
@@ -184,6 +194,7 @@ final class Store {
         next.remote = route == .relay
         do {
             try credentials.save("account", next)
+            MelodyResetConnections()
             profile = next
             activeRelay = nil
             connection = ""
@@ -299,9 +310,10 @@ final class Store {
         while active, !Task.isCancelled, let current = profile, context == watchID {
             if let board, online {
                 let revision = board.revision
+                let observedTicket = ticket
                 let change = await Client.call(current, ["type": "watch", "space": board.space.id, "revision": revision])
                 guard context == watchID, !Task.isCancelled else { return }
-                if self.board?.revision != revision { continue }
+                if self.board?.revision != revision || observedTicket != ticket { continue }
                 if change.code != 200 { handle(change) }
                 else if change.viaRelay != remote || change.value["changed"] as? Bool == true { await refresh() }
                 try? await Task.sleep(for: .milliseconds(200))

@@ -43,6 +43,7 @@ func start(t *testing.T) (fixture, input) {
 		}
 	})
 	var boot input
+	t.Cleanup(ResetConnections)
 	f.read(&boot)
 	return f, boot
 }

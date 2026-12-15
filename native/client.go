@@ -60,19 +60,31 @@ func (in input) run(ctx context.Context) output {
 		return problem(400, "未知连接方式。")
 	}
 	remote := mode == "relay" || mode == "auto" && d.Server == ""
+	routes, err := routesFor(d)
+	if err != nil {
+		return internalError
+	}
+	if mode == "auto" && d.Relay != nil && routes.coolingDown(time.Now()) {
+		remote = true
+	}
 	var response packet
 	if !remote {
 		if d.Server == "" {
 			return problem(503, "没有已核验的直连地址。")
 		}
 		_, err = post(ctx, d.Server, "/v3/packet", d.Peer, d.Token, parcel, &response)
+		if !errors.Is(err, noRoute) {
+			routes.directResult(time.Time{})
+		}
 		if err == httpStatus(401) {
+			routes.cancel()
 			return expired
 		}
 		if err != nil {
 			if mode != "auto" || d.Relay == nil || !errors.Is(err, noRoute) {
 				return problem(503, "直连中断或身份验证失败。请核对证书和操作回执。")
 			}
+			routes.directResult(time.Now().Add(10 * time.Second))
 			remote = true
 		}
 	}
@@ -80,8 +92,13 @@ func (in input) run(ctx context.Context) output {
 		if d.Relay == nil {
 			return problem(503, "没有已核验的中继。")
 		}
-		response.Data, err = d.tunnel(ctx, parcel)
+		channel := routes.session(d)
+		response.Data, err = channel.exchange(ctx, parcel)
+		if err != nil {
+			routes.directResult(time.Time{})
+		}
 		if errors.Is(err, unavailable) {
+			routes.cancel()
 			return problem(502, "设备权限未确认，已隐藏工作内容。请切回直连核对。")
 		}
 		if err != nil {
@@ -94,9 +111,13 @@ func (in input) run(ctx context.Context) output {
 		Value object `json:"value"`
 	}
 	if open(d.Seed, "client-v3-response", response.Data, &reply) != nil || reply.Nonce != n || reply.Code < 200 || reply.Code > 599 || reply.Value == nil {
+		routes.cancel()
 		return internalError
 	}
 	result := output{Code: reply.Code, Value: reply.Value, Remote: remote}
+	if reply.Code == 401 || in.Call["type"] == "logout" {
+		routes.cancel()
+	}
 	if reply.Code == 401 {
 		return expired
 	}
@@ -109,6 +130,7 @@ func (in input) run(ctx context.Context) output {
 		space := field(in.Call, "space")
 		session := field(in.Call, "session")
 		if field(record(reply.Value["me"]), "id") != d.ID || security["pin"] != d.Pin || space != "" && record(reply.Value["space"])["id"] != space || session != field(record(reply.Value["focus"]), "id") {
+			routes.cancel()
 			return internalError
 		}
 		intended := ""
@@ -116,6 +138,9 @@ func (in input) run(ctx context.Context) output {
 			intended = fingerprint(d.Relay)
 		}
 		result.RelayChanged = field(security, "relayPin") != intended
+		if result.RelayChanged {
+			routes.cancel()
+		}
 		if result.RelayChanged && remote {
 			return output{Code: 502, Message: "中继配置已变更。请从直连网络重新核对。", RelayChanged: true}
 		}
