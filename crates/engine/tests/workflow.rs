@@ -6,14 +6,17 @@ use melody_engine::{
     domain::{Action, Author, Role, Session, State, id},
     link::relay_service,
     runner,
-    sdk::Sdk,
+    sdk::{Delivery, Sdk},
     station::{Setup, Station},
     store::Store,
-    transport::{Identity, Listener, Mailbox, Mode},
+    transport::{Identity, Listener, Mailbox, Mode, Op, StreamService},
 };
 use std::{
     path::Path,
-    sync::{Arc, Mutex},
+    sync::{
+        Arc, Mutex,
+        atomic::{AtomicBool, Ordering},
+    },
     time::Duration,
 };
 use tokio::time::{Instant, sleep, timeout};
@@ -59,7 +62,21 @@ fn approve(s: &Session, allow: bool) -> Result<Action> {
     })
 }
 const COMMAND: &str = "Add-Content -LiteralPath audit.txt -Value RIVER";
-fn exact_fixture_command(proposal: &str) -> bool {
+fn exact_fixture_command(proposal: &str, dir: &Path) -> bool {
+    if proposal.lines().count() != 3
+        || proposal
+            .lines()
+            .last()
+            .and_then(|cwd| dunce::canonicalize(cwd).ok())
+            .is_none_or(|actual| {
+                !actual
+                    .to_string_lossy()
+                    .eq_ignore_ascii_case(&dir.to_string_lossy())
+            })
+    {
+        eprintln!("test approval scope not matched");
+        return false;
+    }
     let command = proposal.lines().next().unwrap_or("").trim();
     if command == COMMAND {
         return true;
@@ -68,14 +85,47 @@ fn exact_fixture_command(proposal: &str) -> bool {
         return false;
     };
     let exe = Path::new(exec.trim_matches('"'));
-    let known = ["powershell.exe", "pwsh.exe"].into_iter().any(|n| {
-        exe.file_name()
-            .is_some_and(|name| name.eq_ignore_ascii_case(n))
-    });
+    if !exe.is_absolute()
+        || !exe.is_file()
+        || !exe.file_name().is_some_and(|s| {
+            ["pwsh.exe", "powershell.exe"]
+                .iter()
+                .any(|n| s.eq_ignore_ascii_case(n))
+        })
+    {
+        return false;
+    }
+    let Some(root) = std::env::var_os("SystemRoot") else {
+        return false;
+    };
+    const VERIFY: &str = "$s=Get-AuthenticodeSignature -LiteralPath $env:MELODY_TEST_BINARY -ErrorAction Stop; if($s.Status -ne 'Valid' -or !$s.SignerCertificate.Subject.Contains('O=Microsoft Corporation')) { exit 1 }";
+    let powershell = Path::new(&root).join(r"System32\WindowsPowerShell\v1.0\powershell.exe");
+    let known = std::process::Command::new(powershell)
+        .args([
+            "-NoLogo",
+            "-NonInteractive",
+            "-NoProfile",
+            "-Command",
+            VERIFY,
+        ])
+        .env("MELODY_TEST_BINARY", exe)
+        .env_remove("PSModulePath")
+        .stdin(std::process::Stdio::null())
+        .output()
+        .is_ok_and(|out| out.status.success());
+    if !known {
+        eprintln!("test PowerShell publisher not matched");
+    }
     known && (args == COMMAND || args == format!("\"{COMMAND}\"") || args == format!("'{COMMAND}'"))
 }
 
-async fn exercise(real: bool, dir: &Path, a: &mut Sdk, b: &mut Sdk) -> Result<()> {
+async fn exercise(
+    real: bool,
+    dir: &Path,
+    a: &mut Sdk,
+    b: &mut Sdk,
+    fault: Arc<DropReceipt>,
+) -> Result<()> {
     let alpha = a
         .current()?
         .view
@@ -112,7 +162,7 @@ async fn exercise(real: bool, dir: &Path, a: &mut Sdk, b: &mut Sdk) -> Result<()
     let pending = read_until(b, sid, |s| s.approval.is_some() || !s.state.busy()).await?;
     let first = pending.thread.clone().context("runtime missing")?;
     let approved = approve(&pending, true)?;
-    if real && !exact_fixture_command(&pending.approval.as_ref().unwrap().detail) {
+    if real && !exact_fixture_command(&pending.approval.as_ref().unwrap().detail, dir) {
         b.execute(approve(&pending, false)?).await?;
         anyhow::bail!("unexpected command declined");
     }
@@ -128,8 +178,35 @@ async fn exercise(real: bool, dir: &Path, a: &mut Sdk, b: &mut Sdk) -> Result<()
         )
     }
     println!("Independent project finished while another awaited approval");
-    let (one, two) = tokio::join!(b.execute(approved.clone()), a.execute(approved));
-    ensure!(one.is_ok() != two.is_ok(), "decision race did not converge");
+    a.sync(false).await?;
+    fault.armed.store(true, Ordering::Release);
+    tokio::select! {
+        _ = fault.applied.notified() => {},
+        _ = a.execute(approved.clone()) => anyhow::bail!("receipt was not dropped"),
+        _ = sleep(Duration::from_secs(5)) => anyhow::bail!("missing commit"),
+    }
+    a.connection()?.disconnect();
+    let op = a
+        .current()?
+        .outbox
+        .iter()
+        .find(|item| item.status == Delivery::Unconfirmed)
+        .context("unknown result hidden")?
+        .cmd
+        .id
+        .clone();
+    ensure!(
+        b.execute(approved).await.is_err(),
+        "competing decision succeeded"
+    );
+    ensure!(
+        a.reconcile().await? == 1 && a.reconcile().await? == 0,
+        "lost receipt was not reconciled once"
+    );
+    ensure!(
+        !a.current()?.outbox.iter().any(|q| q.cmd.id == op),
+        "receipt still pending"
+    );
     b.connection()?.disconnect();
     let outcome = read_until(b, sid, |s| !s.state.busy()).await?;
     if real {
@@ -159,7 +236,12 @@ async fn exercise(real: bool, dir: &Path, a: &mut Sdk, b: &mut Sdk) -> Result<()
     send(b, &outcome, message).await?;
     let second = read_until(a, sid, |s| s.approval.is_some() || !s.state.busy()).await?;
     ensure!(second.thread.as_ref() == Some(&first), "thread changed");
-    a.execute(approve(&second, false)?).await?;
+    let decline = approve(&second, false)?;
+    let (one, two) = tokio::join!(a.execute(decline.clone()), b.execute(decline));
+    ensure!(
+        one.is_ok() != two.is_ok(),
+        "simultaneous decisions did not converge"
+    );
     let denied = read_until(b, sid, |s| !s.state.busy()).await?;
     ensure!(
         denied.messages.iter().any(|m| m.body.starts_with("Denied")),
@@ -201,6 +283,12 @@ async fn exercise(real: bool, dir: &Path, a: &mut Sdk, b: &mut Sdk) -> Result<()
     Ok(())
 }
 
+#[derive(Default)]
+struct DropReceipt {
+    armed: AtomicBool,
+    applied: tokio::sync::Notify,
+}
+
 async fn workflow(real: bool) -> Result<()> {
     let folder = std::env::current_dir()?.join("../../target/fixtures");
     std::fs::create_dir_all(&folder)?;
@@ -239,7 +327,25 @@ async fn workflow(real: bool) -> Result<()> {
     let shared = Arc::new(Mutex::new(station));
     let rpc = Station::service(&shared)?;
     let identity = shared.lock().unwrap().identity().clone();
-    let net = Listener::bind("127.0.0.1:0".parse()?, &identity, rpc.clone()).await?;
+    let fault = Arc::new(DropReceipt::default());
+    let controlled = {
+        let service = rpc.clone();
+        let fault = fault.clone();
+        StreamService::new(move |f| {
+            let fault = fault.clone();
+            let service = service.clone();
+            async move {
+                let interrupt = f.op() == Op::Direct && fault.armed.swap(false, Ordering::AcqRel);
+                let result = service.dispatch(f).await?;
+                if interrupt {
+                    fault.applied.notify_one();
+                    std::future::pending::<()>().await;
+                }
+                Ok(result)
+            }
+        })
+    };
+    let net = Listener::bind("127.0.0.1:0".parse()?, &identity, controlled).await?;
     shared.lock().unwrap().set_lan(net.address.to_string())?;
     let mut link = shared.lock().unwrap().route();
     link.ipc = None;
@@ -260,7 +366,7 @@ async fn workflow(real: bool) -> Result<()> {
     let manager = tokio::spawn(runner::run(shared.clone()));
     let result = timeout(
         Duration::from_secs(220),
-        exercise(real, &alpha, &mut a, &mut b),
+        exercise(real, &alpha, &mut a, &mut b, fault),
     )
     .await;
     manager.abort();

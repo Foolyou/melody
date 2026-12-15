@@ -345,7 +345,10 @@ where
                         let mut all = sessions
                             .lock()
                             .map_err(|_| anyhow::anyhow!("session state unavailable"))?;
-                        let s = all.get_mut(&packet.channel).context("unknown channel")?;
+                        let Some(s) = all.get_mut(&packet.channel) else {
+                            reply.status = 204;
+                            return Ok(reply);
+                        };
                         ensure!(
                             s.until > now() && packet.seq == s.seq + 1,
                             "expired or replayed packet"
@@ -373,6 +376,9 @@ pub struct Client {
     socket: Option<Channel>,
     path: Option<Route>,
     retry_direct: u64,
+    retry_quic: u64,
+    retry_local: u64,
+    blocked: bool,
     pub force_relay: bool,
     pub mode: Mode,
 }
@@ -391,6 +397,9 @@ impl Client {
             socket: None,
             path: None,
             retry_direct: 0,
+            retry_quic: 0,
+            retry_local: 0,
+            blocked: false,
             force_relay: false,
             mode: Mode::Auto,
         }
@@ -405,70 +414,119 @@ impl Client {
             _ => "Offline".into(),
         }
     }
-    pub fn disconnect(&mut self) {
+    fn reset_transport(&mut self) {
         self.path = None;
         self.socket = None;
         self.session = None;
+    }
+    pub fn disconnect(&mut self) {
+        self.reset_transport();
+        self.retry_local = 0;
         self.retry_direct = 0;
+        self.retry_quic = 0;
+        self.blocked = false;
+    }
+    pub fn blocked(&self) -> bool {
+        self.blocked
+    }
+    fn fail(&mut self, error: &anyhow::Error) {
+        if trust_error(error) {
+            self.blocked = true;
+        } else if self.path == Some(Route::Local) {
+            self.retry_local = now() + 5;
+        }
+        self.reset_transport();
+    }
+    fn prefer_local(&self) -> bool {
+        cfg!(windows) && !self.force_relay && self.link.ipc.is_some() && self.retry_local <= now()
+    }
+    fn switch(&mut self, route: Route, socket: Channel) {
+        self.session = None;
+        self.retry_quic = now() + 30;
+        self.socket = Some(socket);
+        self.path = Some(route);
     }
     async fn choose(&mut self) -> Result<()> {
-        if self.path == Some(Route::Server)
-            && self.retry_direct <= now()
-            && !self.force_relay
-            && self.link.lan.is_some()
-        {
-            self.socket = None;
-            self.path = None;
+        ensure!(!self.blocked, "trust check failed");
+        if self.force_relay && self.path.is_some_and(|p| p != Route::Server) {
+            self.reset_transport();
         }
-        if self.path.is_some() {
+        if self.prefer_local() && self.path != Some(Route::Local) {
+            self.reset_transport();
+            self.path = Some(Route::Local);
+        }
+        if self.path == Some(Route::Local) {
             return Ok(());
         }
-        if !self.force_relay {
-            #[cfg(windows)]
-            if self.link.ipc.is_some() {
-                self.path = Some(Route::Local);
-                return Ok(());
+        if !self.force_relay
+            && self.path != Some(Route::Direct)
+            && self.retry_direct <= now()
+            && let Some(lan) = &self.link.lan
+        {
+            match tokio::time::timeout(
+                Duration::from_millis(1200),
+                Channel::connect(lan, self.mode),
+            )
+            .await
+            {
+                Ok(Ok(socket)) => {
+                    self.switch(Route::Direct, socket);
+                    return Ok(());
+                }
+                Ok(Err(error)) if trust_error(&error) => return Err(error),
+                _ => self.retry_direct = now() + 15,
             }
-            if let Some(lan) = self.link.lan.as_ref() {
-                match tokio::time::timeout(
-                    Duration::from_millis(1200),
-                    Channel::connect(lan, self.mode),
-                )
-                .await
-                {
-                    Ok(Ok(sock)) => {
-                        self.path = Some(Route::Direct);
-                        self.socket = Some(sock);
-                        return Ok(());
+        }
+        if let Some(route) = self.path {
+            if self.mode == Mode::Auto
+                && self.retry_quic <= now()
+                && self
+                    .socket
+                    .as_ref()
+                    .is_some_and(|c| c.path() == crate::transport::Path::Wss)
+            {
+                self.retry_quic = now() + 30;
+                let endpoint = if route == Route::Direct {
+                    self.link.lan.as_ref()
+                } else {
+                    self.link.server.as_ref()
+                };
+                if let Some(target) = endpoint {
+                    match tokio::time::timeout(
+                        Duration::from_millis(300),
+                        Channel::connect(target, Mode::Quic),
+                    )
+                    .await
+                    {
+                        Ok(Ok(socket)) => self.switch(route, socket),
+                        Ok(Err(error)) if trust_error(&error) => return Err(error),
+                        _ => {}
                     }
-                    Ok(Err(error)) if trust_error(&error) => return Err(error),
-                    _ => {}
                 }
             }
+            return Ok(());
         }
         let endpoint = self.link.server.as_ref().context("manager unavailable")?;
         let socket = Channel::connect(endpoint, self.mode).await?;
-        self.retry_direct = now() + 20;
-        self.socket = Some(socket);
-        self.path = Some(Route::Server);
+        self.switch(Route::Server, socket);
         Ok(())
     }
     async fn transmit(&mut self, packet: Packet) -> Result<Vec<u8>> {
-        self.choose().await?;
         let data = packet.encode_to_vec();
         let mut frame = Frame::new(Op::Direct, "");
         frame.data = data;
         #[cfg(windows)]
         if self.path == Some(Route::Local) {
-            return Ok(
-                crate::pipe::call(self.link.ipc.as_ref().context("no pipe")?, frame)
-                    .await?
-                    .data,
-            );
+            let response =
+                crate::pipe::call(self.link.ipc.as_ref().context("no pipe")?, frame).await?;
+            ensure!(response.status != 204, "expired channel");
+            return Ok(response.data);
         }
         let conn = self.socket.as_mut().context("connection absent")?;
         if self.path == Some(Route::Direct) {
-            return Ok(conn.send(frame).await?.data);
+            let response = conn.send(frame).await?;
+            ensure!(response.status != 204, "expired channel");
+            return Ok(response.data);
         }
         let send = Frame::post(&self.link.mailbox, frame.data, now() + 35);
         let id = send.id.clone();
@@ -504,9 +562,11 @@ impl Client {
                 ..Default::default()
             })
             .await?;
-        let (from, bytes) = ephemeral.open("welcome/1", &response)?;
+        let (from, bytes) = ephemeral
+            .open("welcome/1", &response)
+            .context("trust check failed")?;
         ensure!(from == self.link.peer, "manager identity mismatch");
-        let welcome = Welcome::decode(bytes.as_slice())?;
+        let welcome = Welcome::decode(bytes.as_slice()).context("trust check failed")?;
         ensure!(
             welcome.nonce == hello.nonce && (now() + 1..=now() + 365).contains(&welcome.expires),
             "stale welcome"
@@ -519,9 +579,6 @@ impl Client {
         Ok(())
     }
     async fn perform(&mut self, request: &Request) -> Result<Reply> {
-        if self.session.as_ref().is_none_or(|s| s.until <= now() + 5) {
-            self.handshake().await?;
-        }
         let s = self.session.as_mut().context("no session")?;
         s.seq += 1;
         let aad = s.aad(s.seq);
@@ -534,21 +591,63 @@ impl Client {
             data,
         };
         let answer = self.transmit(packet).await?;
-        let reply = unlock(&down, &aad, &answer)?;
-        Ok(serde_json::from_slice(&reply)?)
+        let reply = unlock(&down, &aad, &answer).context("trust check failed")?;
+        serde_json::from_slice(&reply).context("trust check failed")
+    }
+    async fn prepare(&mut self) -> Result<()> {
+        self.choose().await?;
+        if self.session.as_ref().is_none_or(|s| s.until <= now() + 5) {
+            self.handshake().await?;
+        }
+        Ok(())
     }
     pub async fn call(&mut self, request: Request) -> Result<Reply> {
-        let result = self.perform(&request).await;
-        if result.is_err() {
-            self.disconnect();
+        let read = matches!(request, Request::Sync { .. } | Request::Lookup(_));
+        let mut attempted = false;
+        loop {
+            if let Err(error) = self.prepare().await {
+                let route = self.path;
+                self.fail(&error);
+                if self.blocked || attempted || route.is_none() || route == Some(Route::Server) {
+                    return Err(error);
+                }
+                if route == Some(Route::Direct) && self.link.server.is_some() {
+                    self.retry_direct = now() + 15;
+                }
+                attempted = true;
+                continue;
+            }
+            let result = if read && !attempted && self.path != Some(Route::Server) {
+                match tokio::time::timeout(Duration::from_millis(900), self.perform(&request)).await
+                {
+                    Ok(r) => r,
+                    Err(_) => Err(anyhow::anyhow!("read timed out")),
+                }
+            } else {
+                self.perform(&request).await
+            };
+            match result {
+                Ok(reply) => return Ok(reply),
+                Err(error) => {
+                    self.fail(&error);
+                    if !read || self.blocked || attempted {
+                        return Err(error);
+                    }
+                    attempted = true;
+                }
+            }
         }
-        result
     }
 }
-pub(crate) fn trust_error(e: &anyhow::Error) -> bool {
+pub fn trust_error(e: &anyhow::Error) -> bool {
     e.chain().any(|error| {
         let message = error.to_string().to_lowercase();
         message.contains("certificate")
+            || message.contains("trust check failed")
+            || message.contains("ipc rejected")
+            || message.contains("invalid handshake")
+            || message.contains("invalid reply")
+            || message.contains("untrusted checkpoint")
             || message.contains("identity mismatch")
             || message.contains("handshake rejected")
             || message.contains("peer incompatible")
@@ -572,7 +671,9 @@ pub async fn relay_service(endpoint: &Endpoint, route: &str, svc: Service) -> Re
         if frame.id == digest(&frame.data) {
             let mut direct = Frame::new(Op::Direct, "");
             direct.data.clone_from(&frame.data);
-            if let Ok(reply) = svc.dispatch(direct).await {
+            if let Ok(reply) = svc.dispatch(direct).await
+                && reply.status == 200
+            {
                 conn.send(Frame::post(&frame.id, reply.data, now() + 60))
                     .await?;
             }
