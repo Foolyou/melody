@@ -6,6 +6,8 @@ mod controls;
 mod delegation;
 #[cfg(windows)]
 mod desktop;
+#[cfg(target_os = "android")]
+mod network;
 mod planning;
 mod privacy;
 mod resources;

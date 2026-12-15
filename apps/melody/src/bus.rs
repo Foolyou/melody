@@ -262,9 +262,15 @@ impl Bus {
                         let guard = worker.clone();
                         tokio::spawn(async move {
                             let mut timer = tokio::time::interval(Duration::from_millis(300));
+                            #[cfg(target_os = "android")]
+                            let mut network = crate::network::Network::default();
                             loop {
                                 timer.tick().await;
                                 let s = guard.snapshot();
+                                #[cfg(target_os = "android")]
+                                if s.unlocked {
+                                    network.poll();
+                                }
                                 if s.unlocked
                                     && (s.access_until.is_some_and(|t| t <= now())
                                         || crate::privacy::screen_locked())

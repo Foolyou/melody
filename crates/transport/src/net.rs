@@ -302,8 +302,26 @@ enum Connection {
     Quic(Quic, quinn::Connection),
     Web(Box<WebSocket>),
 }
+type Network = tokio::sync::watch::Receiver<()>;
+static ROUTE: std::sync::LazyLock<tokio::sync::watch::Sender<()>> =
+    std::sync::LazyLock::new(|| tokio::sync::watch::channel(()).0);
+
+pub fn network_changed() {
+    ROUTE.send_replace(());
+}
+
+async fn on_network<T>(route: &mut Network, io: impl Future<Output = Result<T>>) -> Result<T> {
+    ensure!(!route.has_changed()?, "network changed");
+    tokio::select! {
+        biased;
+        result=io=>result,
+        _=route.changed()=>anyhow::bail!("network changed"),
+    }
+}
+
 pub struct Channel {
     io: Connection,
+    route: Network,
     access: String,
     valid: bool,
 }
@@ -315,6 +333,18 @@ impl Channel {
         }
     }
     pub async fn connect(target: &Endpoint, mode: Mode) -> Result<Self> {
+        Self::connect_on(target, mode, ROUTE.subscribe()).await
+    }
+    async fn connect_on(target: &Endpoint, mode: Mode, mut route: Network) -> Result<Self> {
+        let io = on_network(&mut route, Self::dial(target, mode)).await?;
+        Ok(Self {
+            io,
+            route,
+            access: target.access.clone(),
+            valid: true,
+        })
+    }
+    async fn dial(target: &Endpoint, mode: Mode) -> Result<Connection> {
         target.validate()?;
         let addrs: Vec<_> = timeout(HANDSHAKE, tokio::net::lookup_host(&target.address))
             .await??
@@ -348,11 +378,7 @@ impl Channel {
                 let attempt = endpoint.connect(*addr, NAME)?;
                 match timeout(limit, attempt).await {
                     Ok(Ok(conn)) => {
-                        return Ok(Self {
-                            io: Connection::Quic(endpoint, conn),
-                            access: target.access.clone(),
-                            valid: true,
-                        });
+                        return Ok(Connection::Quic(endpoint, conn));
                     }
                     Ok(Err(quinn::ConnectionError::TransportError(e))) => {
                         anyhow::bail!("QUIC handshake rejected: {}", e.code)
@@ -376,11 +402,7 @@ impl Channel {
             tokio_tungstenite::client_async_with_config(uri, stream, Some(ws_config())),
         )
         .await??;
-        Ok(Self {
-            io: Connection::Web(Box::new(ws)),
-            access: target.access.clone(),
-            valid: true,
-        })
+        Ok(Connection::Web(Box::new(ws)))
     }
     pub async fn send(&mut self, mut frame: Frame) -> Result<Frame> {
         ensure!(self.valid, "stale connection");
@@ -389,7 +411,7 @@ impl Channel {
         ensure!(frame.encoded_len() <= LIMIT, "packet too large");
         let raw = frame.encode_to_vec();
         let limit = Duration::from_millis(4500 + frame.wait_ms.min(15000) as u64);
-        let data = timeout(limit, async {
+        let exchange = async {
             match &mut self.io {
                 Connection::Quic(endpoint, conn) => {
                     let _keepalive = endpoint;
@@ -406,8 +428,8 @@ impl Channel {
                     }
                 }
             }
-        })
-        .await??;
+        };
+        let data = timeout(limit, on_network(&mut self.route, exchange)).await??;
         let answer = Frame::decode(data.as_slice())?;
         ensure!(
             answer.version == VERSION
@@ -429,6 +451,64 @@ mod tests {
         sync::atomic::{AtomicUsize, Ordering},
         time::Instant,
     };
+
+    #[tokio::test]
+    async fn route_change_releases_a_stuck_dial_and_never_replays_an_interrupted_write()
+    -> Result<()> {
+        let (signal, _) = tokio::sync::watch::channel(());
+        let id = Identity::create()?;
+        let listener = TcpListener::bind("127.0.0.1:0").await?;
+        let target = id.endpoint(listener.local_addr()?.to_string());
+        let dial = async {
+            let (socket, _) = listener.accept().await?;
+            signal.send_replace(());
+            Ok::<_, anyhow::Error>(socket)
+        };
+        let connect = Channel::connect_on(&target, Mode::Wss, signal.subscribe());
+        let (failed, tcp) = timeout(Duration::from_secs(2), async {
+            tokio::join!(connect, dial)
+        })
+        .await?;
+        assert!(failed.is_err_and(|e| e.to_string() == "network changed"));
+        drop(tcp?);
+        for mode in [Mode::Wss, Mode::Quic] {
+            let delivered = Arc::new(AtomicUsize::new(0));
+            let arrived = Arc::new(tokio::sync::Notify::new());
+            let count = delivered.clone();
+            let notify = arrived.clone();
+            let service = StreamService::new(move |frame| {
+                let count = count.clone();
+                let notify = notify.clone();
+                async move {
+                    if frame.op() == Op::Post {
+                        count.fetch_add(1, Ordering::SeqCst);
+                        notify.notify_one();
+                        tokio::time::sleep(Duration::from_secs(5)).await;
+                    }
+                    Ok(frame.response())
+                }
+            });
+            let live = Listener::bind("127.0.0.1:0".parse()?, &id, service).await?;
+            let endpoint = id.endpoint(live.address.to_string());
+            let mut channel = Channel::connect_on(&endpoint, mode, signal.subscribe()).await?;
+            let frame = Frame::post("test", vec![1], crate::now() + 30);
+            let write = channel.send(frame.clone());
+            let switch = async {
+                arrived.notified().await;
+                signal.send_replace(());
+            };
+            let (result, _) = timeout(Duration::from_secs(2), async {
+                tokio::join!(write, switch)
+            })
+            .await?;
+            assert!(result.is_err_and(|e| e.to_string() == "network changed"));
+            assert!(channel.send(frame).await.is_err());
+            let mut next = Channel::connect_on(&endpoint, mode, signal.subscribe()).await?;
+            assert_eq!(next.send(Frame::new(Op::Ping, "")).await?.status, 200);
+            assert_eq!(delivered.load(Ordering::SeqCst), 1);
+        }
+        Ok(())
+    }
 
     #[tokio::test]
     async fn auto_uses_wss_for_silent_udp_but_not_for_a_changed_quic_identity() -> Result<()> {

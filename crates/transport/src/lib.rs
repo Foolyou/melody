@@ -3,7 +3,7 @@ mod net;
 mod pin;
 
 pub use mailbox::Mailbox;
-pub use net::{Channel, Identity, Listener, Mode, Path, Service, StreamService};
+pub use net::{Channel, Identity, Listener, Mode, Path, Service, StreamService, network_changed};
 
 use anyhow::{Context, Result, ensure};
 use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD as URL};
