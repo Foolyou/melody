@@ -338,29 +338,15 @@ fn devices(a: Ui, s: Arc<Snapshot>) -> View {
                     )),
             );
         }
-        if v.devices.get(&s.device).is_some_and(|g| g.admin()) {
+        if let Some(owner) = v.devices.get(&s.device).filter(|g| g.admin()) {
             for c in &s.pending {
-                use melody_engine::domain::Role;
-                let (allow, viewer, deny, owner) =
-                    (c.id.clone(), c.id.clone(), c.id.clone(), c.id.clone());
-                column=column.child(panel().child(sub(a.t("新设备请求","New device request")))
-                    .child(title(format!("{}  ·  {}",c.name,c.id.chars().take(12).collect::<String>())))
-                    .child(help(a.t("请先在两端核对指纹。操作员可处理现有项目和审批，不可管理设备。","Compare fingerprints first. Operators can work and approve in current projects but cannot manage devices.")))
-                    .child(button(a.t("授予操作权限","Allow work and approvals"),true,move||a.send(Event::Allow(allow.clone(),Role::Operator,true))))
-                    .child(row()
-                        .child(button(a.t("仅查看","Read only"),false,move||a.send(Event::Allow(viewer.clone(),Role::Viewer,true))))
-                        .child(link(a.t("拒绝","Deny"),move||a.send(Event::Allow(deny.clone(),Role::Viewer,false)))))
-                    .child(dynamic(move||{
-                        let key=owner.clone();
-                        let yes=a.confirmation.get()==format!("owner/{key}");
-                        let mut section=view().gap_2();
-                        if yes {
-                            section=section.child(help(a.t("管理员还可访问今后的项目、管理设备和恢复权限。仅授予你自己的可信设备。","Owners can also access future projects, administer devices and manage recovery. Grant only to a trusted personal device.")));
-                        }
-                        section.child(link(if yes{a.t("确认授予管理员权限","Confirm owner access")}else{a.t("更多权限","More permissions")},move||{
-                            if yes{a.send(Event::Allow(key.clone(),Role::Owner,true))}else{a.confirmation.set(format!("owner/{key}"))}
-                        }))
-                    })));
+                column = column.child(access::request(
+                    a,
+                    v,
+                    c,
+                    owner,
+                    s.online && !s.trust_failure,
+                ));
             }
             let mut list = panel().child(sub(a.t("已授权设备", "Paired devices")));
             for dev in v.devices.values() {

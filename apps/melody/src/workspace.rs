@@ -521,12 +521,12 @@ fn conversation(a: Ui, id: &str, secondary: bool) -> View {
     } else {
         let snap = a.status.get_untracked();
         let writable = snap.view.as_ref().is_some_and(|v| {
-            v.devices
-                .get(&snap.device)
-                .is_some_and(|g| g.role != melody_engine::domain::Role::Viewer)
-                && v.sessions
-                    .get(id)
-                    .is_some_and(|s| !v.verifiers.contains_key(&s.node))
+            v.devices.get(&snap.device).is_some_and(|g| {
+                g.role != melody_engine::domain::Role::Viewer && g.permits("codex")
+            }) && v
+                .sessions
+                .get(id)
+                .is_some_and(|s| !v.verifiers.contains_key(&s.node))
         });
         if writable {
             column = column.child(composer(a, id));
@@ -671,10 +671,9 @@ fn decision(a: Ui, sid: &str) -> View {
         if snap.online
             && approval.expires > now()
             && !snap.busy
-            && book
-                .devices
-                .get(&snap.device)
-                .is_some_and(|g| g.role != melody_engine::domain::Role::Viewer)
+            && book.devices.get(&snap.device).is_some_and(|g| {
+                g.role != melody_engine::domain::Role::Viewer && g.permits("codex")
+            })
         {
             detail = detail.child(
                 row()
@@ -700,6 +699,9 @@ fn decision(a: Ui, sid: &str) -> View {
         )));
     }
     if matches!(s.state, State::Running | State::Input)
+        && book
+            .grant(&snap.device, now())
+            .is_ok_and(|g| g.role != melody_engine::domain::Role::Viewer && g.permits("codex"))
         && let Some(turn) = &s.turn
     {
         let action = Action::Stop {

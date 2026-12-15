@@ -479,7 +479,9 @@ pub(super) fn details(a: Ui, v: &Book, s: &Session, device: &str) -> View {
     }
     if !v.verifiers.contains_key(&s.node) {
         if s.bot.is_some() && !s.archived {
-            content = content.child(delegation(a, v, s));
+            if grant.permits("codex") {
+                content = content.child(delegation(a, v, s));
+            }
             if v.nodes
                 .values()
                 .any(|n| n.capabilities.iter().any(|c| c.starts_with("verify:")))

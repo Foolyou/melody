@@ -1,6 +1,6 @@
 use anyhow::{Context, Result, ensure};
 use melody_engine::{
-    domain::{Action, Role, View},
+    domain::{Action, Grant, View},
     link::{Candidate, Invitation},
     sdk::{Delivery, Edit, Sdk},
     store::Store,
@@ -23,7 +23,7 @@ pub enum Event {
     Lock,
     Pair(Zeroizing<String>),
     Cancel,
-    Allow(String, Role, bool),
+    Allow(Candidate, Option<Box<Grant>>),
     #[cfg(windows)]
     Discover(String),
     #[cfg(windows)]
@@ -668,8 +668,8 @@ impl Worker {
                 self.ui.created = Some(sid);
                 self.ui.state = "已关联原会话 · Original thread linked";
             }
-            Event::Allow(device, role, yes) => {
-                sdk.authorize(&device, role, yes).await?;
+            Event::Allow(request, grant) => {
+                sdk.respond(&request, grant.map(|g| *g)).await?;
                 self.ui.invite = None;
                 self.ui.state = "已处理 · Updated";
             }

@@ -54,10 +54,24 @@ pub enum Work {
     },
     Invite,
     Pair,
+    Spaces,
+    UseSpace,
     Devices,
     Confirm {
         #[arg(long)]
         deny: bool,
+        #[arg(long, conflicts_with = "deny")]
+        read_only: bool,
+        #[arg(long,conflicts_with_all=["deny","read_only","project","node","capability"])]
+        owner: bool,
+        #[arg(long, conflicts_with = "deny")]
+        project: Vec<String>,
+        #[arg(long, conflicts_with = "deny")]
+        node: Vec<String>,
+        #[arg(long, conflicts_with = "deny")]
+        capability: Vec<String>,
+        #[arg(long,conflicts_with="deny",value_parser=clap::value_parser!(u64).range(1..=129600))]
+        minutes: Option<u64>,
     },
     Revoke,
     Sessions,
@@ -397,6 +411,21 @@ pub async fn work(c: &Config, cmd: Work) -> Result<()> {
         );
         return sdk.change_password(&old, &next);
     }
+    if matches!(cmd, Work::Spaces) {
+        let spaces:Vec<_>=sdk.book.spaces.values().map(|cache|json!({"space":cache.view.id,"name":cache.view.name,"selected":sdk.book.selected==cache.view.id,"last_verified":cache.last_verified})).collect();
+        c.print("Workspaces", "工作区", json!({"spaces":spaces}));
+        return Ok(());
+    }
+    if matches!(cmd, Work::UseSpace) {
+        let id = read(c, "Space ID", "工作区标识", false)?;
+        sdk.select(&id)?;
+        c.print(
+            "Workspace selected",
+            "工作区已切换",
+            json!({"state":"selected"}),
+        );
+        return Ok(());
+    }
     sdk.sync(true).await?;
     if matches!(cmd, Work::Receipts) {
         let confirmed = sdk.check_receipts().await?;
@@ -463,15 +492,100 @@ pub async fn work(c: &Config, cmd: Work) -> Result<()> {
             );
             return Ok(());
         }
-        Work::Confirm { deny } => {
+        Work::Confirm {
+            deny,
+            read_only,
+            owner,
+            project,
+            node,
+            capability,
+            minutes,
+        } => {
             ensure!(
-                current.pending.len() == 1,
+                c.interactive && current.pending.len() == 1,
                 "exactly one pending request required"
             );
-            let id = current.pending[0].id.clone();
-            eprintln!("{} · {}", current.pending[0].name, &id[..12]);
+            let candidate = current.pending[0].clone();
+            let grant = if deny {
+                None
+            } else {
+                let until = v
+                    .grant(&sdk.id(), now())?
+                    .until
+                    .min(now() + minutes.unwrap_or(90 * 1440) * 60);
+                let mut g = candidate.grant(
+                    v,
+                    if owner {
+                        Role::Owner
+                    } else if read_only {
+                        Role::Viewer
+                    } else {
+                        Role::Operator
+                    },
+                    until,
+                );
+                if !project.is_empty() {
+                    g.projects = project.into_iter().collect();
+                }
+                if !node.is_empty() {
+                    g.nodes = node.into_iter().collect();
+                }
+                if !owner {
+                    let available = v.grantable(&g.nodes);
+                    g.capabilities = Some(if capability.is_empty() {
+                        available.clone()
+                    } else {
+                        capability.into_iter().collect()
+                    });
+                    ensure!(
+                        g.nodes.iter().all(|k| v.nodes.contains_key(k))
+                            && g.projects.iter().all(|k| v.projects.contains_key(k))
+                            && g.capabilities
+                                .as_ref()
+                                .is_some_and(|caps| caps.is_subset(&available)),
+                        "unknown scope"
+                    );
+                }
+                Some(g)
+            };
+            eprintln!("{} · {}", json!(candidate.name), &candidate.id[..12]);
+            if let Some(g) = &grant {
+                let project_names = g
+                    .projects
+                    .iter()
+                    .map(|k| &v.projects[k].name)
+                    .collect::<Vec<_>>();
+                let node_names = g.nodes.iter().map(|k| &v.nodes[k].name).collect::<Vec<_>>();
+                eprintln!(
+                    "{}",
+                    json!({"projects":project_names,"nodes":node_names,"capabilities":g.capabilities,"role":g.role,"expires":g.until})
+                );
+            } else {
+                eprintln!("{}", if c.zh { "拒绝请求" } else { "Deny request" });
+            }
+            if owner {
+                eprintln!(
+                    "{}",
+                    if c.zh {
+                        "管理员权限包含未来项目、设备管理和恢复权限。请在两端核对指纹。"
+                    } else {
+                        "Owner access includes future projects, device management and recovery. Compare fingerprints on both devices."
+                    }
+                );
+                ensure!(
+                    read(
+                        c,
+                        "Type OWNER to grant administrator access",
+                        "输入 OWNER 授予管理员权限",
+                        false
+                    )?
+                    .as_str()
+                        == "OWNER",
+                    "operation not allowed"
+                );
+            }
             confirm(c)?;
-            return sdk.authorize(&id, Role::Operator, !deny).await;
+            return sdk.respond(&candidate, grant).await;
         }
         Work::Revoke => {
             let key = read(c, "Device ID", "设备标识", false)?;

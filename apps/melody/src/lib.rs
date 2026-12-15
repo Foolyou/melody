@@ -1,3 +1,4 @@
+mod access;
 mod bus;
 #[cfg(target_os = "android")]
 mod camera;
@@ -63,6 +64,7 @@ struct Ui {
     message: Signal<String>,
     anchor: Signal<Option<Target>>,
     confirmation: Signal<String>,
+    access: Signal<Option<access::Form>>,
     query: Signal<String>,
     code: Signal<String>,
     scanner: Signal<u8>,
@@ -198,6 +200,7 @@ impl Ui {
             s.set(String::new());
         }
         self.anchor.set(None);
+        self.access.set(None);
         self.scanner.set(0);
         self.page.set(Page::Workspace);
     }
@@ -341,6 +344,7 @@ fn surface(start: Option<String>) -> impl IntoElement {
         message: signal(String::new()),
         anchor: signal(None),
         confirmation: signal(String::new()),
+        access: signal_with(None, SignalEquals::Never),
         query: signal(String::new()),
         code: signal(String::new()),
         scanner: signal(0),
