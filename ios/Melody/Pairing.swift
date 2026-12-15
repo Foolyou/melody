@@ -117,10 +117,7 @@ struct Pairing: View {
         .privacySensitive()
         #if os(iOS)
         .onChange(of: phase) { _, next in
-            if next == .background {
-                focus = nil
-                code = ""
-            }
+            if next == .background { focus = nil }
         }
         #endif
         #if MELODY_TEST && targetEnvironment(simulator)

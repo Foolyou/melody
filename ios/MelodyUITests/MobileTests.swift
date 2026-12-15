@@ -87,21 +87,30 @@ final class MobileTests: XCTestCase {
         server.tap()
         server.typeText(address)
 
-        for round in 1...2 {
-            if round == 2 {
-                code.tap()
-                code.typeText("1234")
-                XCTAssertNotEqual(code.value as? String, emptyCode)
-            }
+        func resume() {
             XCUIDevice.shared.press(.home)
             XCTAssertTrue(app.wait(for: .runningBackground, timeout: 3) || app.state == .runningBackgroundSuspended)
             app.activate()
             XCTAssertTrue(app.wait(for: .runningForeground, timeout: 10))
             XCTAssertTrue(server.waitForExistence(timeout: 10))
             XCTAssertEqual(server.value as? String, address)
-            XCTAssertEqual(code.value as? String, emptyCode)
-            server.tap()
         }
+
+        resume()
+        code.tap()
+        code.typeText("1234567890")
+        let filledCode = code.value as? String
+        XCTAssertNotEqual(filledCode, emptyCode)
+        resume()
+        XCTAssertEqual(code.value as? String, filledCode)
+        server.tap()
+        resume()
+        XCTAssertEqual(code.value as? String, filledCode)
+
+        app.terminate()
+        app.launch()
+        XCTAssertTrue(code.waitForExistence(timeout: 25))
+        XCTAssertEqual(code.value as? String, emptyCode)
         #else
         throw XCTSkip("请通过隔离的模拟器验收脚本运行此用例。")
         #endif
