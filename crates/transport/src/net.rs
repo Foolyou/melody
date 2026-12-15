@@ -302,12 +302,12 @@ enum Connection {
     Quic(Quic, quinn::Connection),
     Web(Box<WebSocket>),
 }
-type Network = tokio::sync::watch::Receiver<()>;
-static ROUTE: std::sync::LazyLock<tokio::sync::watch::Sender<()>> =
-    std::sync::LazyLock::new(|| tokio::sync::watch::channel(()).0);
+type Network = tokio::sync::watch::Receiver<bool>;
+static ROUTE: std::sync::LazyLock<tokio::sync::watch::Sender<bool>> =
+    std::sync::LazyLock::new(|| tokio::sync::watch::channel(true).0);
 
-pub fn network_changed() {
-    ROUTE.send_replace(());
+pub fn network_changed(available: bool) {
+    ROUTE.send_replace(available);
 }
 
 async fn on_network<T>(route: &mut Network, io: impl Future<Output = Result<T>>) -> Result<T> {
@@ -336,6 +336,9 @@ impl Channel {
         Self::connect_on(target, mode, ROUTE.subscribe()).await
     }
     async fn connect_on(target: &Endpoint, mode: Mode, mut route: Network) -> Result<Self> {
+        if !*route.borrow_and_update() {
+            let _ = timeout(Duration::from_millis(480), route.wait_for(|ready| *ready)).await;
+        }
         let io = on_network(&mut route, Self::dial(target, mode)).await?;
         Ok(Self {
             io,
@@ -455,13 +458,13 @@ mod tests {
     #[tokio::test]
     async fn route_change_releases_a_stuck_dial_and_never_replays_an_interrupted_write()
     -> Result<()> {
-        let (signal, _) = tokio::sync::watch::channel(());
+        let (signal, _) = tokio::sync::watch::channel(true);
         let id = Identity::create()?;
         let listener = TcpListener::bind("127.0.0.1:0").await?;
         let target = id.endpoint(listener.local_addr()?.to_string());
         let dial = async {
             let (socket, _) = listener.accept().await?;
-            signal.send_replace(());
+            signal.send_replace(true);
             Ok::<_, anyhow::Error>(socket)
         };
         let connect = Channel::connect_on(&target, Mode::Wss, signal.subscribe());
@@ -495,7 +498,7 @@ mod tests {
             let write = channel.send(frame.clone());
             let switch = async {
                 arrived.notified().await;
-                signal.send_replace(());
+                signal.send_replace(true);
             };
             let (result, _) = timeout(Duration::from_secs(2), async {
                 tokio::join!(write, switch)
@@ -503,7 +506,16 @@ mod tests {
             .await?;
             assert!(result.is_err_and(|e| e.to_string() == "network changed"));
             assert!(channel.send(frame).await.is_err());
-            let mut next = Channel::connect_on(&endpoint, mode, signal.subscribe()).await?;
+            signal.send_replace(false);
+            let reconnect = Channel::connect_on(&endpoint, mode, signal.subscribe());
+            tokio::pin!(reconnect);
+            assert!(
+                timeout(Duration::from_millis(60), &mut reconnect)
+                    .await
+                    .is_err()
+            );
+            signal.send_replace(true);
+            let mut next = timeout(Duration::from_secs(1), reconnect).await??;
             assert_eq!(next.send(Frame::new(Op::Ping, "")).await?.status, 200);
             assert_eq!(delivered.load(Ordering::SeqCst), 1);
         }

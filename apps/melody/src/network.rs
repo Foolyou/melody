@@ -7,10 +7,11 @@ pub struct Network {
 
 impl Network {
     pub fn poll(&mut self) {
-        if let Some(next) = active_network()
-            && self.previous.replace(next).is_some_and(|old| old != next)
-        {
-            melody_engine::transport::network_changed();
+        if let Some(next) = active_network() {
+            let previous = self.previous.replace(next);
+            if previous != Some(next) && (previous.is_some() || next == 0) {
+                melody_engine::transport::network_changed(next != 0);
+            }
         }
     }
 }
