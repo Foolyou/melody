@@ -95,9 +95,15 @@ async fn invalid_messages_do_not_enter_queue() -> Result<()> {
     assert_eq!(db.exchange(Frame::new(Op::Receive, b)).await?.status, 204);
     let mut backup = Frame::new(Op::Save, &a);
     backup.data = vec![0x51; 1024];
+    assert!(db.exchange(backup.clone()).await.is_err());
+    let snapshot = digest(&backup.data);
+    backup.route = snapshot.clone();
     db.exchange(backup.clone()).await?;
+    let mut corrupt = backup.clone();
+    corrupt.data[0] ^= 1;
+    assert!(db.exchange(corrupt).await.is_err());
     assert_eq!(
-        db.exchange(Frame::new(Op::Load, &a)).await?.data,
+        db.exchange(Frame::new(Op::Load, &snapshot)).await?.data,
         backup.data
     );
     Ok(())

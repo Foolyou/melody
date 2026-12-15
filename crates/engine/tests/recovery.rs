@@ -6,9 +6,12 @@ use melody_engine::{
     security::Recovery,
     station::{Setup, Station},
     store::Store,
-    transport::{Frame, Identity, Listener, Mailbox, Op, now},
+    transport::{Frame, Identity, Listener, Mailbox, Op, StreamService, now},
 };
-use std::sync::{Arc, Mutex};
+use std::sync::{
+    Arc, Mutex,
+    atomic::{AtomicBool, Ordering},
+};
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn recovery_requires_fresh_manager_witness_and_rotates_personal_spaces_independently()
@@ -23,7 +26,38 @@ async fn recovery_requires_fresh_manager_witness_and_rotates_personal_spaces_ind
     let next = Recovery::generate();
     let server = Identity::create()?;
     let mailbox = Mailbox::open(base.join("cloud.sqlite"))?;
-    let broker = Listener::bind("127.0.0.1:0".parse()?, &server, mailbox.service()).await?;
+    let corrupt = Arc::new(AtomicBool::new(false));
+    let lose_receipt = Arc::new(AtomicBool::new(false));
+    let orphan = Arc::new(Mutex::new(None));
+    let service = {
+        let (cloud, bad, drop_ack, lost) = (
+            mailbox.clone(),
+            corrupt.clone(),
+            lose_receipt.clone(),
+            orphan.clone(),
+        );
+        StreamService::new(move |msg| {
+            let (cloud, bad, drop_ack, lost) =
+                (cloud.clone(), bad.clone(), drop_ack.clone(), lost.clone());
+            async move {
+                let op = msg.op();
+                let key = msg.route.clone();
+                let mut reply = cloud.exchange(msg).await?;
+                if op == Op::Save && drop_ack.swap(false, Ordering::SeqCst) {
+                    *lost.lock().unwrap() = Some(key);
+                    reply.status = 503;
+                }
+                if op == Op::Load
+                    && bad.load(Ordering::SeqCst)
+                    && let Some(last) = reply.data.last_mut()
+                {
+                    *last ^= 1;
+                }
+                Ok(reply)
+            }
+        })
+    };
+    let broker = Listener::bind("127.0.0.1:0".parse()?, &server, service).await?;
     let target = server.endpoint(broker.address.to_string());
     let mut listeners = vec![];
     let mut records = vec![];
@@ -92,7 +126,31 @@ async fn recovery_requires_fresh_manager_witness_and_rotates_personal_spaces_ind
         })
         .await?;
         assert!(Sdk::restore_snapshot(&link, &seed, &initial).await.is_err());
+        lose_receipt.store(true, Ordering::SeqCst);
+        assert!(old.backup().await.is_err());
+        let partial = orphan.lock().unwrap().take().unwrap();
+        assert_eq!(
+            mailbox
+                .exchange(Frame::new(Op::Load, &partial))
+                .await?
+                .status,
+            200
+        );
+        assert_eq!(
+            mailbox
+                .exchange(Frame::new(Op::Load, &initial))
+                .await?
+                .status,
+            200
+        );
         let mark = old.backup().await?;
+        assert_eq!(
+            mailbox
+                .exchange(Frame::new(Op::Load, &partial))
+                .await?
+                .status,
+            204
+        );
         assert_ne!(initial, mark);
         assert_eq!(
             mailbox
@@ -122,12 +180,14 @@ async fn recovery_requires_fresh_manager_witness_and_rotates_personal_spaces_ind
         let mut altered = Frame::new(Op::Save, mark);
         altered.data = original.data.clone();
         *altered.data.last_mut().unwrap() ^= 1;
-        mailbox.exchange(altered).await?;
+        assert!(mailbox.exchange(altered).await.is_err());
+        corrupt.store(true, Ordering::SeqCst);
         assert!(
             Box::pin(replacement.recover(route.clone(), &seed, &next, true))
                 .await
                 .is_err()
         );
+        corrupt.store(false, Ordering::SeqCst);
         if i == 1 {
             mailbox.exchange(Frame::new(Op::Discard, mark)).await?;
             assert!(

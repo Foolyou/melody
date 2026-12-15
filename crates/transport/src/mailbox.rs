@@ -124,7 +124,9 @@ impl Mailbox {
             }
             Op::Save => {
                 ensure!(
-                    !req.data.is_empty() && req.data.len() < LIMIT - 1024,
+                    !req.data.is_empty()
+                        && req.data.len() < LIMIT - 1024
+                        && req.route == digest(&req.data),
                     "invalid snapshot"
                 );
                 let total: i64 = db.query_row(
@@ -136,7 +138,7 @@ impl Mailbox {
                     total + req.data.len() as i64 <= 256 * 1024 * 1024,
                     "snapshot quota reached"
                 );
-                db.execute("INSERT INTO snapshots(route,payload) VALUES (?1,?2) ON CONFLICT(route) DO UPDATE SET payload=excluded.payload",params![req.route,req.data])?;
+                db.execute("INSERT INTO snapshots(route,payload) VALUES (?1,?2) ON CONFLICT(route) DO NOTHING",params![req.route,req.data])?;
             }
             Op::Discard => {
                 db.execute("DELETE FROM snapshots WHERE route=?1", [&req.route])?;

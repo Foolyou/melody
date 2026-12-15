@@ -410,8 +410,36 @@ async fn download(channel: &mut Channel, mark: &str) -> Result<Vec<u8>> {
     );
     Ok(reply.data)
 }
-async fn upload(channel: &mut Channel, bytes: Vec<u8>) -> Result<String> {
+async fn upload(
+    channel: &mut Channel,
+    station: &Shared,
+    generation: u64,
+    epoch: u64,
+    bytes: Vec<u8>,
+) -> Result<String> {
     let key = digest(&bytes);
+    {
+        let mut manager = guard(station)?;
+        let mut next = manager.authority.clone().context("recovery unavailable")?;
+        ensure!(
+            manager.online
+                && next.generation == generation
+                && manager.ledger.view.epoch == epoch
+                && manager.ledger.view.grant(&next.owner, now())?.admin(),
+            "authorization changed"
+        );
+        ensure!(
+            next.garbage.len() <= MAX_CHUNKS
+                && next
+                    .latest
+                    .as_ref()
+                    .is_none_or(|head| head.mark != key && !head.segments.contains(&key)),
+            "unreleased backup segments"
+        );
+        next.garbage.push(key.clone());
+        manager.store.set("recovery", &next)?;
+        manager.authority = Some(next);
+    }
     let mut req = Frame::new(Op::Save, &key);
     req.data = bytes;
     let returned = channel.send(req).await?;
@@ -435,7 +463,8 @@ async fn cleanup(station: &Shared, channel: &mut Channel) -> Result<()> {
         return Ok(());
     }
     for key in &garbage {
-        channel.send(Frame::new(Op::Discard, key)).await?;
+        let receipt = channel.send(Frame::new(Op::Discard, key)).await?;
+        ensure!(receipt.status == 200, "backup release not confirmed");
     }
     let mut manager = guard(station)?;
     let mut auth = manager.authority.clone().context("recovery unavailable")?;
@@ -491,8 +520,8 @@ pub(crate) async fn save(station: &Shared, actor: Option<&str>) -> Result<String
         )
     };
     let mut channel = Channel::connect(&endpoint, Mode::Auto).await?;
+    cleanup(station, &mut channel).await?;
     let Some(body) = body else {
-        cleanup(station, &mut channel).await?;
         return Ok(authority.latest.context("backup missing")?.mark);
     };
     let content = b64(crate::replica::hash(&body.view)?);
@@ -512,21 +541,35 @@ pub(crate) async fn save(station: &Shared, actor: Option<&str>) -> Result<String
     };
     for (index, part) in plain.chunks(CHUNK).enumerate() {
         let encrypted = lock(&secret, &scope(&space, epoch, revision, index), part)?;
-        header.segments.push(upload(&mut channel, encrypted).await?);
+        header.segments.push(
+            upload(
+                &mut channel,
+                station,
+                authority.generation,
+                epoch,
+                encrypted,
+            )
+            .await?,
+        );
     }
     let sealed = device.seal(
         authority.keys.vault.encryption_key(),
         ARCHIVE,
         &Zeroizing::new(header.encode_to_vec()),
     )?;
-    let mark = upload(&mut channel, sealed).await?;
+    let mark = upload(&mut channel, station, authority.generation, epoch, sealed).await?;
     {
         let mut manager = guard(station)?;
         let mut next = manager.authority.clone().context("recovery unavailable")?;
         ensure!(
-            next.generation == authority.generation && manager.ledger.view.epoch == epoch,
+            manager.online
+                && next.generation == authority.generation
+                && manager.ledger.view.epoch == epoch
+                && manager.ledger.view.grant(&next.owner, now())?.admin(),
             "authorization changed"
         );
+        next.garbage
+            .retain(|key| *key != mark && !header.segments.contains(key));
         if let Some(last) = next.latest.take() {
             next.garbage.extend(last.segments);
             next.garbage.push(last.mark);
