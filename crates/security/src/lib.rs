@@ -61,6 +61,7 @@ pub fn unlock(key: &[u8; 32], domain: &[u8], data: &[u8]) -> Result<Zeroizing<Ve
 }
 
 #[derive(Clone, PartialEq, Eq, Message, Serialize, Deserialize)]
+#[prost(skip_debug)]
 pub struct Public {
     #[prost(bytes = "vec", tag = "1")]
     classical: Vec<u8>,
@@ -84,7 +85,7 @@ impl Public {
             self.kem.len() == x_wing::ENCAPSULATION_KEY_SIZE,
             "invalid recipient"
         );
-        let msg = transcript(topic, self, data);
+        let msg = Zeroizing::new(transcript(topic, self, data));
         let ed = ed25519_dalek::VerifyingKey::from_bytes(self.classical.as_slice().try_into()?)?;
         ed.verify_strict(&msg, &ed25519_dalek::Signature::from_slice(&sig.ed)?)?;
         let raw = ml_dsa::EncodedVerifyingKey::<MlDsa65>::try_from(self.post_quantum.as_slice())
@@ -210,13 +211,17 @@ impl Exchange {
         let key = derive(&shared, &aad);
         shared.zeroize();
         let raw = unlock(&key, &aad, &packet.encrypted)?;
-        let inner = SignedPayload::decode(raw.as_slice())?;
-        let sender = inner.sender.context("no sender")?;
-        let data = Zeroizing::new(inner.data);
+        let mut inner = SignedPayload::decode(raw.as_slice())?;
+        ensure!(
+            Zeroizing::new(inner.encode_to_vec()).as_slice() == raw.as_slice(),
+            "noncanonical signature envelope"
+        );
+        let sender = inner.sender.take().context("no sender")?;
+        let data = Zeroizing::new(std::mem::take(&mut inner.data));
         sender.verify(
             &fingerprint(&aad),
             &data,
-            &inner.signature.context("unsigned payload")?,
+            &inner.signature.take().context("unsigned payload")?,
         )?;
         Ok((sender, data))
     }
@@ -231,6 +236,7 @@ struct Envelope {
     encrypted: Vec<u8>,
 }
 #[derive(Clone, PartialEq, Message)]
+#[prost(skip_debug)]
 struct SignedPayload {
     #[prost(message, optional, tag = "1")]
     sender: Option<Public>,
@@ -238,6 +244,11 @@ struct SignedPayload {
     data: Vec<u8>,
     #[prost(message, optional, tag = "3")]
     signature: Option<DualSignature>,
+}
+impl Drop for SignedPayload {
+    fn drop(&mut self) {
+        self.data.zeroize();
+    }
 }
 #[cfg(test)]
 mod tests {
@@ -268,7 +279,7 @@ mod tests {
         let msg = alice.seal(&bob.public(), "reply:1", raw)?;
         assert!(!msg.windows(raw.len()).any(|s| s == raw));
         let (verified, clear) = bob.open("reply:1", &msg)?;
-        assert_eq!(verified, *alice.public());
+        assert!(verified == *alice.public());
         assert_eq!(*clear, raw);
         assert!(alice.open("reply:1", &msg).is_err());
         assert!(bob.open("reply:2", &msg).is_err());
