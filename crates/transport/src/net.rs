@@ -333,7 +333,7 @@ impl Channel {
         }
     }
     pub async fn connect(target: &Endpoint, mode: Mode) -> Result<Self> {
-        Self::connect_on(target, mode, ROUTE.subscribe()).await
+        Box::pin(Self::connect_on(target, mode, ROUTE.subscribe())).await
     }
     async fn connect_on(target: &Endpoint, mode: Mode, mut route: Network) -> Result<Self> {
         if !*route.borrow_and_update() {
