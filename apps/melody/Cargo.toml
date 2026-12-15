@@ -20,3 +20,6 @@ windows-sys = {version="0.61",features=["Win32_UI_WindowsAndMessaging","Win32_Fo
 [target.'cfg(target_os="android")'.dependencies]
 jni = "0.21"
 ndk-context = "0.1"
+nsh = { package = "nsh-platform-android", version = "=0.9.0", default-features=false, features = ["svg"] }
+ndk-sys = { version = "0.6", features = ["media"] }
+quircs = "0.10"

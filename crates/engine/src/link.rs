@@ -116,12 +116,34 @@ impl Invitation {
             until,
         })
     }
+    pub fn valid(code: &str) -> bool {
+        if code.len() > 512 {
+            return false;
+        }
+        let mut parts = code.split_whitespace();
+        let (Some("M1"), Some(host), Some(data), None) =
+            (parts.next(), parts.next(), parts.next(), parts.next())
+        else {
+            return false;
+        };
+        if data.len() != 86
+            || !un64(data)
+                .map(Zeroizing::new)
+                .is_ok_and(|raw| raw.len() == 64)
+        {
+            return false;
+        }
+        Endpoint {
+            certificate: String::new(),
+            address: host.into(),
+            access: b64([0; 32]),
+        }
+        .validate()
+        .is_ok()
+    }
     pub async fn resolve(code: &str) -> Result<(Link, String, u64)> {
+        ensure!(Self::valid(code), "invalid invitation");
         let fields: Vec<_> = code.split_whitespace().collect();
-        ensure!(
-            fields.len() == 3 && fields[0] == "M1" && fields[2].len() < 100,
-            "invalid invitation"
-        );
         let bytes = Zeroizing::new(un64(fields[2])?);
         ensure!(bytes.len() == 64, "invalid invitation");
         let secret: &[u8; 32] = bytes[32..].try_into()?;

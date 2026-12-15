@@ -1,3 +1,5 @@
+#[cfg(target_os = "android")]
+mod android;
 pub use melody_domain as domain;
 pub use melody_security as security;
 pub use melody_transport as transport;

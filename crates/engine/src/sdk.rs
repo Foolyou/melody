@@ -74,14 +74,17 @@ fn cached(id: &str) -> String {
 fn secret(bytes: &[u8], _protect: bool) -> Result<Zeroizing<Vec<u8>>> {
     #[cfg(windows)]
     return crate::store::protect(bytes, _protect);
-    #[cfg(not(windows))]
+    #[cfg(target_os = "android")]
+    return crate::android::protect(bytes, _protect);
+    #[cfg(not(any(windows, target_os = "android")))]
     Ok(Zeroizing::new(bytes.to_vec()))
 }
 impl Sdk {
     pub fn create(dir: &Path, password: &str) -> Result<Self> {
-        let store = Store::create(dir, password)?;
         let seed = Zeroizing::new(random::<32>());
-        store.set("identity", &*secret(&seed[..], true)?)?;
+        let wrapped = secret(&seed[..], true)?;
+        let store = Store::create(dir, password)?;
+        store.set("identity", &*wrapped)?;
         Self::load(store)
     }
     pub fn open(dir: &Path, password: &str) -> Result<Self> {
@@ -93,7 +96,21 @@ impl Sdk {
                 .get::<Vec<u8>>("identity")?
                 .context("device unavailable")?,
         );
+        #[cfg(target_os = "android")]
+        let protected = if protected.len() == 32 && !store.get::<bool>("keystore")?.unwrap_or(false)
+        {
+            let wrapped = secret(&protected, true)?;
+            store.transaction(|db| {
+                db.set("identity", &*wrapped)?;
+                db.set("keystore", &true)
+            })?;
+            wrapped
+        } else {
+            protected
+        };
         let seed = secret(&protected, false)?;
+        #[cfg(target_os = "android")]
+        store.set("keystore", &true)?;
         let device = Arc::new(Device::from_seed(seed.as_slice().try_into()?));
         let index = store.get::<Index>("index")?.unwrap_or_default();
         let mut book = Notebook {

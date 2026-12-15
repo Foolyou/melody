@@ -152,6 +152,10 @@ fn pair(a: Ui) -> View {
             "请核对上方指纹，只在自己信任的设备上确认。",
             "Check this fingerprint before confirming on your trusted device.",
         )));
+    #[cfg(target_os = "android")]
+    {
+        card = card.child(super::camera::scanner(a));
+    }
     card = card
         .child(field(
             a,

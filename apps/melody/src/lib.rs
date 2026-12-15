@@ -1,5 +1,8 @@
 mod bus;
+#[cfg(target_os = "android")]
+mod camera;
 mod controls;
+mod privacy;
 mod settings;
 mod workspace;
 use bus::{Bus, Event, Snapshot};
@@ -54,10 +57,12 @@ struct Ui {
     confirmation: Signal<String>,
     query: Signal<String>,
     code: Signal<String>,
+    scanner: Signal<u8>,
     pin: Signal<String>,
     confirm: Signal<String>,
     alert: Signal<String>,
     folder: Signal<String>,
+    #[cfg(windows)]
     lan: Signal<bool>,
     density: Signal<u8>,
 }
@@ -130,6 +135,10 @@ impl Ui {
             self.query.set(String::new());
             self.confirmation.set(String::new());
         }
+        if p != Page::Pair {
+            self.scanner.set(0);
+            self.code.set(String::new());
+        }
         self.page.set(p);
         self.alert.set(String::new());
         if p == Page::Workspace && narrow() {
@@ -152,10 +161,14 @@ impl Ui {
             s.set(String::new());
         }
         self.anchor.set(None);
+        self.scanner.set(0);
         self.tabs.set(Vec::new());
         self.page.set(Page::Workspace);
     }
     fn lock(self) {
+        if !self.bus.snapshot().unlocked {
+            return;
+        }
         self.bus.send(Event::Lock);
         self.erase();
         self.status.set(self.bus.snapshot());
@@ -257,16 +270,37 @@ fn surface(start: Option<String>) -> impl IntoElement {
         confirmation: signal(String::new()),
         query: signal(String::new()),
         code: signal(String::new()),
+        scanner: signal(0),
         pin: signal(String::new()),
         confirm: signal(String::new()),
         alert: signal(String::new()),
         folder: signal(String::new()),
+        #[cfg(windows)]
         lan: signal(false),
         density: signal(1),
     };
+    #[cfg(target_os = "android")]
+    camera::permission(app);
+    let code_started = signal(0u64);
+    effect(move || {
+        if app.code.get().is_empty() {
+            code_started.set(0)
+        } else if code_started.get_untracked() == 0 {
+            code_started.set(now())
+        }
+    });
     let hidden = signal(0u64);
     let _refresh = set_interval(Duration::from_millis(16), move || {
         app.tick();
+        let entered = code_started.get_untracked();
+        if entered != 0 && now().saturating_sub(entered) >= 300 {
+            app.code.set(String::new());
+            app.send(Event::Cancel);
+            app.alert.set(
+                app.t("请重新获取邀请码。", "Request a new invitation.")
+                    .into(),
+            );
+        }
         if app.bus.snapshot().unlocked {
             let inactive = hidden.get_untracked();
             if (!cfg!(target_os = "android") && bus.idle() >= 900)
@@ -279,6 +313,8 @@ fn surface(start: Option<String>) -> impl IntoElement {
     if cfg!(target_os = "android") {
         effect(move || {
             if lifecycle() == Lifecycle::Active {
+                #[cfg(target_os = "android")]
+                privacy::secure_task();
                 let at = hidden.get_untracked();
                 if at > 0 && now().saturating_sub(at) >= 300 {
                     app.lock();
@@ -384,9 +420,10 @@ fn notice(a: Ui) -> View {
     view().child(dynamic(move || {
         let s = a.status.get();
         let hint = a.alert.get();
-        help(if !hint.is_empty() {
-            hint
-        } else if s.busy {
+        if !hint.is_empty() {
+            return help(hint).text_color(palette().danger);
+        }
+        help(if s.busy {
             a.t("正在处理…", "Working…").into()
         } else {
             let parts = s.state.split_once(" · ");

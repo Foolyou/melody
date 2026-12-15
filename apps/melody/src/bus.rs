@@ -59,7 +59,9 @@ pub struct Snapshot {
     pub invite: Option<(Zeroizing<String>, u64)>,
     pub pending: Vec<Candidate>,
     pub waiting: bool,
+    #[cfg(windows)]
     pub server: bool,
+    #[cfg(windows)]
     pub manager: bool,
     pub outbox: usize,
     pub local: BTreeMap<String, Edit>,
@@ -72,6 +74,7 @@ pub struct Bus {
     queue: UnboundedSender<(u64, Event)>,
     epoch: AtomicU64,
     active: AtomicU64,
+    cancel: tokio::sync::watch::Sender<u64>,
 }
 impl Bus {
     pub fn init(base: PathBuf) -> &'static Self {
@@ -80,6 +83,7 @@ impl Bus {
             let (tx, mut rx) = unbounded_channel::<(u64, Event)>();
             let mut task = Worker::new(base);
             let initial = task.ui.clone();
+            let (cancel,mut cancelled)=tokio::sync::watch::channel(0u64);
             std::thread::Builder::new()
                 .name("melody-client".into())
                 .stack_size(8 * 1024 * 1024)
@@ -90,6 +94,13 @@ impl Bus {
                         .build()
                         .expect("client runtime");
                     runtime.block_on(async move {
+                        tokio::spawn(async {
+                            let mut timer=tokio::time::interval(Duration::from_millis(300));
+                            loop{
+                                timer.tick().await;
+                                if let Some(bus)=INSTANCE.get() && bus.snapshot().unlocked && crate::privacy::screen_locked(){bus.send(Event::Lock);}
+                            }
+                        });
                         let mut epoch = 0;
                         let mut next_refresh=tokio::time::Instant::now();
                         loop {
@@ -123,7 +134,12 @@ impl Bus {
                                 task.ui.busy = true;
                                 bus.publish(epoch, &mut task.ui);
                             }
-                            let result = task.process(event).await;
+                            if *cancelled.borrow_and_update()!=epoch {task.reset();continue;}
+                            let result=tokio::select!{
+                                biased;
+                                _=cancelled.changed()=>{task.reset();continue;}
+                                outcome=task.process(event)=>outcome,
+                            };
                             if epoch != bus.epoch.load(Ordering::Acquire) {
                                 task.reset();
                                 continue;
@@ -191,6 +207,7 @@ impl Bus {
                 queue: tx,
                 epoch: AtomicU64::new(0),
                 active: AtomicU64::new(now()),
+                cancel,
             }
         })
     }
@@ -208,6 +225,7 @@ impl Bus {
         self.touch();
         if matches!(event, Event::Lock) {
             let epoch = self.epoch.fetch_add(1, Ordering::AcqRel) + 1;
+            self.cancel.send_replace(epoch);
             self.publish(
                 epoch,
                 &mut Snapshot {
