@@ -86,6 +86,12 @@ async function previousRun(context) {
   return ''
 }
 
+function selection(checks) {
+  if (checks.length === 0) return 'Documentation or icon previews only'
+  if (checks.length === names.length) return 'Shared code, build policy or unrecognized changes'
+  return 'Platform packaging changes'
+}
+
 function plan(base, head) {
   if (!sha.test(base) || !sha.test(head)) throw new Error('Missing revisions')
   const git = args => execFileSync('git', args, { encoding: 'utf8', maxBuffer: 64 * 1024 * 1024 })
@@ -105,11 +111,14 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
     }
     console.log('Required checks passed.')
   } else {
+    const started = performance.now()
     const context = plan(process.argv[2], process.argv[3])
     const prior = await previousRun(context)
     const description = [
       'Checked ' + context.head + ' against ' + context.base,
+      selection(context.checks),
       'Required checks ' + (context.checks.join(', ') || 'documentation and privacy'),
+      'Selection took ' + Math.round(performance.now() - started) + ' ms',
       prior ? 'Reused run ' + prior : 'No reused builds'
     ]
     console.log(description.join('\n'))
