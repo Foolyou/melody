@@ -169,13 +169,22 @@ struct QueuedEvent {
     generation: u64,
     space: Option<String>,
     event: Event,
+    finished: Option<std::sync::mpsc::SyncSender<bool>>,
 }
 impl QueuedEvent {
+    fn local_write(&self) -> bool {
+        #[cfg(windows)]
+        if matches!(self.event, Event::Arrange(_)) {
+            return true;
+        }
+        matches!(self.event, Event::Draft(..))
+    }
     fn system(generation: u64, event: Event) -> Self {
         Self {
             window: 0,
             generation,
             event,
+            finished: None,
             space: None,
         }
     }
@@ -185,6 +194,7 @@ impl QueuedEvent {
             generation: snapshot.generation,
             space: snapshot.view.as_ref().map(|v| v.id.clone()),
             event,
+            finished: None,
         }
     }
     fn current(&self, generation: u64, space: Option<&str>) -> bool {
@@ -203,17 +213,9 @@ pub struct Bus {
 impl Bus {
     #[cfg(all(test, windows))]
     pub fn preview(mut state: Snapshot) -> &'static Bus {
-        let (queue, _) = unbounded_channel();
-        let (cancel, _) = tokio::sync::watch::channel(0u64);
         state.unlocked = true;
         state.exists = true;
-        Box::leak(Box::new(Self {
-            view: Mutex::new(BTreeMap::from([(0, Arc::new(state))])),
-            queue,
-            epoch: AtomicU64::new(0),
-            active: AtomicU64::new(now()),
-            cancel,
-        }))
+        Box::leak(Box::new(Self::channel(state).0))
     }
     #[cfg(all(test, windows))]
     pub fn preview_update(&self, f: impl FnOnce(&mut Snapshot)) {
@@ -222,13 +224,31 @@ impl Bus {
         f(frame);
         frame.revision += 1;
     }
+    fn channel(
+        initial: Snapshot,
+    ) -> (
+        Self,
+        tokio::sync::mpsc::UnboundedReceiver<QueuedEvent>,
+        tokio::sync::watch::Receiver<u64>,
+    ) {
+        let (queue, rx) = unbounded_channel();
+        let (cancel, cancelled) = tokio::sync::watch::channel(0);
+        let bus = Self {
+            view: Mutex::new(BTreeMap::from([(0, Arc::new(initial))])),
+            queue,
+            epoch: AtomicU64::new(0),
+            active: AtomicU64::new(now()),
+            cancel,
+        };
+        (bus, rx, cancelled)
+    }
     pub fn init(base: PathBuf) -> &'static Self {
-        static INSTANCE: OnceLock<Bus> = OnceLock::new();
+        static INSTANCE: OnceLock<Arc<Bus>> = OnceLock::new();
         INSTANCE.get_or_init(|| {
-            let (tx, mut rx) = unbounded_channel::<QueuedEvent>();
-            let mut task = Worker::new(base);
-            let initial = task.ui.clone();
-            let (cancel,mut cancelled)=tokio::sync::watch::channel(0u64);
+            let task = Worker::new(base);
+            let (bus, rx, cancelled) = Self::channel(task.ui.clone());
+            let shared = Arc::new(bus);
+            let worker = shared.clone();
             std::thread::Builder::new()
                 .name("melody-client".into())
                 .stack_size(8 * 1024 * 1024)
@@ -239,150 +259,196 @@ impl Bus {
                         .build()
                         .expect("client runtime");
                     runtime.block_on(async move {
-                        tokio::spawn(async {
-                            let mut timer=tokio::time::interval(Duration::from_millis(300));
-                            loop{
+                        let guard = worker.clone();
+                        tokio::spawn(async move {
+                            let mut timer = tokio::time::interval(Duration::from_millis(300));
+                            loop {
                                 timer.tick().await;
-                                if let Some(bus)=INSTANCE.get() {
-                                    let s=bus.snapshot();
-                                    if s.unlocked && (s.access_until.is_some_and(|t|t<=now()) || crate::privacy::screen_locked()){
-                                        bus.lock();
-                                    }
+                                let s = guard.snapshot();
+                                if s.unlocked
+                                    && (s.access_until.is_some_and(|t| t <= now())
+                                        || crate::privacy::screen_locked())
+                                {
+                                    guard.lock();
                                 }
                             }
                         });
-                        let mut epoch = 0;
-                        let mut next_refresh=tokio::time::Instant::now();
-                        loop {
-                            let event = tokio::select! {
-                                biased;
-                                msg=rx.recv()=>msg,
-                                _=tokio::time::sleep_until(next_refresh)=>Some(QueuedEvent::system(epoch,Event::Refresh))
-                            };
-                            let Some(queued) = event else {
-                                break;
-                            };
-                            let Some(bus) = INSTANCE.get() else { continue };
-                            let current = bus.epoch.load(Ordering::Acquire);
-                            if current != queued.generation {continue;}
-                            #[cfg(windows)]
-                            if matches!(queued.event, Event::CloseWindow) {
-                                task.remove_window(queued.window);
-                                bus.publish(epoch,&task);
-                                continue;
-                            }
-                            let slot = if matches!(queued.event, Event::Refresh) {task.refresh_window()} else {queued.window};
-                            task.activate(slot);
-                            if !queued.current(current, task.sdk.as_ref().map(|s|s.book.selected.as_str()).filter(|s|!s.is_empty())) {
-                                continue;
-                            }
-                            let QueuedEvent { generation, event, .. } = queued;
-                                                        if generation != epoch {
-                                task.reset();
-                                epoch = generation;
-                            }
-                            if matches!(event, Event::Refresh) {
-                                let running=task.ui.online && task.ui.view.as_ref().is_some_and(|v|v.sessions.values().any(|s|matches!(s.state,melody_engine::domain::State::Running | melody_engine::domain::State::Queued)));
-                                next_refresh=tokio::time::Instant::now()+Duration::from_millis(if running{22}else{300});
-                                if task.sdk.is_none(){ continue; }
-                            }
-                            let refresh = matches!(event, Event::Refresh);
-                            let pairing = matches!(event, Event::Pair(_));
-                            let quiet = matches!(
-                                event,
-                                Event::Refresh | Event::Draft(..) | Event::Load(..)
-                            );
-                            #[cfg(windows)]
-                            let quiet = quiet || matches!(event,Event::Arrange(_));
-                            if !quiet {
-                                task.ui.busy = true;
-                                bus.publish(epoch, &task);
-                            }
-                            if *cancelled.borrow_and_update()!=epoch {task.reset();continue;}
-                            let result=tokio::select!{
-                                biased;
-                                _=cancelled.changed()=>{task.reset();continue;}
-                                outcome=task.process(event)=>outcome,
-                            };
-                            if epoch != bus.epoch.load(Ordering::Acquire) {
-                                task.reset();
-                                continue;
-                            }
-                            task.ui.busy = false;
-                            let changed = match result {
-                                Ok(v) => v,
-                                Err(err) => {
-                                    if err.to_string()=="device authorization unavailable" {
-                                        bus.lock();
-                                        continue;
-                                    }
-                                    let failed_trust = melody_engine::link::trust_error(&err);
-                                    let invalid = !pairing && failed_trust;
-                                    if pairing && let Some(sdk)=task.sdk.as_mut() { sdk.cancel_join(); }
-                                    let status = match err.to_string().as_str() {
-                                        _ if pairing && failed_trust => "邀请校验失败，未加入 · Invitation rejected",
-                                        _ if invalid => "身份或记录异常，已阻断 · Trust check failed",
-                                        "incorrect password or damaged database"
-                                        | "unlock required" => {
-                                            "请检查主密码和本机数据 · Check password"
-                                        }
-                                        "use at least ten characters" => {
-                                            "主密码至少 10 个字符 · Use 10 or more characters"
-                                        }
-                                        "history unavailable" | "cannot link history" => "请核对本机 Codex 登录和会话版本 · Check Codex or refresh the list",
-                                        "missing project" => "找不到项目目录 · Folder not found",
-                                        "invitation unavailable"
-                                        | "invitation expired"
-                                        | "invalid invitation" => {
-                                            "邀请不可用，请重新获取 · Invitation expired"
-                                        }
-                                        "operation rejected; refresh before retry" => {
-                                            "目标或授权已变，已保留原输入 · Refresh required"
-                                        }
-                                        "untrusted checkpoint" | "manager identity mismatch" => {
-                                            "身份或记录异常，已阻断 · Trust check failed"
-                                        }
-                                        "service did not start" => {
-                                            "服务未启动，请检查端口和权限 · Start failed"
-                                        }
-                                        "private network unavailable" => {
-                                            "未找到局域网 · LAN unavailable"
-                                        }
-                                        "server confirmation unavailable" => {
-                                            "Server 离线，敏感操作已阻止 · Server offline"
-                                        }
-                                        "already initialized" => {
-                                            "已有同名实例 · Instance already exists"
-                                        }
-                                        _ if refresh => "连接中断，正在核对 · Reconnecting",
-                                        _ => "操作待核对，请检查连接与权限 · Check connection",
-                                    };
-                                    let changed = task.ui.state != status || task.ui.online;
-                                    task.ui.state = status;
-                                    if invalid { task.ui.trust_failure=true; task.ui.problem=trust_problem(&err); }
-                                    if refresh || invalid {
-                                        task.ui.online = false;
-                                    }
-                                    changed
-                                }
-                            };
-                            if task.sdk.as_ref().and_then(|sdk|sdk.access_until()).is_some_and(|deadline|deadline<=now()) {bus.lock();continue;}
-                            if changed || !quiet {
-                                task.project_all();
-                                bus.publish(epoch, &task);
-                            }
-                        }
+                        worker.run(task, rx, cancelled).await;
                     });
                 })
                 .expect("SDK worker");
-            Self {
-                view: Mutex::new(BTreeMap::from([(0,Arc::new(initial))])),
-                queue: tx,
-                epoch: AtomicU64::new(0),
-                active: AtomicU64::new(now()),
-                cancel,
-            }
+            shared
         })
+    }
+    async fn run(
+        &self,
+        mut task: Worker,
+        mut rx: tokio::sync::mpsc::UnboundedReceiver<QueuedEvent>,
+        mut cancelled: tokio::sync::watch::Receiver<u64>,
+    ) {
+        let mut epoch = 0;
+        let mut next_refresh = tokio::time::Instant::now();
+        let mut failed_write = false;
+        loop {
+            let queued = tokio::select! {
+                biased;
+                msg=rx.recv()=>match msg {Some(q)=>q,None=>break},
+                _=tokio::time::sleep_until(next_refresh)=>QueuedEvent::system(epoch,Event::Refresh)
+            };
+            if matches!(queued.event, Event::Lock) {
+                task.reset();
+                epoch = queued.generation;
+                cancelled.borrow_and_update();
+                if failed_write {
+                    task.ui.state = "本机改动未能全部保存 · Some local changes could not be saved";
+                }
+                self.publish(epoch, &task);
+                if let Some(done) = queued.finished {
+                    let _ = done.send(!failed_write);
+                }
+                failed_write = false;
+                continue;
+            }
+            let local = queued.local_write();
+            if queued.generation != epoch || (!local && self.epoch.load(Ordering::Acquire) != epoch)
+            {
+                continue;
+            }
+            #[cfg(windows)]
+            if matches!(queued.event, Event::CloseWindow) {
+                task.remove_window(queued.window);
+                self.publish(epoch, &task);
+                continue;
+            }
+            let slot = if matches!(queued.event, Event::Refresh) {
+                task.refresh_window()
+            } else {
+                queued.window
+            };
+            task.activate(slot);
+            if !queued.current(
+                epoch,
+                task.sdk
+                    .as_ref()
+                    .map(|s| s.book.selected.as_str())
+                    .filter(|s| !s.is_empty()),
+            ) {
+                continue;
+            }
+            let event = queued.event;
+            let refresh = matches!(event, Event::Refresh);
+            if refresh {
+                let running = task.ui.online
+                    && task.ui.view.as_ref().is_some_and(|v| {
+                        v.sessions.values().any(|s| {
+                            matches!(
+                                s.state,
+                                melody_engine::domain::State::Running
+                                    | melody_engine::domain::State::Queued
+                            )
+                        })
+                    });
+                next_refresh = tokio::time::Instant::now()
+                    + Duration::from_millis(if running { 22 } else { 300 });
+                if task.sdk.is_none() {
+                    continue;
+                }
+            }
+            let pairing = matches!(event, Event::Pair(_));
+            let quiet = local || refresh || matches!(event, Event::Load(_));
+            if !quiet {
+                task.ui.busy = true;
+                self.publish(epoch, &task);
+            }
+            let result = if local {
+                let written = task.process(event).await;
+                failed_write |= written.is_err();
+                written
+            } else {
+                if *cancelled.borrow_and_update() != epoch {
+                    continue;
+                }
+                tokio::select! {
+                    biased;
+                    _=cancelled.changed()=>continue,
+                    outcome=task.process(event)=>outcome,
+                }
+            };
+            if epoch != self.epoch.load(Ordering::Acquire) {
+                continue;
+            }
+            task.ui.busy = false;
+            let changed = match result {
+                Ok(v) => v,
+                Err(err) => {
+                    if err.to_string() == "device authorization unavailable" {
+                        self.lock();
+                        continue;
+                    }
+                    let failed_trust = melody_engine::link::trust_error(&err);
+                    let invalid = !pairing && failed_trust;
+                    if pairing && let Some(sdk) = task.sdk.as_mut() {
+                        sdk.cancel_join();
+                    }
+                    let status = match err.to_string().as_str() {
+                        _ if pairing && failed_trust => {
+                            "邀请校验失败，未加入 · Invitation rejected"
+                        }
+                        _ if invalid => "身份或记录异常，已阻断 · Trust check failed",
+                        "incorrect password or damaged database" | "unlock required" => {
+                            "请检查主密码和本机数据 · Check password"
+                        }
+                        "use at least ten characters" => {
+                            "主密码至少 10 个字符 · Use 10 or more characters"
+                        }
+                        "history unavailable" | "cannot link history" => {
+                            "请核对本机 Codex 登录和会话版本 · Check Codex or refresh the list"
+                        }
+                        "missing project" => "找不到项目目录 · Folder not found",
+                        "invitation unavailable" | "invitation expired" | "invalid invitation" => {
+                            "邀请不可用，请重新获取 · Invitation expired"
+                        }
+                        "operation rejected; refresh before retry" => {
+                            "目标或授权已变，已保留原输入 · Refresh required"
+                        }
+                        "untrusted checkpoint" | "manager identity mismatch" => {
+                            "身份或记录异常，已阻断 · Trust check failed"
+                        }
+                        "service did not start" => "服务未启动，请检查端口和权限 · Start failed",
+                        "private network unavailable" => "未找到局域网 · LAN unavailable",
+                        "server confirmation unavailable" => {
+                            "Server 离线，敏感操作已阻止 · Server offline"
+                        }
+                        "already initialized" => "已有同名实例 · Instance already exists",
+                        _ if refresh => "连接中断，正在核对 · Reconnecting",
+                        _ => "操作待核对，请检查连接与权限 · Check connection",
+                    };
+                    let changed = task.ui.state != status || task.ui.online;
+                    task.ui.state = status;
+                    if invalid {
+                        task.ui.trust_failure = true;
+                        task.ui.problem = trust_problem(&err);
+                    }
+                    if refresh || invalid {
+                        task.ui.online = false;
+                    }
+                    changed
+                }
+            };
+            if task
+                .sdk
+                .as_ref()
+                .and_then(|sdk| sdk.access_until())
+                .is_some_and(|deadline| deadline <= now())
+            {
+                self.lock();
+                continue;
+            }
+            if changed || !quiet {
+                task.project_all();
+                self.publish(epoch, &task);
+            }
+        }
     }
     pub fn snapshot(&self) -> Arc<Snapshot> {
         self.frame(0)
@@ -423,12 +489,18 @@ impl Bus {
         let _ = self.queue.send(job);
     }
     pub fn lock(&self) {
+        self.retire(None);
+    }
+    #[cfg(windows)]
+    pub fn prepare_quit(&self) -> bool {
+        let (finished, wait) = std::sync::mpsc::sync_channel(1);
+        self.retire(Some(finished));
+        wait.recv_timeout(Duration::from_secs(2)).unwrap_or(false)
+    }
+    fn retire(&self, finished: Option<std::sync::mpsc::SyncSender<bool>>) {
+        let mut frames = self.view.lock().unwrap();
         let epoch = self.epoch.fetch_add(1, Ordering::AcqRel) + 1;
         self.cancel.send_replace(epoch);
-        let mut frames = self.view.lock().unwrap();
-        if self.epoch.load(Ordering::Acquire) != epoch {
-            return;
-        }
         let revision = frames[&0].revision + 1;
         frames.clear();
         frames.insert(
@@ -440,8 +512,9 @@ impl Bus {
                 ..Default::default()
             }),
         );
-        drop(frames);
-        let _ = self.queue.send(QueuedEvent::system(epoch, Event::Lock));
+        let mut barrier = QueuedEvent::system(epoch, Event::Lock);
+        barrier.finished = finished;
+        let _ = self.queue.send(barrier);
     }
     pub fn touch(&self) {
         self.active.store(now(), Ordering::Release)
@@ -1140,9 +1213,49 @@ mod tests {
                 format!("editor {slot}")
             );
         }
-        task.process(Event::Lock).await?;
-        assert!(task.others.is_empty() && task.sdk.is_none() && task.ui.view.is_none());
+        let (bus, events, cancelled) = Bus::channel(task.ui.clone());
+        bus.publish(0, &task);
+        let days = task.sdk.as_ref().unwrap().days();
+        let first = bus.snapshot();
+        let second = bus.frame(1);
+        let update = |state: &Snapshot, body: &str| {
+            let mut edit = Edit::empty(&state.view.as_ref().unwrap().sessions["same"]);
+            edit.body = body.into();
+            edit.changed = true;
+            Event::Draft("same".into(), edit)
+        };
+        layout.windows[0].sidebar = 345;
+        bus.send(0, &first, Event::Arrange(layout.clone()));
+        bus.send(0, &first, update(&first, "last input"));
+        bus.send(1, &second, update(&second, "secondary input"));
+        bus.send(1, &first, update(&first, "wrong window"));
+        bus.send(
+            0,
+            &first,
+            Event::Submit(Action::Read {
+                session: "same".into(),
+                seq: 1,
+            }),
+        );
+        bus.send(0, &first, Event::CacheDays(days + 1));
+        let (sent, done) = std::sync::mpsc::sync_channel(1);
+        bus.retire(Some(sent));
+        bus.send(0, &first, update(&first, "stale"));
+        assert!(!bus.snapshot().unlocked && bus.frame(1).view.is_none());
+        tokio::select! {
+            _=bus.run(task, events, cancelled)=>anyhow::bail!("worker stopped"),
+            saved=tokio::task::spawn_blocking(move || done.recv_timeout(Duration::from_secs(2)))=>ensure!(saved??),
+        }
+        assert!(!bus.snapshot().unlocked && bus.frame(1).view.is_none());
+        let mut task = Worker::new(root.path().into());
         task.process(Event::Unlock(secret)).await?;
+        let sdk = task.sdk.as_mut().unwrap();
+        assert_eq!(sdk.days(), days);
+        for (tab, expected) in tabs.iter().zip(["last input", "secondary input"]) {
+            sdk.focus(&tab.space)?;
+            assert_eq!(sdk.draft("same")?.body, expected);
+            assert!(sdk.current()?.outbox.is_empty());
+        }
         assert_eq!(*task.ui.layout, layout);
         task.sdk
             .as_mut()
@@ -1155,6 +1268,33 @@ mod tests {
         assert!(restored.windows[1].positions.is_empty());
         Ok(())
     }
+    #[cfg(windows)]
+    #[tokio::test]
+    async fn quit_keeps_the_screen_locked_if_a_local_write_fails() -> Result<()> {
+        let root = tempfile::tempdir()?;
+        let mut task = Worker::new(root.path().into());
+        task.process(Event::Unlock(Zeroizing::new(melody_engine::domain::id())))
+            .await?;
+        task.project_all();
+        let (bus, events, cancelled) = Bus::channel(task.ui.clone());
+        let edit = Edit {
+            body: "discarded".into(),
+            target: Default::default(),
+            changed: true,
+        };
+        bus.send(0, &bus.snapshot(), Event::Draft("missing".into(), edit));
+        let bus = Arc::new(bus);
+        let close = bus.clone();
+        let on_quit = tokio::task::spawn_blocking(move || close.prepare_quit());
+        tokio::select! {
+            _=bus.run(task,events,cancelled)=>anyhow::bail!("worker stopped"),
+            result=on_quit=>ensure!(!result?),
+        }
+        let locked = bus.snapshot();
+        assert!(!locked.unlocked && locked.view.is_none() && locked.local.is_empty());
+        assert!(locked.state.contains("not be saved"));
+        Ok(())
+    }
     #[test]
     fn pending_ui_actions_are_bound_to_the_rendered_generation_and_space() {
         let v = View::empty("Example");
@@ -1165,6 +1305,23 @@ mod tests {
             ..Default::default()
         };
         let queued = QueuedEvent::for_view(&snapshot, Event::Invite);
+        assert!(!queued.local_write());
+        assert!(!QueuedEvent::for_view(&snapshot, Event::Retry).local_write());
+        assert!(
+            !QueuedEvent::for_view(
+                &snapshot,
+                Event::Allow(
+                    Candidate {
+                        id: String::new(),
+                        name: String::new(),
+                        request: String::new(),
+                        expires: 0
+                    },
+                    None
+                )
+            )
+            .local_write()
+        );
         assert!(queued.current(2, Some(&key)));
         assert!(!queued.current(3, Some(&key)));
         assert!(!queued.current(2, None));

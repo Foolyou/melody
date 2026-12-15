@@ -311,6 +311,8 @@ impl Ui {
         if !self.bus.snapshot().unlocked {
             return;
         }
+        #[cfg(windows)]
+        desktop::save();
         self.bus.lock();
         self.tabs.set(vec![]);
         self.pending.set(None);

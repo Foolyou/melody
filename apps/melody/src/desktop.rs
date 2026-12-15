@@ -102,6 +102,24 @@ fn member(slot: u8) -> Option<Member> {
     windows().with_untracked(|all| all.live.get(&slot).cloned())
 }
 
+fn quit() {
+    save();
+    if let Some(main) = member(0)
+        && !main.ui.bus.prepare_quit()
+    {
+        main.ui.alert.set(
+            main.ui
+                .t(
+                    "无法确认本机改动已保存，请解锁后核对。",
+                    "Could not confirm local changes. Unlock to review.",
+                )
+                .into(),
+        );
+        show_main();
+        return;
+    }
+    native::quit();
+}
 fn close(a: Ui, reason: CloseReason) {
     let Some(win) = member(a.slot) else {
         return;
@@ -117,8 +135,7 @@ fn close(a: Ui, reason: CloseReason) {
             .any(|w| w.handle.state().is_some_and(|s| s.visible || s.minimized))
     });
     if !visible && (windows().with_untracked(|all| all.exit_on_close) || !tray_ready()) {
-        save();
-        native::quit();
+        quit();
     } else if a.slot == 0 || !visible {
         save();
         win.handle.hide();
@@ -161,7 +178,7 @@ fn collect(a: Ui) -> Pane {
     pane
 }
 
-fn save() {
+pub(super) fn save() {
     let registry = windows();
     let Some(primary) = member(0) else {
         return;
@@ -439,10 +456,7 @@ pub(super) fn mount(a: Ui) {
                         MenuItem::new(a.t("锁定全部窗口", "Lock all windows"))
                             .on_select(move || a.lock()),
                         MenuItem::new(a.t("退出界面，保留服务", "Quit app, keep services"))
-                            .on_select(|| {
-                                save();
-                                native::quit();
-                            }),
+                            .on_select(quit),
                     ])
                     .on_click(|_| show_main()),
             );
@@ -582,7 +596,7 @@ pub(super) fn preferences(a: Ui) -> View {
                 save();
             })
         }))
-        .child(link(a.t("退出界面，保留服务","Quit app, keep services"),||{save();native::quit();}))
+        .child(link(a.t("退出界面，保留服务","Quit app, keep services"),quit))
 }
 pub(super) fn message_menu(a: Ui, row: View, session: String, message: String) -> View {
     row.on_context_menu(move |e: &nsh_core::ContextMenuEvent| {
