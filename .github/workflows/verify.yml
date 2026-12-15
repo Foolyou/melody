@@ -111,7 +111,8 @@ jobs:
         run: |
           rustc -Vv
           rustup target add aarch64-linux-android x86_64-linux-android
-          "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --install 'ndk;27.1.12297006' 'platforms;android-35' 'build-tools;35.0.0'
+          "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --install 'platforms;android-35' 'build-tools;35.0.0'
+          bash scripts/install-ndk-android.sh
           cd "$RUNNER_TEMP"
           curl --fail --location --retry 3 -o nsh.tar.gz https://github.com/longbridge/nsh/releases/download/v0.9.0/nsh-linux-x86_64.tar.gz
           echo 'd6fd87bed647299bafbe81da9b1f5d65a035e4c8af420a237c285cbd632cd200  nsh.tar.gz' | sha256sum --check

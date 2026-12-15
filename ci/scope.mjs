@@ -27,7 +27,7 @@ export function classify(raw) {
     if (/^(?:README\.md|AGENTS\.md|\.github\/pull_request_template\.md|docs\/.+\.md|docs\/icons\/[^/]+\.(png|svg))$/.test(file)) continue
     if (/^(packaging\/windows\/|scripts\/(?:package|build-crypto|test-install)-windows\.ps1$)/.test(file)) {
       required.add('windows')
-    } else if (/^scripts\/(?:package-android\.ps1|build-crypto-android\.(?:ps1|sh))$/.test(file)) {
+    } else if (/^scripts\/(?:package-android\.ps1|build-crypto-android\.(?:ps1|sh)|install-ndk-android\.sh)$/.test(file)) {
       required.add('android')
     } else {
       return names

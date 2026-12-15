@@ -19,6 +19,7 @@ test('input scope follows both sides of renames and includes deletions', () => {
   assert.deepEqual(classify(changes('C099','docs/old.md','new.config')), all)
   assert.deepEqual(classify(changes('M','README.md','A','unknown.md')), all)
   assert.deepEqual(classify(changes('M','docs/one.md','D','scripts/package-android.ps1')), ['android'])
+  assert.deepEqual(classify(changes('A','scripts/install-ndk-android.sh')), ['android'])
   assert.deepEqual(classify(changes('R100','a.md')), all)
   assert.deepEqual(classify(''), all)
 })
