@@ -1,7 +1,7 @@
 use crate::{
     domain::*,
     link::{Candidate, Client, Invitation, Link, Reply, Request},
-    replica::{Probe, Update},
+    replica::{Packet, Probe, Update},
     security::Device,
     store::Store,
     transport::{now, random},
@@ -69,8 +69,23 @@ pub struct Sdk {
     pub device: Arc<Device>,
     pub book: Notebook,
     clients: BTreeMap<String, Client>,
+    background: BTreeMap<String, Watch>,
     join: Option<PendingJoin>,
     days: u64,
+}
+type Fetch = tokio::task::JoinHandle<(Client, u64, Result<Packet>)>;
+#[derive(Default)]
+struct Watch {
+    active: Option<Fetch>,
+    next: u64,
+    available: bool,
+}
+impl Drop for Watch {
+    fn drop(&mut self) {
+        if let Some(handle) = self.active.take() {
+            handle.abort();
+        }
+    }
 }
 fn cached(id: &str) -> String {
     format!("space/{id}")
@@ -139,6 +154,7 @@ impl Sdk {
             device,
             book,
             clients,
+            background: Default::default(),
             join: None,
             days,
         };
@@ -171,6 +187,7 @@ impl Sdk {
     fn remove_access(&mut self, key: &str) -> Result<()> {
         let cache = self.book.spaces.remove(key).context("unknown space")?;
         self.clients.remove(key);
+        self.background.remove(key);
         if self.book.selected == key {
             self.book.selected = self.book.spaces.keys().next().cloned().unwrap_or_default();
         }
@@ -216,6 +233,7 @@ impl Sdk {
             .context("unknown space")?
             .view
             .grant(&self.id(), now())?;
+        self.background.remove(space);
         self.book.selected = space.into();
         self.persist()
     }
@@ -275,6 +293,7 @@ impl Sdk {
         ensure!(days <= 36500, "invalid range");
         self.store.set("days", &days)?;
         self.days = days;
+        self.background.clear();
         let cutoff = self.cutoff();
         for cache in self.book.spaces.values_mut() {
             cache.view.trim_cache(cutoff);
@@ -457,6 +476,92 @@ impl Sdk {
         self.sync(true).await?;
         Ok(())
     }
+    pub fn verified(&self, key: &str) -> bool {
+        self.background
+            .get(key)
+            .is_some_and(|watch| watch.available)
+    }
+    pub fn blocked(&self, key: &str) -> bool {
+        self.clients.get(key).is_some_and(Client::blocked)
+    }
+    pub async fn follow_others(&mut self) -> Result<bool> {
+        let mut changed = false;
+        let at = now();
+        let cutoff = self.cutoff();
+        let ids: Vec<_> = self
+            .book
+            .spaces
+            .keys()
+            .filter(|k| **k != self.book.selected)
+            .cloned()
+            .collect();
+        for key in ids {
+            let watch = self.background.entry(key.clone()).or_default();
+            if let Some(handle) = &watch.active {
+                if !handle.is_finished() {
+                    continue;
+                }
+                let handle = watch.active.take().unwrap();
+                let previous = watch.available;
+                watch.available = false;
+                watch.next = at + 3;
+                if let Ok((client, from, packet)) = handle.await {
+                    self.clients.insert(key.clone(), client);
+                    let result = packet
+                        .and_then(|p| {
+                            if from != cutoff && !matches!(p, Packet::Revoked) {
+                                anyhow::bail!("history window changed");
+                            }
+                            p.open(self.book.spaces.get(&key).map(|c| &c.view))
+                        })
+                        .and_then(|update| self.apply_update(&key, cutoff, update));
+                    match result {
+                        Ok(updated) => {
+                            changed |= updated || !previous;
+                            if let Some(watch) = self.background.get_mut(&key) {
+                                watch.available = true;
+                            }
+                        }
+                        Err(_) if !self.book.spaces.contains_key(&key) => changed = true,
+                        Err(err) if crate::link::trust_error(&err) => {
+                            if let Some(client) = self.clients.get_mut(&key) {
+                                client.fail(&err);
+                            }
+                            changed = true;
+                        }
+                        Err(_) => changed |= previous,
+                    }
+                } else {
+                    changed |= previous;
+                }
+                continue;
+            }
+            if watch.next > at || self.blocked(&key) {
+                continue;
+            }
+            let c = self.book.spaces.get(&key).context("unknown space")?;
+            let actor = self.id();
+            c.view.grant(&actor, at)?;
+            let mut probe = Probe::start(cutoff);
+            probe.since = c.view.revision;
+            probe.epoch = c.view.epoch;
+            if c.history_from == cutoff {
+                probe.previous.clone_from(&c.checkpoint);
+            }
+            let mut peer = self
+                .clients
+                .insert(
+                    key.clone(),
+                    Client::new(c.link.clone(), self.device.clone()),
+                )
+                .context("unknown space")?;
+            self.background.get_mut(&key).unwrap().active = Some(tokio::spawn(async move {
+                let answer = Box::pin(peer.receive(probe, &actor)).await;
+                (peer, cutoff, answer)
+            }));
+        }
+        Ok(changed)
+    }
     pub async fn sync(&mut self, full: bool) -> Result<bool> {
         let key = self.book.selected.clone();
         self.sync_space(&key, full).await
@@ -472,6 +577,7 @@ impl Sdk {
             self.remove_access(key)?;
             anyhow::bail!("device authorization unavailable");
         }
+        self.background.remove(key);
         let cutoff = self.cutoff();
         let peer = self.clients.get_mut(key).context("unknown space")?;
         let cache = self.book.spaces.get(key).context("unknown space")?;
@@ -482,6 +588,18 @@ impl Sdk {
             probe.previous.clone_from(&cache.checkpoint);
         }
         let answer = Box::pin(peer.fetch(probe, &actor, Some(&cache.view))).await?;
+        let result = self.apply_update(key, cutoff, answer);
+        if let Err(err) = &result
+            && crate::link::trust_error(err)
+            && let Some(client) = self.clients.get_mut(key)
+        {
+            client.fail(err);
+        }
+        result
+    }
+    fn apply_update(&mut self, key: &str, cutoff: u64, answer: Update) -> Result<bool> {
+        let actor = self.id();
+        let cache = self.book.spaces.get(key).context("unknown space")?;
         match answer {
             Update::Received(state) => {
                 let crate::replica::Verified {
@@ -493,7 +611,11 @@ impl Sdk {
                     && cache.history_from == cutoff
                     && !cache.checkpoint.is_empty()
                 {
-                    ensure!(cache.checkpoint == root, "untrusted checkpoint");
+                    ensure!(
+                        cache.checkpoint == root
+                            || crate::replica::root_matches(&view, &cache.checkpoint)?,
+                        "untrusted checkpoint"
+                    );
                 }
                 let deleted: Vec<_> = cache
                     .view

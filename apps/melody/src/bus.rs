@@ -50,9 +50,33 @@ pub enum Event {
     Startup(&'static str, bool),
     Refresh,
 }
+#[derive(Clone)]
+pub struct Waiting {
+    pub id: String,
+    pub title: String,
+    pub state: melody_engine::domain::State,
+    pub project: String,
+    pub node: String,
+}
+#[derive(Clone)]
+pub struct Space {
+    pub id: String,
+    pub label: String,
+    pub trusted: bool,
+    pub verified: bool,
+    pub waiting: Vec<Waiting>,
+    pub requests: usize,
+    pub titles: BTreeMap<String, String>,
+}
+impl Space {
+    pub fn count(&self) -> usize {
+        self.waiting.len() + self.requests
+    }
+}
 #[derive(Default, Clone)]
 pub struct Snapshot {
     pub revision: u64,
+    generation: u64,
     pub exists: bool,
     pub unlocked: bool,
     access_until: Option<u64>,
@@ -62,7 +86,7 @@ pub struct Snapshot {
     pub state: &'static str,
     pub route: String,
     pub view: Option<Arc<View>>,
-    pub spaces: Vec<(String, String, usize)>,
+    pub spaces: Vec<Space>,
     pub device: String,
     pub invite: Option<(Zeroizing<String>, u64)>,
     pub pending: Vec<Candidate>,
@@ -82,14 +106,86 @@ pub struct Snapshot {
     pub uncertain: usize,
     pub rejected: usize,
     pub trust_failure: bool,
+    pub problem: &'static str,
     pub local: BTreeMap<String, Edit>,
     pub loaded: Option<(String, String)>,
     pub sent: Option<(String, String, String)>,
     pub created: Option<String>,
 }
+fn checksum_label(id: &str) -> String {
+    melody_engine::domain::checksum(id.as_bytes())
+        .chars()
+        .take(5)
+        .collect()
+}
+impl Snapshot {
+    pub fn label(&self, id: &str) -> String {
+        self.spaces
+            .iter()
+            .find(|s| s.id == id)
+            .map(|s| s.label.clone())
+            .unwrap_or_default()
+    }
+    pub fn count(&self) -> usize {
+        self.spaces.iter().map(Space::count).sum()
+    }
+}
+fn trust_problem(err: &anyhow::Error) -> &'static str {
+    for cause in err.chain() {
+        let kind = cause.to_string().to_lowercase();
+        if kind.contains("certificate") {
+            return "TLS";
+        }
+        if kind.contains("checkpoint") {
+            return "Snapshot";
+        }
+        if kind.contains("unconfirmed or rejected response") {
+            return "Response";
+        }
+        if kind.contains("welcome") {
+            return "Handshake";
+        }
+        if kind.contains("signature") {
+            return "Signature";
+        }
+        if kind.contains("ipc") {
+            return "IPC";
+        }
+        if kind.contains("identity mismatch") {
+            return "Identity";
+        }
+    }
+    "Channel"
+}
+struct QueuedEvent {
+    generation: u64,
+    space: Option<String>,
+    event: Event,
+}
+impl QueuedEvent {
+    fn system(generation: u64, event: Event) -> Self {
+        Self {
+            generation,
+            event,
+            space: None,
+        }
+    }
+    fn for_view(snapshot: &Snapshot, event: Event) -> Self {
+        Self {
+            generation: snapshot.generation,
+            space: snapshot.view.as_ref().map(|v| v.id.clone()),
+            event,
+        }
+    }
+    fn current(&self, generation: u64, space: Option<&str>) -> bool {
+        self.generation == generation
+            && (matches!(self.event, Event::Lock | Event::Refresh)
+                || self.space.as_deref() == space)
+    }
+}
 pub struct Bus {
     view: Mutex<Arc<Snapshot>>,
-    queue: UnboundedSender<(u64, Event)>,
+    queue: UnboundedSender<QueuedEvent>,
     epoch: AtomicU64,
     active: AtomicU64,
     cancel: tokio::sync::watch::Sender<u64>,
@@ -98,7 +194,7 @@ impl Bus {
     pub fn init(base: PathBuf) -> &'static Self {
         static INSTANCE: OnceLock<Bus> = OnceLock::new();
         INSTANCE.get_or_init(|| {
-            let (tx, mut rx) = unbounded_channel::<(u64, Event)>();
+            let (tx, mut rx) = unbounded_channel::<QueuedEvent>();
             let mut task = Worker::new(base);
             let initial = task.ui.clone();
             let (cancel,mut cancelled)=tokio::sync::watch::channel(0u64);
@@ -119,7 +215,7 @@ impl Bus {
                                 if let Some(bus)=INSTANCE.get() {
                                     let s=bus.snapshot();
                                     if s.unlocked && (s.access_until.is_some_and(|t|t<=now()) || crate::privacy::screen_locked()){
-                                        bus.send(Event::Lock);
+                                        bus.lock();
                                     }
                                 }
                             }
@@ -130,15 +226,16 @@ impl Bus {
                             let event = tokio::select! {
                                 biased;
                                 msg=rx.recv()=>msg,
-                                _=tokio::time::sleep_until(next_refresh)=>Some((epoch,Event::Refresh))
+                                _=tokio::time::sleep_until(next_refresh)=>Some(QueuedEvent::system(epoch,Event::Refresh))
                             };
-                            let Some((generation, event)) = event else {
+                            let Some(queued) = event else {
                                 break;
                             };
                             let Some(bus) = INSTANCE.get() else { continue };
-                            if generation != bus.epoch.load(Ordering::Acquire) {
+                            if !queued.current(bus.epoch.load(Ordering::Acquire),task.sdk.as_ref().map(|s|s.book.selected.as_str()).filter(|s|!s.is_empty())) {
                                 continue;
                             }
+                            let QueuedEvent { generation, event, .. } = queued;
                             if generation != epoch {
                                 task.reset();
                                 epoch = generation;
@@ -149,6 +246,7 @@ impl Bus {
                                 if task.sdk.is_none(){ continue; }
                             }
                             let refresh = matches!(event, Event::Refresh);
+                            let pairing = matches!(event, Event::Pair(_));
                             let quiet = matches!(
                                 event,
                                 Event::Refresh | Event::Draft(..) | Event::Load(..)
@@ -172,11 +270,14 @@ impl Bus {
                                 Ok(v) => v,
                                 Err(err) => {
                                     if err.to_string()=="device authorization unavailable" {
-                                        bus.send(Event::Lock);
+                                        bus.lock();
                                         continue;
                                     }
-                                    let invalid = melody_engine::link::trust_error(&err);
+                                    let failed_trust = melody_engine::link::trust_error(&err);
+                                    let invalid = !pairing && failed_trust;
+                                    if pairing && let Some(sdk)=task.sdk.as_mut() { sdk.cancel_join(); }
                                     let status = match err.to_string().as_str() {
+                                        _ if pairing && failed_trust => "邀请校验失败，未加入 · Invitation rejected",
                                         _ if invalid => "身份或记录异常，已阻断 · Trust check failed",
                                         "incorrect password or damaged database"
                                         | "unlock required" => {
@@ -215,14 +316,14 @@ impl Bus {
                                     };
                                     let changed = task.ui.state != status || task.ui.online;
                                     task.ui.state = status;
-                                    if invalid { task.ui.trust_failure = true; }
+                                    if invalid { task.ui.trust_failure=true; task.ui.problem=trust_problem(&err); }
                                     if refresh || invalid {
                                         task.ui.online = false;
                                     }
                                     changed
                                 }
                             };
-                            if task.sdk.as_ref().and_then(|sdk|sdk.access_until()).is_some_and(|deadline|deadline<=now()) {bus.send(Event::Lock);continue;}
+                            if task.sdk.as_ref().and_then(|sdk|sdk.access_until()).is_some_and(|deadline|deadline<=now()) {bus.lock();continue;}
                             if changed || !quiet {
                                 task.project();
                                 bus.publish(epoch, &mut task.ui);
@@ -247,25 +348,25 @@ impl Bus {
         let mut old = self.view.lock().unwrap();
         if self.epoch.load(Ordering::Acquire) == epoch {
             model.revision = old.revision + 1;
+            model.generation = epoch;
             *old = Arc::new(model.clone());
         }
     }
-    pub fn send(&self, event: Event) {
+    pub fn send(&self, snapshot: &Snapshot, event: Event) {
         self.touch();
-        if matches!(event, Event::Lock) {
-            let epoch = self.epoch.fetch_add(1, Ordering::AcqRel) + 1;
-            self.cancel.send_replace(epoch);
-            self.publish(
-                epoch,
-                &mut Snapshot {
-                    exists: true,
-                    ..Default::default()
-                },
-            );
-            let _ = self.queue.send((epoch, Event::Lock));
-            return;
-        }
-        let _ = self.queue.send((self.epoch.load(Ordering::Acquire), event));
+        let _ = self.queue.send(QueuedEvent::for_view(snapshot, event));
+    }
+    pub fn lock(&self) {
+        let epoch = self.epoch.fetch_add(1, Ordering::AcqRel) + 1;
+        self.cancel.send_replace(epoch);
+        self.publish(
+            epoch,
+            &mut Snapshot {
+                exists: true,
+                ..Default::default()
+            },
+        );
+        let _ = self.queue.send(QueuedEvent::system(epoch, Event::Lock));
     }
     pub fn touch(&self) {
         self.active.store(now(), Ordering::Release)
@@ -281,7 +382,6 @@ struct Worker {
     base: PathBuf,
     #[cfg(windows)]
     last_check: u64,
-    slow_tick: u64,
     last_delivery: u64,
     earlier: Option<View>,
     due: BTreeMap<String, std::time::Instant>,
@@ -298,7 +398,6 @@ impl Worker {
             base,
             #[cfg(windows)]
             last_check: 0,
-            slow_tick: 0,
             last_delivery: 0,
             earlier: None,
             due: BTreeMap::new(),
@@ -309,6 +408,20 @@ impl Worker {
     }
     fn project(&mut self) {
         if let Some(sdk) = self.sdk.as_ref() {
+            if self.ui.view.as_ref().map(|v| &v.id) != Some(&sdk.book.selected) {
+                self.earlier = None;
+                self.ui.invite = None;
+                self.ui.local.clear();
+                self.ui.loaded = None;
+                self.ui.created = None;
+                self.ui.sent = None;
+                self.due.clear();
+                self.last_delivery = 0;
+                #[cfg(windows)]
+                {
+                    self.ui.discovered = None;
+                }
+            }
             self.ui.unlocked = true;
             self.ui.access_until = sdk.access_until();
             self.ui.cache_days = sdk.days();
@@ -320,12 +433,69 @@ impl Worker {
                 .book
                 .spaces
                 .values()
-                .map(|c| {
-                    (
-                        c.view.id.clone(),
-                        c.view.name.clone(),
-                        c.view.ordered(true).len(),
-                    )
+                .filter_map(|cache| {
+                    let v = &cache.view;
+                    let permission = v.grant(&self.ui.device, now()).ok()?;
+                    let active = v.id == sdk.book.selected;
+                    let trusted = !sdk.blocked(&v.id) && (!active || !self.ui.trust_failure);
+                    let verified = trusted
+                        && if active {
+                            self.ui.online
+                        } else {
+                            sdk.verified(&v.id)
+                        };
+                    let conflict = sdk
+                        .book
+                        .spaces
+                        .values()
+                        .filter(|other| other.view.name == v.name)
+                        .count()
+                        > 1;
+                    let label = if conflict {
+                        let project = v
+                            .projects
+                            .values()
+                            .filter(|p| permission.may_project(&p.id))
+                            .map(|p| p.name.as_str())
+                            .min();
+                        let short = checksum_label(&v.id);
+                        format!("{} · {}", project.unwrap_or(&v.name), short)
+                    } else {
+                        v.name.clone()
+                    };
+                    let waiting = v
+                        .ordered(true)
+                        .into_iter()
+                        .filter(|s| permission.allows(s))
+                        .filter_map(|s| {
+                            Some(Waiting {
+                                id: s.id.clone(),
+                                title: s.title.clone(),
+                                state: s.state,
+                                project: v.projects.get(&s.project)?.name.clone(),
+                                node: v.nodes.get(&s.node)?.name.clone(),
+                            })
+                        })
+                        .collect();
+                    let titles = v
+                        .sessions
+                        .values()
+                        .filter(|s| permission.allows(s))
+                        .map(|s| (s.id.clone(), s.title.clone()))
+                        .collect();
+                    Some(Space {
+                        id: v.id.clone(),
+                        label,
+                        trusted,
+                        verified,
+                        waiting,
+                        titles,
+                        requests: if permission.admin() {
+                            cache.pending.len()
+                        } else {
+                            0
+                        },
+                    })
                 })
                 .collect();
             if let Ok(c) = sdk.current() {
@@ -467,6 +637,12 @@ impl Worker {
                 let done = sdk
                     .begin_join(&code, if cfg!(windows) { "Windows" } else { "Android" })
                     .await?;
+                if done {
+                    self.ui.trust_failure = false;
+                    self.ui.problem = "";
+                    self.ui.online = true;
+                    self.ui.invite = None;
+                }
                 self.ui.state = if done {
                     "已连接 · Joined"
                 } else {
@@ -498,21 +674,11 @@ impl Worker {
                 self.ui.state = "已处理 · Updated";
             }
             Event::Choose(id) => {
-                self.earlier = None;
                 sdk.select(&id)?;
-                #[cfg(windows)]
-                {
-                    self.ui.discovered = None;
-                }
-                self.ui.invite = None;
-                self.ui.local.clear();
-                self.ui.loaded = None;
-                self.due.clear();
                 self.ui.online = false;
-                self.ui.trust_failure = false;
-                self.last_delivery = 0;
-                self.ui.created = None;
-                self.ui.sent = None;
+                self.ui.trust_failure = sdk.blocked(&id);
+                self.ui.problem = if self.ui.trust_failure { "Channel" } else { "" };
+                self.ui.state = "";
             }
             Event::Submit(a) => {
                 let local = a.may_queue() && !self.ui.online;
@@ -618,9 +784,30 @@ impl Worker {
                     self.ui.server = server;
                     self.last_check = now();
                 }
-                if sdk.joining() && sdk.poll_join().await? {
-                    self.ui.state = "已连接 · Joined";
-                    changed = true;
+                changed |= sdk.follow_others().await?;
+                if sdk.joining() {
+                    match sdk.poll_join().await {
+                        Ok(true) => {
+                            self.ui.online = true;
+                            self.ui.trust_failure = false;
+                            self.ui.problem = "";
+                            self.ui.state = "已连接 · Joined";
+                            changed = true;
+                        }
+                        Ok(false) => {}
+                        Err(err) => {
+                            let notice = if melody_engine::link::trust_error(&err) {
+                                sdk.cancel_join();
+                                "邀请校验失败，未加入 · Invitation rejected"
+                            } else if !sdk.joining() {
+                                "邀请不可用，请重新获取 · Invitation expired"
+                            } else {
+                                "正在重新核对邀请 · Checking invitation"
+                            };
+                            changed |= self.ui.state != notice;
+                            self.ui.state = notice;
+                        }
+                    }
                 }
                 if sdk.current().is_ok() {
                     if self.ui.trust_failure {
@@ -684,24 +871,32 @@ impl Worker {
                             changed = true;
                         }
                     }
-                    if now() > self.slow_tick + 8 {
-                        self.slow_tick = now();
-                        let others: Vec<_> = sdk
-                            .book
-                            .spaces
-                            .keys()
-                            .filter(|id| *id != &sdk.book.selected)
-                            .cloned()
-                            .collect();
-                        for id in others {
-                            let update = sdk.sync_space(&id, false).await;
-                            changed |=
-                                update.unwrap_or(false) || !sdk.book.spaces.contains_key(&id);
-                        }
-                    }
                 }
             }
         }
         Ok(changed)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn pending_ui_actions_are_bound_to_the_rendered_generation_and_space() {
+        let v = View::empty("Example");
+        let key = v.id.clone();
+        let snapshot = Snapshot {
+            generation: 2,
+            view: Some(Arc::new(v)),
+            ..Default::default()
+        };
+        let queued = QueuedEvent::for_view(&snapshot, Event::Invite);
+        assert!(queued.current(2, Some(&key)));
+        assert!(!queued.current(3, Some(&key)));
+        assert!(!queued.current(2, None));
+        assert!(!queued.current(2, Some("another")));
+        assert!(!QueuedEvent::system(2, Event::Refresh).current(3, Some(&key)));
+        assert!(QueuedEvent::system(3, Event::Lock).current(3, Some("another")));
     }
 }

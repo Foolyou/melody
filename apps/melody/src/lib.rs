@@ -43,6 +43,11 @@ enum Page {
     Find,
     Plans,
 }
+#[derive(Clone, PartialEq, Eq)]
+struct Destination {
+    space: String,
+    session: String,
+}
 #[derive(Clone, Copy)]
 struct Ui {
     bus: &'static Bus,
@@ -50,7 +55,9 @@ struct Ui {
     page: Signal<Page>,
     zh: Signal<bool>,
     selected: Signal<String>,
-    tabs: Signal<Vec<String>>,
+    tabs: Signal<Vec<Destination>>,
+    pending: Signal<Option<Destination>>,
+    timeline: Signal<bool>,
     split: Signal<String>,
     side: Signal<f32>,
     message: Signal<String>,
@@ -74,7 +81,7 @@ impl Ui {
     fn send(self, event: Event) {
         self.alert.set(String::new());
         self.confirmation.set(String::new());
-        self.bus.send(event);
+        self.status.with_untracked(|s| self.bus.send(s, event));
     }
     fn edit(self, id: &str, text: String, target: Option<Target>) {
         self.bus.touch();
@@ -103,15 +110,44 @@ impl Ui {
             },
         ));
     }
+    fn follow(self, target: Destination) {
+        if self
+            .status
+            .with_untracked(|s| s.view.as_ref().is_some_and(|v| v.id == target.space))
+        {
+            if target.session.is_empty() {
+                self.go(Page::Manage);
+            } else {
+                self.open(&target.session);
+            }
+        } else {
+            self.pending.set(Some(target.clone()));
+            self.send(Event::Choose(target.space));
+        }
+    }
     fn open(self, id: &str) {
         self.bus.touch();
+        let Some(space) = self
+            .bus
+            .snapshot()
+            .view
+            .as_ref()
+            .filter(|v| v.sessions.contains_key(id))
+            .map(|v| v.id.clone())
+        else {
+            return;
+        };
+        let key = Destination {
+            space,
+            session: id.into(),
+        };
         self.selected.set(id.to_owned());
         self.page.set(Page::Workspace);
         self.message.set(String::new());
         self.anchor.set(None);
         self.tabs.update(|items| {
-            if !items.iter().any(|s| s == id) {
-                items.push(id.to_owned());
+            if !items.contains(&key) {
+                items.push(key);
             }
         });
         self.send(Event::Load(id.into()));
@@ -163,14 +199,15 @@ impl Ui {
         }
         self.anchor.set(None);
         self.scanner.set(0);
-        self.tabs.set(Vec::new());
         self.page.set(Page::Workspace);
     }
     fn lock(self) {
         if !self.bus.snapshot().unlocked {
             return;
         }
-        self.bus.send(Event::Lock);
+        self.bus.lock();
+        self.tabs.set(vec![]);
+        self.pending.set(None);
         self.erase();
         self.status.set(self.bus.snapshot());
     }
@@ -195,21 +232,42 @@ impl Ui {
         if last.revision == next.revision {
             return;
         }
-        if (!next.unlocked && last.unlocked)
-            || next.view.as_ref().map(|v| &v.id) != last.view.as_ref().map(|v| &v.id)
-        {
+        let switched = next.view.as_ref().map(|v| &v.id) != last.view.as_ref().map(|v| &v.id);
+        if !next.unlocked {
+            self.tabs.set(vec![]);
+            self.pending.set(None);
+        } else if self.tabs.with_untracked(|tabs| {
+            tabs.iter().any(|target| {
+                !next.spaces.iter().any(|space| {
+                    space.id == target.space && space.titles.contains_key(&target.session)
+                })
+            })
+        }) {
+            self.tabs.update(|tabs| {
+                tabs.retain(|target| {
+                    next.spaces.iter().any(|space| {
+                        space.id == target.space && space.titles.contains_key(&target.session)
+                    })
+                })
+            });
+        }
+        if (!next.unlocked && last.unlocked) || switched {
             self.erase();
+        }
+        if switched && let Some(target) = self.pending.get_untracked() {
+            self.pending.set(None);
+            if next.view.as_ref().is_some_and(|v| v.id == target.space) {
+                self.status.set(next);
+                self.follow(target);
+                return;
+            }
         }
         if next.unlocked && !last.unlocked {
             self.pin.set(String::new());
             self.confirm.set(String::new());
             self.page.set(if next.view.is_none() {
                 Page::Setup
-            } else if next
-                .view
-                .as_ref()
-                .is_some_and(|v| !v.ordered(true).is_empty())
-            {
+            } else if next.count() > 0 {
                 Page::Inbox
             } else {
                 Page::Workspace
@@ -236,7 +294,9 @@ impl Ui {
         if next.created != last.created
             && let Some(s) = &next.created
         {
+            self.status.set(next.clone());
             self.open(s);
+            return;
         }
         self.status.set(next);
     }
@@ -263,7 +323,19 @@ fn surface(start: Option<String>) -> impl IntoElement {
         page: signal(Page::Workspace),
         zh: signal(locale().language() == "zh"),
         selected: signal(start.clone().unwrap_or_default()),
-        tabs: signal(start.into_iter().collect()),
+        tabs: signal(
+            start
+                .into_iter()
+                .filter_map(|session| {
+                    bus.snapshot().view.as_ref().map(|v| Destination {
+                        space: v.id.clone(),
+                        session,
+                    })
+                })
+                .collect(),
+        ),
+        pending: signal(None),
+        timeline: signal(false),
         split: signal(String::new()),
         side: signal(286.),
         message: signal(String::new()),

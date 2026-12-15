@@ -13,7 +13,7 @@ pub(super) fn sidebar(a: Ui) -> View {
             } else {
                 content = content
                     .child(tab(
-                        &format!("{}   {}", a.t("收件箱", "Inbox"), v.ordered(true).len()),
+                        &format!("{}   {}", a.t("收件箱", "Inbox"), s.count()),
                         a.page.get() == Page::Inbox,
                         move || a.go(Page::Inbox),
                     ))
@@ -36,11 +36,23 @@ pub(super) fn sidebar(a: Ui) -> View {
 }
 fn spaces(a: Ui, s: &Snapshot) -> View {
     let mut result = view().gap_1();
-    for (key, name, n) in &s.spaces {
-        let id = key.clone();
+    for space in &s.spaces {
+        let id = space.id.clone();
         let selected = s.view.as_ref().is_some_and(|v| v.id == id);
-        result = result.child(tab(&format!("{}  ·  {}", name, n), selected, move || {
-            a.send(Event::Choose(id.clone()))
+        let mut label = space.label.clone();
+        if space.count() > 0 {
+            label.push_str(&format!("  ·  {}", space.count()));
+        }
+        if !space.trusted {
+            label.push_str(a.t("  ·  已阻断", "  ·  Blocked"));
+        } else if !space.verified && !selected {
+            label.push_str(a.t("  ·  待核对", "  ·  Checking"));
+        }
+        result = result.child(tab(&label, selected, move || {
+            if !selected {
+                a.pending.set(None);
+                a.send(Event::Choose(id.clone()));
+            }
         }));
     }
     result
@@ -93,7 +105,19 @@ fn session_row(a: Ui, s: &Session, project: &str) -> View {
     })
 }
 fn grouped(a: Ui, v: &Book) -> View {
-    let mut group = view().gap_1();
+    let mut group = view().gap_1().child(
+        row()
+            .child(tab(
+                a.t("项目", "Projects"),
+                !a.timeline.get(),
+                move || a.timeline.set(false),
+            ))
+            .child(tab(
+                a.t("时间线", "Timeline"),
+                a.timeline.get(),
+                move || a.timeline.set(true),
+            )),
+    );
     if let Some(bot) = v.primary_bot.as_ref().and_then(|id| v.bots.get(id)) {
         group = group.child(view().px_3().pt_3().child(sub(a.t("主 Bot", "Lead bot"))));
         if let Some(main) = bot.main.as_ref().and_then(|id| v.sessions.get(id)) {
@@ -103,6 +127,14 @@ fn grouped(a: Ui, v: &Book) -> View {
         }
     }
     let rows = v.ordered(false);
+    if a.timeline.get() {
+        for session in rows {
+            if session.bot.is_none() || session.bot != v.primary_bot {
+                group = group.child(session_row(a, session, &v.projects[&session.project].name));
+            }
+        }
+        return group;
+    }
     for project in v.projects.values() {
         let mut entries = view()
             .gap_1()
@@ -198,43 +230,66 @@ fn tabs(a: Ui) -> View {
     let current = a.selected.get();
     let state = a.status.get_untracked();
     let items = a.tabs.get();
-    if let Some(v) = state.view.as_ref() {
-        for id in items.iter().rev().take(4).rev() {
-            if let Some(s) = v.sessions.get(id) {
-                let sid = id.clone();
-                let close = id.clone();
-                tabs = tabs.child(
-                    row()
+    let mut shown = items.iter().rev().take(4).collect::<Vec<_>>();
+    if let Some(active) = items
+        .iter()
+        .find(|k| k.session == current && state.view.as_ref().is_some_and(|v| v.id == k.space))
+        && !shown.contains(&active)
+    {
+        shown.pop();
+        shown.push(active);
+    }
+    for target in shown.into_iter().rev() {
+        let Some(space) = state.spaces.iter().find(|s| s.id == target.space) else {
+            continue;
+        };
+        let Some(title) = space.titles.get(&target.session) else {
+            continue;
+        };
+        let title = title.chars().take(16).collect::<String>();
+        let label = if state.spaces.len() == 1 {
+            title
+        } else {
+            format!("{} · {title}", space.label)
+        };
+        let active =
+            target.session == current && state.view.as_ref().is_some_and(|v| v.id == target.space);
+        let select = target.clone();
+        let close = target.clone();
+        tabs = tabs.child(
+            row()
+                .flex_1()
+                .child(
+                    view()
                         .flex_1()
-                        .child(view().flex_1().child(tab(
-                            &s.title.chars().take(14).collect::<String>(),
-                            *id == current,
-                            move || a.open(&sid),
-                        )))
-                        .child(link("×", move || {
-                            a.tabs.update(|ids| ids.retain(|x| x != &close));
-                            if a.selected.get_untracked() == close {
-                                if let Some(next) = a.tabs.get_untracked().last() {
-                                    a.open(next)
-                                } else {
-                                    a.selected.set(String::new())
-                                }
-                            }
-                        })),
-                );
-            }
-        }
+                        .child(tab(&label, active, move || a.follow(select.clone()))),
+                )
+                .child(link("×", move || {
+                    a.tabs.update(|ids| ids.retain(|x| x != &close));
+                    if active {
+                        if let Some(next) = a.tabs.get_untracked().last() {
+                            a.follow(next.clone());
+                        } else {
+                            a.selected.set(String::new());
+                            a.split.set(String::new());
+                        }
+                    }
+                })),
+        );
     }
     tabs.child(link("＋", move || a.go(Page::Compose)))
         .child(link(a.t("搜索", "Find"), move || a.go(Page::Find)))
 }
 fn connection(a: Ui, s: &Snapshot) -> View {
     let line = if s.trust_failure {
-        a.t(
-            "身份校验未通过。请核对可信设备后再连接。",
-            "Identity check failed. Verify the trusted device before retrying.",
+        format!(
+            "{} · {}",
+            a.t(
+                "信任校验未通过。请核对可信设备后重连。",
+                "Trust check failed. Verify your device before retrying."
+            ),
+            s.problem
         )
-        .into()
     } else if s.online {
         format!("{}  ·  {}", a.t("已连接", "Connected"), s.route)
     } else if s.synced == 0 {
@@ -295,6 +350,47 @@ fn inbox(a: Ui, s: Arc<Snapshot>) -> View {
     if let Some(v) = s.view.as_ref() {
         content = content.child(spaces(a, &s));
         let waiting = v.ordered(true);
+        let incomplete = s.spaces.iter().any(|space| !space.verified);
+        if incomplete {
+            content = content.child(help(a.t(
+                "部分工作区仍待核对，离线条目可能有更新。",
+                "Some spaces are still syncing. Offline items may have changed.",
+            )));
+        }
+        for space in s.spaces.iter().filter(|space| space.id != v.id) {
+            if space.requests > 0 {
+                let target = Destination {
+                    space: space.id.clone(),
+                    session: String::new(),
+                };
+                content = content.child(button(
+                    &format!("{}  ·  {}", space.label, a.t("核对设备", "Verify device")),
+                    false,
+                    move || a.follow(target.clone()),
+                ));
+            }
+            for pending in &space.waiting {
+                let target = Destination {
+                    space: space.id.clone(),
+                    session: pending.id.clone(),
+                };
+                content = content.child(
+                    panel()
+                        .child(sub(format!("{}  /  {}", space.label, pending.project)))
+                        .child(body(pending.title.clone()))
+                        .child(help(format!(
+                            "{}  ·  {}",
+                            pending.node,
+                            pending.state.label(a.zh.get())
+                        )))
+                        .child(button(
+                            a.t("进入原会话", "Open session"),
+                            false,
+                            move || a.follow(target.clone()),
+                        )),
+                );
+            }
+        }
         if (!v.protected || v.protected_at == 0)
             && v.grant(&s.device, now()).is_ok_and(|g| g.admin())
         {
@@ -310,14 +406,14 @@ fn inbox(a: Ui, s: Arc<Snapshot>) -> View {
                 move || a.go(Page::Manage),
             ));
         }
-        if waiting.is_empty()
-            && s.pending.is_empty()
+        if s.count() == 0
+            && !incomplete
             && s.online
             && s.uncertain + s.local_pending + s.rejected + s.staged == 0
         {
             content = content.child(
                 panel()
-                    .child(sub(a.t("当前工作区没有待办", "Nothing pending here")))
+                    .child(sub(a.t("所有工作区暂无待办", "No pending requests")))
                     .child(help(a.t(
                         "等待输入和授权的会话都会出现在这里。",
                         "Requests for input and approval appear here.",
@@ -327,7 +423,7 @@ fn inbox(a: Ui, s: Arc<Snapshot>) -> View {
         for session in waiting {
             let project = &v.projects[&session.project].name;
             let mut card = panel()
-                .child(sub(format!("{}  /  {}", v.name, project)))
+                .child(sub(format!("{}  /  {}", s.label(&v.id), project)))
                 .child(session_row(a, session, &v.nodes[&session.node].name));
             if let Some(ap) = session.approval.as_ref() {
                 card = card.child(body(ap.action.clone()));
@@ -505,8 +601,15 @@ fn header(a: Ui, id: &str, secondary: bool) -> View {
             let tabs = a.tabs.get_untracked();
             let other = tabs
                 .iter()
-                .find(|key| *key != &second)
-                .cloned()
+                .find(|key| {
+                    key.session != second
+                        && a.bus
+                            .snapshot()
+                            .view
+                            .as_ref()
+                            .is_some_and(|v| v.id == key.space)
+                })
+                .map(|s| s.session.clone())
                 .or_else(|| {
                     a.bus
                         .snapshot()
