@@ -605,13 +605,18 @@ impl Client {
         }
         let send = Frame::post(&self.link.mailbox, frame.data, now() + 35);
         let id = send.id.clone();
-        conn.send(send).await?;
+        let submitted = conn.send(send).await?;
+        ensure!(
+            submitted.status == 202 && submitted.id == id,
+            "unconfirmed or rejected response"
+        );
         let mut read = Frame::new(Op::Receive, id);
         read.wait_ms = 4000;
         let response = conn.send(read).await?;
+        ensure!(response.status != 204, "manager receipt pending");
         ensure!(
             response.status == 200 && response.id == digest(&response.data),
-            "manager receipt pending"
+            "unconfirmed or rejected response"
         );
         let ack = response.ack();
         conn.send(ack).await?;
