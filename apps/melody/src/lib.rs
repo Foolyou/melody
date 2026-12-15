@@ -7,6 +7,7 @@ mod controls;
 mod desktop;
 mod planning;
 mod privacy;
+mod resources;
 mod settings;
 mod workspace;
 use bus::{Bus, Event, Snapshot};
@@ -84,6 +85,10 @@ struct Ui {
     anchor: Signal<Option<Target>>,
     confirmation: Signal<String>,
     access: Signal<Option<access::Form>>,
+    #[cfg(windows)]
+    resource: Signal<Option<resources::Form>>,
+    #[cfg(windows)]
+    label: Signal<String>,
     query: Signal<String>,
     code: Signal<String>,
     scanner: Signal<u8>,
@@ -184,6 +189,8 @@ impl Ui {
         }
         self.confirmation.set(String::new());
         self.access.set(None);
+        #[cfg(windows)]
+        resources::clear(self);
         self.selected.set(id.to_owned());
         self.page.set(Page::Workspace);
         self.message.set(String::new());
@@ -221,6 +228,8 @@ impl Ui {
         }
         if p != Page::Manage {
             self.access.set(None);
+            #[cfg(windows)]
+            resources::clear(self);
         }
         self.page.set(p);
         self.alert.set(String::new());
@@ -246,6 +255,8 @@ impl Ui {
         }
         self.anchor.set(None);
         self.access.set(None);
+        #[cfg(windows)]
+        resources::clear(self);
         self.scanner.set(0);
         self.page.set(Page::Workspace);
     }
@@ -411,6 +422,10 @@ fn surface_on(bus: &'static Bus, slot: u8) -> impl IntoElement {
         anchor: signal(None),
         confirmation: signal(String::new()),
         access: signal_with(None, SignalEquals::Never),
+        #[cfg(windows)]
+        resource: signal_with(None, SignalEquals::Never),
+        #[cfg(windows)]
+        label: signal(String::new()),
         query: signal(String::new()),
         code: signal(String::new()),
         scanner: signal(0),

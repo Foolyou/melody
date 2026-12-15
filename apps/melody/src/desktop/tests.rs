@@ -24,6 +24,8 @@ fn screen_data() -> Snapshot {
             capabilities: ["codex".to_string()].into_iter().collect(),
             preferred: true,
             last_seen: now(),
+            resources: Default::default(),
+            agent_issue: None,
         },
     );
     for title in ["Alto", "Bass"] {
@@ -143,5 +145,26 @@ fn sidebar_drag_and_tab_detach() -> Result<(), String> {
     app.drag("id:tab-0", point(px(0.), px(-130.)), Default::default())?;
     app.wait(Duration::from_millis(100))?;
     assert_eq!(app.window_ids()?.len(), 2);
+    Ok(())
+}
+
+#[test]
+fn owner_resource_change_requires_confirmation_and_discards_unsubmitted_edits() -> Result<(), String>
+{
+    let mut app = workspace()?;
+    app.press("Manage")?;
+    app.wait_for("Configure resources")?;
+    app.scroll("Connection", px(320.))?;
+    app.press("Configure resources")?;
+    app.wait_for("codex  ·  Enabled")?;
+    app.press("codex  ·  Enabled")?;
+    app.wait_for("codex  ·  Disabled")?;
+    app.scroll("Test station", px(300.))?;
+    app.press("Save settings")?;
+    app.wait_for("Confirm changes")?;
+    app.press("Cancel")?;
+    app.press("Configure resources")?;
+    app.wait_for("codex  ·  Enabled")?;
+    app.wait_for_gone("Confirm changes", Duration::from_secs(1))?;
     Ok(())
 }

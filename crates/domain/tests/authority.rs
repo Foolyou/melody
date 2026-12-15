@@ -23,6 +23,8 @@ fn workspace() -> (Ledger, String, String, String) {
                 platform: "Windows".into(),
                 available: true,
                 last_seen: 100,
+                resources: Default::default(),
+                agent_issue: None,
                 preferred: id == "one",
                 capabilities: Set::from(["codex".into(), tool.into()]),
             },
@@ -542,5 +544,132 @@ fn proposed_steps_cannot_broaden_a_project_or_execute_before_consent() -> Result
             && prompt.contains("fact-two")
             && !prompt.contains("Later message")
     );
+    Ok(())
+}
+
+fn queue_direct(ledger: &mut Ledger, id: &str) -> Result<String> {
+    let s = &ledger.view.sessions[id];
+    let submit = Action::Send {
+        session: id.into(),
+        text: "Synthetic request".into(),
+        generation: s.generation,
+        turn: None,
+    };
+    run(ledger, submit)
+}
+fn update_resources(ledger: &Ledger, id: &str, disable: &[&str], preferred: bool) -> Action {
+    let mut resources = ledger.view.nodes[id].resources.clone();
+    resources.disabled = disable.iter().map(|x| x.to_string()).collect();
+    resources.declared.insert("simulator".into());
+    Action::ConfigureNode {
+        node: id.into(),
+        resources,
+        preferred,
+    }
+}
+
+#[test]
+fn only_a_live_owner_can_edit_preferences_and_declarations_do_not_grant_tools() -> Result<()> {
+    let (mut ledger, sid, project, _) = workspace();
+    let guest = Grant {
+        device: "guest".into(),
+        name: "Guest".into(),
+        role: Role::Operator,
+        projects: Set::from([project.clone()]),
+        nodes: Set::from(["one".into(), "two".into()]),
+        capabilities: Some(Set::from(["codex".into(), "lint".into()])),
+        until: 180,
+    };
+    run(
+        &mut ledger,
+        Action::Grant {
+            grant: guest.clone(),
+        },
+    )?;
+    let edit = update_resources(&ledger, "two", &[], true);
+    assert!(edit.sensitive() && !edit.may_queue());
+    let cmd = Command::new(&ledger.view, edit.clone(), 100);
+    assert!(ledger.apply("guest", &cmd, 101, true).is_err());
+    assert!(ledger.apply("desktop", &cmd, 101, false).is_err());
+    let stale = update_resources(&ledger, "one", &[], true);
+    run(&mut ledger, edit.clone())?;
+    assert!(run(&mut ledger, edit).is_err());
+    assert!(run(&mut ledger, stale).is_err());
+    let codex = Set::from(["codex".into()]);
+    assert_eq!(
+        ledger
+            .view
+            .select_node(&guest, &project, None, &codex, 101)?,
+        "two"
+    );
+    assert_eq!(
+        ledger
+            .view
+            .select_node(&guest, &project, Some("one"), &codex, 101)?,
+        "one"
+    );
+    let job = queue_direct(&mut ledger, &sid)?;
+    let edit = update_resources(&ledger, "one", &["lint", "codex"], false);
+    run(&mut ledger, edit)?;
+    let j = &ledger.view.jobs[&job];
+    assert_eq!(j.node, "one");
+    assert_eq!(j.state, State::Blocked);
+    assert!(j.reason.contains("disabled"));
+    assert!(ledger.view.runnable("two", 101).is_empty());
+    let filtered = ledger.view.for_device("guest", 101)?;
+    assert!(filtered.nodes["one"].capabilities.is_empty());
+    assert_eq!(filtered.nodes["two"].resources, Resources::default());
+    assert!(ledger.view.grantable(&Set::from(["one".into()])).is_empty());
+    assert!(
+        ledger.view.nodes["two"]
+            .unavailable(&Set::from(["simulator".into()]), 101)
+            .unwrap()
+            .contains("not verified")
+    );
+    assert!(!ledger.view.nodes["two"].ready(&Set::from(["build".into(), "lint".into()]), 101));
+    for label in [
+        "",
+        "codex",
+        "windows",
+        "verify:readme",
+        "../other",
+        "A",
+        "1",
+        "a b",
+    ] {
+        assert!(!Resources::valid_label(label));
+    }
+    Ok(())
+}
+
+#[test]
+fn worker_preflight_blocks_unstarted_work_and_protects_in_progress_runs() -> Result<()> {
+    for (issue, available, at, reason) in [
+        (Some(AgentIssue::SignIn), true, 102, "Sign in"),
+        (Some(AgentIssue::Missing), true, 102, "could not start"),
+        (Some(AgentIssue::Unknown), true, 102, "status unknown"),
+        (None, true, 161, "Stale"),
+        (None, false, 102, "offline"),
+    ] {
+        let (mut ledger, sid, _, _) = workspace();
+        let job = queue_direct(&mut ledger, &sid)?;
+        let node = ledger.view.nodes.get_mut("one").unwrap();
+        node.available = available;
+        node.agent_issue = issue;
+        assert!(ledger.view.runnable("one", at).is_empty());
+        assert!(ledger.view.expire_workers(at));
+        let j = &ledger.view.jobs[&job];
+        assert_eq!(j.state, State::Blocked);
+        assert!(j.reason.contains(reason));
+        assert_eq!(ledger.view.nodes["two"].agent_issue, None);
+        assert!(ledger.view.nodes["two"].available);
+    }
+    let (mut l, sid, _, _) = workspace();
+    let job = queue_direct(&mut l, &sid)?;
+    l.view.transition(&job, State::Running, "", None, 101)?;
+    let edit = update_resources(&l, "one", &["codex"], false);
+    assert!(run(&mut l, edit).is_err());
+    assert_eq!(l.view.jobs[&job].state, State::Running);
+    assert!(l.view.nodes["one"].configured("codex"));
     Ok(())
 }

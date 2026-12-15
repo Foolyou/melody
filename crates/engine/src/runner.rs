@@ -18,6 +18,18 @@ use tokio::{
     time::{interval, sleep},
 };
 
+async fn checked_codex(dir: &std::path::Path) -> Result<Codex, AgentIssue> {
+    tokio::time::timeout(Duration::from_secs(12), async {
+        let mut c = Codex::start(dir).await.map_err(|_| AgentIssue::Missing)?;
+        match c.ready().await {
+            Ok(true) => Ok(c),
+            Ok(false) => Err(AgentIssue::SignIn),
+            Err(_) => Err(AgentIssue::Unknown),
+        }
+    })
+    .await
+    .unwrap_or(Err(AgentIssue::Unknown))
+}
 fn guard(shared: &Shared) -> Result<MutexGuard<'_, Station>> {
     shared
         .lock()
@@ -82,7 +94,7 @@ pub async fn run(shared: Shared) -> Result<()> {
     let mut checked = 0;
     let mut checked_workers = 0;
     let mut expired_through = 0;
-    let mut checks = JoinSet::<bool>::new();
+    let mut checks = JoinSet::<Option<AgentIssue>>::new();
     loop {
         poll.tick().await;
         while let Some(output) = workers.try_join_next() {
@@ -110,9 +122,9 @@ pub async fn run(shared: Shared) -> Result<()> {
             }
         }
         if let Some(done) = checks.try_join_next() {
-            let ready = done.unwrap_or(false);
+            let issue = done.unwrap_or(Some(AgentIssue::Unknown));
             let mut caps = Set::from(["windows".into()]);
-            if ready {
+            if issue.is_none() {
                 caps.insert("codex".into());
             }
             let mut manager = guard(&shared)?;
@@ -122,7 +134,7 @@ pub async fn run(shared: Shared) -> Result<()> {
             if !manager.setup().synthetic && crate::verifier::installed() {
                 caps.insert(Check::Readme.capability().to_string());
             }
-            manager.set_node(true, caps)?;
+            manager.set_health(true, caps, issue)?;
         }
         if checks.is_empty() && now() > checked + 24 {
             checked = now();
@@ -132,16 +144,9 @@ pub async fn run(shared: Shared) -> Result<()> {
             };
             checks.spawn(async move {
                 if test {
-                    return true;
+                    return None;
                 }
-                tokio::time::timeout(Duration::from_secs(12), async {
-                    match Codex::start(&path).await {
-                        Ok(mut c) => c.ready().await.unwrap_or(false),
-                        Err(_) => false,
-                    }
-                })
-                .await
-                .unwrap_or(false)
+                checked_codex(&path).await.err()
             });
         }
         let mut station = guard(&shared)?;
@@ -413,9 +418,27 @@ async fn real(shared: Shared, j: &Job, mut commands: Controls) -> Result<()> {
             v.prompt_for(j, now())?,
         )
     };
-    ensure!(dir.is_dir(), "project missing");
-    let mut c = Codex::start(&dir).await?;
-    ensure!(c.ready().await?, "Codex needs sign in");
+    if !dir.is_dir() {
+        return update(&shared, |v| {
+            v.transition(
+                &j.id,
+                State::Blocked,
+                "项目目录不可用 · Project directory unavailable",
+                None,
+                now(),
+            )
+        });
+    }
+    let mut c = match checked_codex(&dir).await {
+        Ok(c) => c,
+        Err(issue) => {
+            let mut s = guard(&shared)?;
+            let mut caps = s.ledger.view.nodes[s.node()].capabilities.clone();
+            caps.remove("codex");
+            return s.set_health(true, caps, Some(issue));
+        }
+    };
+    guard(&shared)?.ledger.view.check_job(j, now())?;
     let thread = match c
         .open(&dir, existing.as_deref(), background.as_deref())
         .await

@@ -317,26 +317,7 @@ fn devices(a: Ui, s: Arc<Snapshot>) -> View {
     );
     if let Some(v) = s.view.as_ref() {
         for node in v.nodes.values() {
-            column = column.child(
-                panel()
-                    .child(sub(node.name.clone()))
-                    .child(body(format!(
-                        "{}  ·  {}",
-                        node.platform,
-                        if node.available {
-                            a.t("可用", "Available")
-                        } else {
-                            a.t("未就绪", "Not ready")
-                        }
-                    )))
-                    .child(help(
-                        node.capabilities
-                            .iter()
-                            .cloned()
-                            .collect::<Vec<_>>()
-                            .join(" · "),
-                    )),
-            );
+            column = column.child(resources::card(a, &s, node));
         }
         if let Some(owner) = v.devices.get(&s.device).filter(|g| g.admin()) {
             for c in &s.pending {

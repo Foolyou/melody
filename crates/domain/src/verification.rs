@@ -157,6 +157,8 @@ impl View {
                 preferred: false,
                 capabilities: permit.capabilities(),
                 last_seen: 0,
+                resources: Default::default(),
+                agent_issue: None,
             },
         );
         self.verifiers.insert(node.clone(), permit);
@@ -244,11 +246,14 @@ impl View {
         let mut shifts = vec![];
         for job in self.jobs.values() {
             let denied = self.epoch != job.epoch || self.grant(&job.actor, at).is_err();
-            let offline = self.verifiers.contains_key(&job.node)
-                && !self
-                    .nodes
-                    .get(&job.node)
-                    .is_some_and(|n| n.ready(&job.required, at));
+            let cause = self
+                .nodes
+                .get(&job.node)
+                .map_or(Some("找不到设备 · Missing node"), |n| {
+                    n.unavailable(&job.required, at)
+                });
+            let offline = cause.is_some()
+                && (self.verifiers.contains_key(&job.node) || job.state == State::Queued);
             let blocked_dependency = job.dependencies.iter().any(|k| {
                 self.jobs
                     .get(k)
@@ -267,10 +272,8 @@ impl View {
             } else if job.state == State::Queued && (denied || offline || blocked_dependency) {
                 let reason = if denied {
                     "授权已变化 · Authorization changed"
-                } else if offline {
-                    "执行环境不可用 · Environment unavailable"
                 } else {
-                    "依赖步骤未通过 · Dependency failed"
+                    cause.unwrap_or("依赖步骤未通过 · Dependency failed")
                 };
                 shifts.push((job.id.clone(), State::Blocked, reason));
             } else if job.state == State::Running && (denied || offline) {

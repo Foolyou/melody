@@ -1,3 +1,5 @@
+mod capabilities;
+pub use capabilities::*;
 mod command;
 mod jobs;
 mod planner;
@@ -162,14 +164,10 @@ pub struct Node {
     pub capabilities: Set<String>,
     pub preferred: bool,
     pub last_seen: u64,
-}
-impl Node {
-    pub fn ready(&self, required: &Set<String>, at: u64) -> bool {
-        self.available
-            && self.last_seen <= at + 30
-            && self.last_seen.saturating_add(60) >= at
-            && required.is_subset(&self.capabilities)
-    }
+    #[serde(default, skip_serializing_if = "Resources::empty")]
+    pub resources: Resources,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub agent_issue: Option<AgentIssue>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -406,8 +404,8 @@ impl View {
     pub fn grantable(&self, nodes: &Set<String>) -> Set<String> {
         let mut caps = Set::new();
         for node in self.nodes.values().filter(|n| nodes.contains(&n.id)) {
-            caps.extend(node.capabilities.iter().cloned());
-            if !self.verifiers.contains_key(&node.id) {
+            caps.extend(node.usable());
+            if !self.verifiers.contains_key(&node.id) && node.configured("codex") {
                 caps.insert("codex".into());
             }
         }
@@ -429,6 +427,14 @@ impl View {
         });
         out.nodes.retain(|id, node| {
             node.capabilities.retain(|c| grant.permits(c));
+            if !grant.admin() {
+                node.capabilities
+                    .retain(|c| !node.resources.disabled.contains(c));
+                node.resources = Resources::default();
+                if !grant.permits("codex") {
+                    node.agent_issue = None;
+                }
+            }
             !self.verifiers.contains_key(id) || out.verifiers.contains_key(id)
         });
         out.sessions.retain(|_, session| {

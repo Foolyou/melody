@@ -84,6 +84,11 @@ pub enum Action {
         job: String,
         target: String,
     },
+    ConfigureNode {
+        node: String,
+        resources: Resources,
+        preferred: bool,
+    },
     Register {
         permit: Permit,
     },
@@ -181,6 +186,7 @@ impl Action {
             return matches!(self, Self::Read { .. });
         }
         match self {
+            Self::ConfigureNode { .. } => grant.admin(),
             Self::Create { project, node, .. } => {
                 grant.may_project(project) && grant.may_node(node) && grant.permits("codex")
             }
@@ -467,13 +473,14 @@ impl View {
                     s.current_job = Some(job.id.clone());
                     s.generation += 1;
                     let node = s.node.clone();
-                    if !self
+                    if let Some(reason) = self
                         .nodes
                         .get(&node)
-                        .is_some_and(|n| n.ready(&job.required, at))
+                        .context("missing node")?
+                        .unavailable(&job.required, at)
                     {
                         job.state = State::Blocked;
-                        job.reason = "required environment unavailable".into();
+                        job.reason = reason.into();
                     }
                     self.sessions.get_mut(session).unwrap().state = job.state;
                     let id = job.id.clone();
@@ -716,6 +723,14 @@ impl View {
                 );
                 self.transition(job, State::Queued, "", None, at)?;
                 job.clone()
+            }
+            Action::ConfigureNode {
+                node,
+                resources,
+                preferred,
+            } => {
+                ensure!(g.admin(), "owner required");
+                self.configure_node(node, resources, *preferred, at)?
             }
             Action::Register { permit } => {
                 ensure!(g.admin(), "owner required");

@@ -41,13 +41,14 @@ impl View {
             version: bot.version,
             steps: vec![],
         });
-        if !self
+        if let Some(reason) = self
             .nodes
             .get(&s.node)
-            .is_some_and(|n| n.ready(&job.required, at))
+            .context("missing node")?
+            .unavailable(&job.required, at)
         {
             job.state = State::Blocked;
-            job.reason = "Codex 不可用 · Codex unavailable".into();
+            job.reason = reason.into();
         }
         s.generation += 1;
         s.state = job.state;

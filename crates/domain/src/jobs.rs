@@ -82,6 +82,7 @@ impl View {
                 (
                     !n.ready(required, at),
                     !required.is_subset(&n.capabilities),
+                    !required.is_disjoint(&n.resources.disabled),
                     !n.preferred,
                     &n.id,
                 )
@@ -167,9 +168,9 @@ impl View {
                 .iter()
                 .map(|idx| deps[*idx].clone())
                 .collect();
-            if !self.nodes[&node].ready(&job.required, at) {
+            if let Some(reason) = self.nodes[&node].unavailable(&job.required, at) {
                 job.state = State::Blocked;
-                job.reason = "required environment unavailable".into();
+                job.reason = reason.into();
             }
             child.generation = 1;
             child.current_job = Some(job.id.clone());

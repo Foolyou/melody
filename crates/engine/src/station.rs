@@ -92,11 +92,13 @@ impl Station {
             Node {
                 id: node.clone(),
                 name: setup.instance.clone(),
-                platform: "Windows".into(),
+                platform: format!("Windows {}", std::env::consts::ARCH),
                 available: false,
                 preferred: true,
                 capabilities: Set::new(),
                 last_seen: 0,
+                resources: Default::default(),
+                agent_issue: None,
             },
         );
         for (label, path) in &setup.projects {
@@ -229,6 +231,14 @@ impl Station {
         self.store.set("profile", &self.profile)
     }
     pub fn set_node(&mut self, available: bool, capabilities: Set<String>) -> Result<()> {
+        self.set_health(available, capabilities, None)
+    }
+    pub(crate) fn set_health(
+        &mut self,
+        available: bool,
+        capabilities: Set<String>,
+        issue: Option<AgentIssue>,
+    ) -> Result<()> {
         let node = self
             .ledger
             .view
@@ -237,11 +247,14 @@ impl Station {
             .context("node unavailable")?;
         let changed = node.available != available
             || node.capabilities != capabilities
+            || node.agent_issue != issue
             || now().saturating_sub(node.last_seen) >= 20;
         node.available = available;
+        node.agent_issue = issue;
         node.capabilities = capabilities;
         if changed {
             node.last_seen = now();
+            self.ledger.view.expire_workers(now());
             self.changed()?;
         }
         Ok(())

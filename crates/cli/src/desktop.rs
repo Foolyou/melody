@@ -94,6 +94,20 @@ pub enum Work {
     },
     Tasks,
     Nodes,
+    #[command(about = "Set a node preference and space capabilities, with owner confirmation")]
+    Resources {
+        node: String,
+        #[arg(long, value_enum)]
+        preferred: Option<Switch>,
+        #[arg(long)]
+        enable: Vec<String>,
+        #[arg(long)]
+        disable: Vec<String>,
+        #[arg(long, conflicts_with = "forget")]
+        declare: bool,
+        #[arg(long)]
+        forget: bool,
+    },
     Verify {
         session: String,
         #[arg(long)]
@@ -676,6 +690,68 @@ pub async fn work(c: &Config, cmd: Work) -> Result<()> {
             eprintln!("{}", json!({"revoke":permit.name}));
             confirm(c)?;
             Action::DisableVerifier { node }
+        }
+        Work::Resources {
+            node,
+            preferred,
+            enable,
+            disable,
+            declare,
+            forget,
+        } => {
+            ensure!(
+                v.grant(&sdk.id(), now())?.admin() && c.interactive,
+                "owner confirmation required"
+            );
+            let n = v.nodes.get(&node).context("unknown node")?;
+            let mut resources = n.resources.clone();
+            ensure!(
+                enable.iter().all(|k| !disable.contains(k)
+                    && (n.capabilities.contains(k) || resources.disabled.contains(k))),
+                "invalid capability"
+            );
+            for key in enable {
+                resources.disabled.remove(&key);
+            }
+            ensure!(
+                disable
+                    .iter()
+                    .all(|k| n.capabilities.contains(k) || k == "codex"),
+                "unknown capability"
+            );
+            resources.disabled.extend(disable);
+            if declare || forget {
+                let label = read(
+                    c,
+                    "Resource label (no secrets)",
+                    "资源标签（请勿填入凭据）",
+                    false,
+                )?;
+                ensure!(
+                    melody_engine::domain::Resources::valid_label(&label),
+                    "invalid label"
+                );
+                if declare {
+                    resources.declared.insert(label.to_string());
+                } else {
+                    resources.declared.remove(label.as_str());
+                }
+            }
+            let preferred = preferred.map_or(n.preferred, |v| matches!(v, Switch::On));
+            ensure!(
+                resources != n.resources || preferred != n.preferred,
+                "configuration unchanged"
+            );
+            eprintln!(
+                "{}",
+                json!({"space":v.name,"node":n.name,"preferred":preferred,"settings":resources,"discovered":n.capabilities})
+            );
+            confirm(c)?;
+            Action::ConfigureNode {
+                node,
+                resources,
+                preferred,
+            }
         }
         Work::Nodes => {
             let projects: Vec<_> = v
