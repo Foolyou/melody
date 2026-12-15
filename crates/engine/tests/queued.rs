@@ -2,7 +2,7 @@ use anyhow::Result;
 use melody_engine::{
     domain::{Action, Role, id},
     link::relay_service,
-    sdk::{Delivery, Sdk},
+    sdk::{Delivery, Edit, Sdk},
     station::{Setup, Station},
     store::Store,
     transport::{Frame, Identity, Listener, Mailbox, Op, now},
@@ -11,6 +11,60 @@ use std::{
     sync::{Arc, Mutex},
     time::Duration,
 };
+
+#[test]
+fn locked_or_offline_devices_drop_only_expired_content() -> Result<()> {
+    let temp = tempfile::tempdir()?;
+    let root = temp.path();
+    let password = id();
+    let dir = root.join("reader");
+    let mut sdk = Sdk::create(&dir, &password)?;
+    let actor = sdk.id();
+    for name in ["persist", "expire"] {
+        let setup = Setup {
+            root: root.to_owned(),
+            instance: name.into(),
+            label: name.into(),
+            synthetic: true,
+            projects: vec![(name.into(), "sample".into())],
+            relay: None,
+            lan: None,
+        };
+        let owner = Station::create(Store::create(&root.join(name), &id())?, setup, &actor)?;
+        sdk.trust_local(owner.route(), owner.ledger.view.clone())?;
+    }
+    let expired = sdk.book.selected.clone();
+    let session = sdk.current()?.view.sessions.values().next().unwrap();
+    let sid = session.id.clone();
+    let mut draft = Edit::empty(session);
+    draft.body = "Marshland".into();
+    sdk.save_draft(&sid, &draft)?;
+    sdk.book
+        .spaces
+        .get_mut(&expired)
+        .unwrap()
+        .view
+        .devices
+        .get_mut(&actor)
+        .unwrap()
+        .until = now();
+    sdk.set_days(30)?;
+    assert!(sdk.current().is_err());
+    assert!(sdk.draft(&sid).is_err());
+    assert!(sdk.select(&expired).is_err());
+    assert!(sdk.connection().is_err());
+    drop(sdk);
+    for _ in 0..2 {
+        let reopened = Sdk::open(&dir, &password)?;
+        assert_eq!(reopened.book.spaces.len(), 1);
+        assert_eq!(reopened.current()?.view.name, "persist");
+        assert!(!reopened.book.spaces.contains_key(&expired));
+        drop(reopened);
+        let db = Store::open(&dir, &password)?;
+        assert!(db.get::<Edit>(&format!("draft/{expired}/{sid}"))?.is_none());
+    }
+    Ok(())
+}
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn queued_posts_are_opaque_rechecked_and_recover_original_receipts() -> Result<()> {

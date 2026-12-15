@@ -55,6 +55,7 @@ pub struct Snapshot {
     pub revision: u64,
     pub exists: bool,
     pub unlocked: bool,
+    access_until: Option<u64>,
     pub busy: bool,
     pub online: bool,
     pub synced: u64,
@@ -115,7 +116,12 @@ impl Bus {
                             let mut timer=tokio::time::interval(Duration::from_millis(300));
                             loop{
                                 timer.tick().await;
-                                if let Some(bus)=INSTANCE.get() && bus.snapshot().unlocked && crate::privacy::screen_locked(){bus.send(Event::Lock);}
+                                if let Some(bus)=INSTANCE.get() {
+                                    let s=bus.snapshot();
+                                    if s.unlocked && (s.access_until.is_some_and(|t|t<=now()) || crate::privacy::screen_locked()){
+                                        bus.send(Event::Lock);
+                                    }
+                                }
                             }
                         });
                         let mut epoch = 0;
@@ -165,6 +171,10 @@ impl Bus {
                             let changed = match result {
                                 Ok(v) => v,
                                 Err(err) => {
+                                    if err.to_string()=="device authorization unavailable" {
+                                        bus.send(Event::Lock);
+                                        continue;
+                                    }
                                     let invalid = melody_engine::link::trust_error(&err);
                                     let status = match err.to_string().as_str() {
                                         _ if invalid => "身份或记录异常，已阻断 · Trust check failed",
@@ -184,9 +194,6 @@ impl Bus {
                                         }
                                         "operation rejected; refresh before retry" => {
                                             "目标或授权已变，已保留原输入 · Refresh required"
-                                        }
-                                        "device authorization unavailable" => {
-                                            "设备授权失效 · Device access revoked"
                                         }
                                         "untrusted checkpoint" | "manager identity mismatch" => {
                                             "身份或记录异常，已阻断 · Trust check failed"
@@ -215,6 +222,7 @@ impl Bus {
                                     changed
                                 }
                             };
+                            if task.sdk.as_ref().and_then(|sdk|sdk.access_until()).is_some_and(|deadline|deadline<=now()) {bus.send(Event::Lock);continue;}
                             if changed || !quiet {
                                 task.project();
                                 bus.publish(epoch, &mut task.ui);
@@ -302,6 +310,7 @@ impl Worker {
     fn project(&mut self) {
         if let Some(sdk) = self.sdk.as_ref() {
             self.ui.unlocked = true;
+            self.ui.access_until = sdk.access_until();
             self.ui.cache_days = sdk.days();
             self.ui.exists = true;
             self.ui.device = sdk.id();
@@ -685,7 +694,9 @@ impl Worker {
                             .cloned()
                             .collect();
                         for id in others {
-                            changed |= sdk.sync_space(&id, false).await.unwrap_or(false);
+                            let update = sdk.sync_space(&id, false).await;
+                            changed |=
+                                update.unwrap_or(false) || !sdk.book.spaces.contains_key(&id);
                         }
                     }
                 }

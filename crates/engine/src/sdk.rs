@@ -134,13 +134,58 @@ impl Sdk {
         let days = store
             .get::<u64>("days")?
             .unwrap_or(if cfg!(target_os = "android") { 90 } else { 0 });
-        Ok(Self {
+        let mut value = Self {
             store,
             device,
             book,
             clients,
             join: None,
             days,
+        };
+        value.purge_expired()?;
+        Ok(value)
+    }
+    pub fn access_until(&self) -> Option<u64> {
+        let id = self.id();
+        self.book
+            .spaces
+            .values()
+            .map(|cache| cache.view.devices.get(&id).map_or(0, |g| g.until))
+            .min()
+    }
+    pub fn purge_expired(&mut self) -> Result<bool> {
+        let actor = self.id();
+        let at = now();
+        let expired: Vec<String> = self
+            .book
+            .spaces
+            .iter()
+            .filter(|(_, c)| c.view.grant(&actor, at).is_err())
+            .map(|(key, _)| key.clone())
+            .collect();
+        for key in &expired {
+            self.remove_access(key)?;
+        }
+        Ok(!expired.is_empty())
+    }
+    fn remove_access(&mut self, key: &str) -> Result<()> {
+        let cache = self.book.spaces.remove(key).context("unknown space")?;
+        self.clients.remove(key);
+        if self.book.selected == key {
+            self.book.selected = self.book.spaces.keys().next().cloned().unwrap_or_default();
+        }
+        self.store.transaction(|db| {
+            for sid in cache.view.sessions.keys() {
+                db.clear(&format!("draft/{key}/{sid}"))?;
+            }
+            db.clear_book(&cached(key))?;
+            db.clear(&format!("backup/{key}"))?;
+            let mut index = db.get::<Index>("index")?.unwrap_or_default();
+            index.spaces.retain(|k| k != key);
+            if index.selected == key {
+                index.selected = index.spaces.first().cloned().unwrap_or_default();
+            }
+            db.set("index", &index)
         })
     }
     pub fn change_password(&self, old: &str, new: &str) -> Result<()> {
@@ -150,10 +195,13 @@ impl Sdk {
         self.device.public().id()
     }
     pub fn current(&self) -> Result<&Cache> {
-        self.book
+        let cache = self
+            .book
             .spaces
             .get(&self.book.selected)
-            .context("choose a space")
+            .context("choose a space")?;
+        cache.view.grant(&self.id(), now())?;
+        Ok(cache)
     }
     pub fn route(&self) -> String {
         self.clients
@@ -162,11 +210,17 @@ impl Sdk {
             .unwrap_or_default()
     }
     pub fn select(&mut self, space: &str) -> Result<()> {
-        ensure!(self.book.spaces.contains_key(space), "unknown space");
+        self.book
+            .spaces
+            .get(space)
+            .context("unknown space")?
+            .view
+            .grant(&self.id(), now())?;
         self.book.selected = space.into();
         self.persist()
     }
     pub fn connection(&mut self) -> Result<&mut Client> {
+        self.current()?;
         self.clients
             .get_mut(&self.book.selected)
             .context("not connected")
@@ -409,6 +463,15 @@ impl Sdk {
     }
     pub async fn sync_space(&mut self, key: &str, full: bool) -> Result<bool> {
         let actor = self.id();
+        if self
+            .book
+            .spaces
+            .get(key)
+            .is_some_and(|c| c.view.grant(&actor, now()).is_err())
+        {
+            self.remove_access(key)?;
+            anyhow::bail!("device authorization unavailable");
+        }
         let cutoff = self.cutoff();
         let peer = self.clients.get_mut(key).context("unknown space")?;
         let cache = self.book.spaces.get(key).context("unknown space")?;
@@ -465,18 +528,7 @@ impl Sdk {
                 Ok(false)
             }
             Update::Revoked => {
-                for sid in cache.view.sessions.keys() {
-                    self.store.clear(&format!("draft/{key}/{sid}"))?;
-                }
-                self.book.spaces.remove(key);
-                self.clients.remove(key);
-                if self.book.selected == key {
-                    self.book.selected =
-                        self.book.spaces.keys().next().cloned().unwrap_or_default();
-                }
-                self.store.clear_book(&cached(key))?;
-                self.store.clear(&format!("backup/{key}"))?;
-                self.persist()?;
+                self.remove_access(key)?;
                 anyhow::bail!("device authorization unavailable")
             }
         }
