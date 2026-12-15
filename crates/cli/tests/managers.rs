@@ -28,14 +28,43 @@ async fn start(i: &Instance) -> Result<Service> {
             .creation_flags(0x08000000)
             .stdin(Stdio::null())
             .stdout(Stdio::null())
-            .stderr(Stdio::null())
+            .stderr(Stdio::piped())
             .spawn()?,
     );
     let start = Instant::now();
     while !i.ping("manager").await {
+        if let Some(exit) = child.0.try_wait()? {
+            use std::io::Read;
+            let mut output = String::new();
+            child
+                .0
+                .stderr
+                .take()
+                .unwrap()
+                .take(8192)
+                .read_to_string(&mut output)?;
+            let reason = [
+                "already initialized",
+                "untrusted checkpoint",
+                "incorrect password",
+                "unavailable",
+                "stack overflow",
+                "panicked",
+                "operation failed",
+                "invalid instance",
+            ]
+            .into_iter()
+            .find(|s| output.contains(s))
+            .unwrap_or("no diagnostic");
+            anyhow::bail!(
+                "{} Manager exited before readiness ({exit}, {reason})",
+                i.name
+            );
+        }
         ensure!(
-            child.0.try_wait()?.is_none() && start.elapsed() < Duration::from_secs(20),
-            "Manager did not start"
+            start.elapsed() < Duration::from_secs(20),
+            "{} Manager readiness timeout",
+            i.name
         );
         sleep(Duration::from_millis(70)).await;
     }

@@ -278,7 +278,7 @@ impl Worker {
         let mut client = Client::new(self.link.clone(), id);
         let mut backoff = 350;
         loop {
-            match self.tick(&mut client, &store).await {
+            match Box::pin(self.tick(&mut client, &store)).await {
                 Ok(true) => backoff = 50,
                 Ok(false) => backoff = 900,
                 Err(_) => {

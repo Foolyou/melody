@@ -235,7 +235,7 @@ impl Instance {
         if let Some(worker) = store.get::<crate::verifier::Worker>("worker")? {
             return tokio::select! {
                 result=self.watch("manager")=>result,
-                result=worker.run(store, &self.name)=>result,
+                result=Box::pin(worker.run(store, &self.name))=>result,
             };
         }
         let station = Station::resume(store)?;

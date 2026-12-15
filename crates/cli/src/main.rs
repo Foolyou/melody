@@ -219,7 +219,7 @@ async fn launch() -> Result<()> {
 }
 #[tokio::main(worker_threads = 4)]
 async fn main() -> ExitCode {
-    match launch().await {
+    match Box::pin(launch()).await {
         Ok(()) => ExitCode::SUCCESS,
         Err(err) => {
             let reason = err.to_string();
