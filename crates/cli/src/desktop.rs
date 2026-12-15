@@ -1,7 +1,7 @@
 use super::*;
 use clap::ValueEnum;
 use melody_engine::{
-    domain::{Action, Role, State},
+    domain::{Action, Check, Role, State},
     sdk::Sdk,
     security::Recovery,
     transport::now,
@@ -64,6 +64,21 @@ pub enum Work {
         session: String,
     },
     Tasks,
+    Nodes,
+    Verify {
+        session: String,
+        #[arg(long)]
+        commit: String,
+        #[arg(long="check", value_parser=check_name)]
+        checks: Vec<Check>,
+        #[arg(long)]
+        node: Option<String>,
+    },
+    Retry {
+        job: String,
+        #[arg(long)]
+        commit: String,
+    },
     Decide {
         session: String,
         #[arg(long)]
@@ -79,8 +94,24 @@ pub enum Work {
 #[derive(Subcommand)]
 pub enum Manager {
     Run,
+    Enroll {
+        name: String,
+        #[arg(long)]
+        project: String,
+        #[arg(long)]
+        checkout: PathBuf,
+        #[arg(long="check", required=true, value_parser=check_name)]
+        checks: Vec<Check>,
+    },
+    Disable {
+        node: String,
+    },
     #[command(flatten)]
     Control(Control),
+}
+fn check_name(name: &str) -> Result<Check, String> {
+    Check::parse(&format!("verify:{name}"))
+        .map_err(|_| "choose readme, manifest or lockfile".into())
 }
 fn instance(config: &Config) -> Result<Instance> {
     Instance::new(config.base.clone(), &config.instance)
@@ -337,11 +368,92 @@ pub async fn work(c: &Config, cmd: Work) -> Result<()> {
             title: read(c, "Title", "会话名称", false)?.to_string(),
             bot: None,
         },
+        Work::Manager {
+            action:
+                Manager::Enroll {
+                    name,
+                    project,
+                    checkout,
+                    checks,
+                },
+        } => {
+            ensure!(c.interactive, "local confirmation required");
+            let item = v.projects.get(&project).context("unknown project")?;
+            let worker = Instance::new(i.root, &name)?;
+            eprintln!(
+                "{}",
+                json!({"project":item.name,"manager":name,"read_only":checks,"duration_days":30})
+            );
+            confirm(c)?;
+            let id = worker
+                .enroll_verifier(
+                    &mut sdk,
+                    [(project, checkout)].into(),
+                    checks.into_iter().collect(),
+                )
+                .await?;
+            worker.start("manager").await?;
+            c.print(
+                "Verifier enrolled",
+                "已授权只读检查",
+                json!({"id":id,"instance":name}),
+            );
+            return Ok(());
+        }
+        Work::Manager {
+            action: Manager::Disable { node },
+        } => {
+            let permit = v.verifiers.get(&node).context("unknown manager")?;
+            eprintln!("{}", json!({"revoke":permit.name}));
+            confirm(c)?;
+            Action::DisableVerifier { node }
+        }
+        Work::Nodes => {
+            let projects: Vec<_> = v
+                .projects
+                .values()
+                .map(|p| json!({"id":p.id,"name":p.name}))
+                .collect();
+            c.print(
+                "Execution environments",
+                "执行环境",
+                json!({"nodes":v.nodes,"permits":v.verifiers,"projects":projects}),
+            );
+            return Ok(());
+        }
+        Work::Verify {
+            session,
+            commit,
+            checks,
+            node,
+        } => {
+            let parent = v.sessions.get(&session).context("unknown session")?;
+            let checks = if checks.is_empty() {
+                Check::ALL.to_vec()
+            } else {
+                checks
+            };
+            let mut seen = std::collections::BTreeSet::new();
+            let steps = checks
+                .into_iter()
+                .filter(|c| seen.insert(*c))
+                .map(|check| check.step(&parent.project, parent.bot.clone(), node.clone()))
+                .collect();
+            Action::Plan {
+                parent: session,
+                version: commit,
+                steps,
+            }
+        }
+        Work::Retry { job, commit } => Action::Retry {
+            job,
+            target: commit,
+        },
         Work::Tasks => {
             let jobs: Vec<_> = v
                 .jobs
                 .values()
-                .map(|j| json!({"id":j.id,"session":j.session,"state":j.state,"version":j.target}))
+                .map(|j| json!({"id":j.id,"group":j.group,"parent":j.parent,"node":j.node,"session":j.session,"state":j.state,"reason":j.reason,"version":j.target,"artifact":j.artifact,"evidence":j.evidence}))
                 .collect();
             c.print("Tasks", "任务", json!({"jobs":jobs}));
             return Ok(());

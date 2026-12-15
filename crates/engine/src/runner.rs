@@ -40,6 +40,7 @@ pub async fn run(shared: Shared) -> Result<()> {
     let mut workers = JoinSet::new();
     let mut poll = interval(Duration::from_millis(15));
     let mut checked = 0;
+    let mut checked_workers = 0;
     let mut checks = JoinSet::<bool>::new();
     loop {
         poll.tick().await;
@@ -77,7 +78,10 @@ pub async fn run(shared: Shared) -> Result<()> {
             if manager.setup().synthetic {
                 caps.insert("sample".into());
             }
-            manager.set_node(ready, caps)?;
+            if !manager.setup().synthetic && crate::verifier::installed() {
+                caps.insert(Check::Readme.capability().to_string());
+            }
+            manager.set_node(true, caps)?;
         }
         if checks.is_empty() && now() > checked + 24 {
             checked = now();
@@ -101,6 +105,12 @@ pub async fn run(shared: Shared) -> Result<()> {
         }
         let mut station = guard(&shared)?;
         let m = &mut *station;
+        if checked_workers != now() {
+            checked_workers = now();
+            if m.ledger.view.expire_workers(checked_workers) {
+                m.save()?;
+            }
+        }
         if !m.ledger.pending.is_empty() {
             let pending = std::mem::take(&mut m.ledger.pending);
             m.save()?;
@@ -137,7 +147,9 @@ pub async fn run(shared: Shared) -> Result<()> {
             let task = shared.clone();
             let synthetic = m.setup().synthetic;
             workers.spawn(async move {
-                let result = if synthetic {
+                let result = if matches!(Check::required(&job.required), Ok(Some(_))) {
+                    verify_job(task, &job).await
+                } else if synthetic {
                     sample(task, &job, rx).await
                 } else {
                     real(task, &job, rx).await
@@ -146,6 +158,38 @@ pub async fn run(shared: Shared) -> Result<()> {
             });
         }
     }
+}
+
+async fn verify_job(shared: Shared, job: &Job) -> Result<()> {
+    let (path, task) = {
+        let m = guard(&shared)?;
+        let view = &m.ledger.view;
+        let task = view.assignment(&job.id, now())?;
+        (
+            dunce::simplified(std::path::Path::new(
+                &view.projects[&task.project].directory,
+            ))
+            .to_path_buf(),
+            task,
+        )
+    };
+    if !crate::verifier::available(&path, &task).await {
+        return update(&shared, |v| {
+            v.transition(
+                &job.id,
+                State::Blocked,
+                "版本或工具不可用 · Commit or tool unavailable",
+                None,
+                now(),
+            )
+        });
+    }
+    update(&shared, |v| {
+        v.confirm_assignment(&job.node, &task, now())?;
+        v.transition(&job.id, State::Running, "", None, now())
+    })?;
+    let result = crate::verifier::verify(&path, task).await;
+    update(&shared, |v| v.report(&job.node, &result, now()))
 }
 
 fn start_job(view: &mut View, j: &Job, thread: String, turn: Option<String>) -> Result<()> {

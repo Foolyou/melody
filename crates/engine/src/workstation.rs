@@ -231,7 +231,18 @@ impl Instance {
             .truncate(false)
             .open(lock_path)?;
         lock.try_lock().context("instance active")?;
-        let station = self.open()?;
+        let store = Store::service(&self.dir("manager"), false)?;
+        if let Some(worker) = store.get::<crate::verifier::Worker>("worker")? {
+            return tokio::select! {
+                result=self.watch("manager")=>result,
+                result=worker.run(store, &self.name)=>result,
+            };
+        }
+        let station = Station::resume(store)?;
+        ensure!(
+            station.setup().root == self.root && station.setup().instance == self.name,
+            "instance identity mismatch"
+        );
         let link = station.route();
         let identity = station.identity().clone();
         let pipe = Pipe::bind(&station.setup().pipe())?;

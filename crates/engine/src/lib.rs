@@ -14,4 +14,6 @@ pub mod sdk;
 pub mod station;
 pub mod store;
 #[cfg(windows)]
+pub mod verifier;
+#[cfg(windows)]
 pub mod workstation;

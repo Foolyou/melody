@@ -1,5 +1,6 @@
 mod command;
 mod jobs;
+mod verification;
 use anyhow::{Context, Result, ensure};
 use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
 pub use command::*;
@@ -7,6 +8,7 @@ pub use jobs::*;
 use rand::{RngCore, rngs::OsRng};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap as Map, BTreeSet as Set};
+pub use verification::*;
 
 pub fn id() -> String {
     let mut raw = [0; 16];
@@ -311,6 +313,8 @@ pub struct View {
     pub primary_bot: Option<String>,
     pub projects: Map<String, Project>,
     pub nodes: Map<String, Node>,
+    #[serde(default)]
+    pub verifiers: Map<String, Permit>,
     pub bots: Map<String, Bot>,
     pub sessions: Map<String, Session>,
     pub devices: Map<String, Grant>,
@@ -327,6 +331,7 @@ impl View {
             primary_bot: None,
             projects: Map::new(),
             nodes: Map::new(),
+            verifiers: Map::new(),
             bots: Map::new(),
             sessions: Map::new(),
             devices: Map::new(),
@@ -370,11 +375,24 @@ impl View {
         out.nodes.retain(|k, _| grant.may_node(k));
         out.projects.retain(|k, _| grant.may_project(k));
         out.sessions.retain(|_, s| grant.allows(s));
+        out.verifiers.retain(|id, _| grant.may_node(id));
+        for permit in out.verifiers.values_mut() {
+            permit.projects.retain(|k| grant.may_project(k));
+        }
+        if !grant.admin() {
+            for project in out.projects.values_mut() {
+                project.directory.clear();
+            }
+        }
         out.jobs
             .retain(|_, job| out.sessions.contains_key(&job.session));
         let jobs: Set<_> = out.jobs.keys().cloned().collect();
         for job in out.jobs.values_mut() {
             job.dependencies.retain(|key| jobs.contains(key));
+            job.parent = job
+                .parent
+                .take()
+                .filter(|key| out.sessions.contains_key(key));
         }
         out.bots.retain(|_, b| grant.may_project(&b.project));
         for bot in out.bots.values_mut() {

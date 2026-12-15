@@ -21,6 +21,8 @@ pub struct Job {
     pub required: Set<String>,
     pub state: State,
     pub artifact: Option<String>,
+    #[serde(default)]
+    pub evidence: Option<Evidence>,
     pub reason: String,
     pub group: String,
     pub parent: Option<String>,
@@ -40,6 +42,7 @@ impl Job {
             required: Set::from(["codex".into()]),
             state: State::Queued,
             artifact: None,
+            evidence: None,
             reason: String::new(),
             group: id(),
             parent: None,
@@ -51,14 +54,16 @@ impl View {
     pub fn select_node(
         &self,
         grant: &Grant,
+        project: &str,
         desired: Option<&str>,
         required: &Set<String>,
         at: u64,
     ) -> Result<String> {
-        let candidates = self
-            .nodes
-            .values()
-            .filter(|n| grant.may_node(&n.id) && desired.is_none_or(|d| d == n.id));
+        let candidates = self.nodes.values().filter(|n| {
+            grant.may_node(&n.id)
+                && desired.is_none_or(|d| d == n.id)
+                && self.permits(&n.id, project, required, at)
+        });
         Ok(candidates
             .min_by_key(|n| {
                 (
@@ -85,7 +90,7 @@ impl View {
         let source = self
             .sessions
             .get(parent)
-            .filter(|s| grant.allows(s))
+            .filter(|s| !s.archived && grant.allows(s))
             .context("unknown origin")?;
         let bot = source.bot.as_ref().context("delegation requires a bot")?;
         let multi = self.primary_bot.as_ref() == Some(bot);
@@ -113,8 +118,17 @@ impl View {
                 );
             }
             let mut required = step.required.clone();
-            required.insert("codex".into());
-            let node = self.select_node(grant, step.node.as_deref(), &required, at)?;
+            ensure!(
+                required.len() <= 16 && required.iter().all(|x| valid_text(x, 80).is_ok()),
+                "invalid capability"
+            );
+            if Check::required(&required)?.is_some() {
+                ensure!(valid_commit(version), "verification needs a full commit");
+            } else {
+                required.insert("codex".into());
+            }
+            let node =
+                self.select_node(grant, &step.project, step.node.as_deref(), &required, at)?;
             let mut child = Session::new(
                 &step.project,
                 &node,
@@ -137,6 +151,7 @@ impl View {
                 job.state = State::Blocked;
                 job.reason = "required environment unavailable".into();
             }
+            child.generation = 1;
             child.current_job = Some(job.id.clone());
             child.state = job.state;
             deps.push(job.id.clone());
@@ -171,7 +186,12 @@ impl View {
             grant.role != Role::Viewer
                 && self.epoch == job.epoch
                 && grant.allows(session)
-                && job.node == session.node,
+                && job.node == session.node
+                && self.permits(&job.node, &session.project, &job.required, at)
+                && job.parent.as_ref().is_none_or(|parent| self
+                    .sessions
+                    .get(parent)
+                    .is_some_and(|origin| grant.allows(origin))),
             "permission changed"
         );
         ensure!(

@@ -70,6 +70,12 @@ pub enum Action {
         job: String,
         target: String,
     },
+    Register {
+        permit: Permit,
+    },
+    DisableVerifier {
+        node: String,
+    },
     Grant {
         grant: Grant,
     },
@@ -243,7 +249,8 @@ impl View {
                     g.may_project(project)
                         && g.may_node(node)
                         && self.projects.contains_key(project)
-                        && self.nodes.contains_key(node),
+                        && self.nodes.contains_key(node)
+                        && !self.verifiers.contains_key(node),
                     "project or node outside grant"
                 );
                 if let Some(b) = bot {
@@ -265,6 +272,12 @@ impl View {
                 turn,
             } => {
                 valid_text(text, 65536)?;
+                if let Some(s) = self.sessions.get(session) {
+                    ensure!(
+                        !self.verifiers.contains_key(&s.node),
+                        "read-only verification endpoint"
+                    );
+                }
                 let s = self.editable(g, session)?;
                 ensure!(
                     !s.archived && s.generation == *generation && s.turn == *turn,
@@ -500,15 +513,41 @@ impl View {
                     "not an unstarted check"
                 );
                 self.check_job(j, at)?;
+                ensure!(
+                    j.dependencies.iter().all(|k| self
+                        .jobs
+                        .get(k)
+                        .is_some_and(|prior| prior.target == *target
+                            && !matches!(prior.state, State::Failed | State::Stopped))),
+                    "dependency failed"
+                );
                 self.transition(job, State::Queued, "", None, at)?;
                 job.clone()
+            }
+            Action::Register { permit } => {
+                ensure!(g.admin(), "owner required");
+                self.register(permit.clone(), at)?
+            }
+            Action::DisableVerifier { node } => {
+                ensure!(g.admin(), "owner required");
+                self.verifiers
+                    .get_mut(node)
+                    .context("unknown verifier")?
+                    .until = at;
+                self.nodes
+                    .get_mut(node)
+                    .context("unknown verifier")?
+                    .available = false;
+                self.expire_workers(at);
+                node.clone()
             }
             Action::Grant { grant } => {
                 ensure!(
                     g.admin()
                         && grant.subset_of(g)
                         && grant.until > at
-                        && !self.devices.contains_key(&grant.device),
+                        && !self.devices.contains_key(&grant.device)
+                        && !self.nodes.contains_key(&grant.device),
                     "denied"
                 );
                 valid_text(&grant.name, 120)?;

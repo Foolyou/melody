@@ -1,6 +1,6 @@
 use crate::{
     domain::*,
-    link::{Candidate, Link, Reply, Request, rpc_service},
+    link::{Candidate, Link, Reply, Request, WorkerRequest, rpc_service},
     security::{Device, Key},
     store::Store,
     transport::{
@@ -197,7 +197,9 @@ impl Station {
             .nodes
             .get_mut(&self.profile.node)
             .context("node unavailable")?;
-        let changed = node.available != available || node.capabilities != capabilities;
+        let changed = node.available != available
+            || node.capabilities != capabilities
+            || now().saturating_sub(node.last_seen) >= 20;
         node.available = available;
         node.capabilities = capabilities;
         node.last_seen = now();
@@ -298,8 +300,92 @@ impl Station {
         }
         Ok(receipt)
     }
+    fn worker(&mut self, actor: &str, request: WorkerRequest, at: u64) -> Result<Reply> {
+        let Some(_) = self
+            .ledger
+            .view
+            .verifiers
+            .get(actor)
+            .filter(|p| p.until > at)
+        else {
+            return Ok(Reply::Denied);
+        };
+        let view = &mut self.ledger.view;
+        let node = view.nodes.get_mut(actor).context("verifier missing")?;
+        let ready = match &request {
+            WorkerRequest::Poll { installed, .. } => *installed,
+            _ => node.available,
+        };
+        let changed = node.available != ready || at >= node.last_seen + 20;
+        node.available = ready;
+        node.last_seen = at;
+        if changed {
+            self.changed()?;
+        }
+        if !ready {
+            return Ok(Reply::Unchanged);
+        }
+        if let WorkerRequest::Poll { active, .. } = request {
+            let v = &mut self.ledger.view;
+            let abandoned = v
+                .jobs
+                .values()
+                .filter(|j| {
+                    j.node == actor && j.state == State::Running && active.as_ref() != Some(&j.id)
+                })
+                .map(|j| j.id.clone())
+                .collect::<Vec<_>>();
+            for key in &abandoned {
+                v.transition(
+                    key,
+                    State::Unconfirmed,
+                    "缺少执行记录 · Missing execution record",
+                    None,
+                    at,
+                )?;
+            }
+            if !abandoned.is_empty() {
+                self.save()?;
+            }
+            if active.is_some() {
+                return Ok(Reply::Unchanged);
+            }
+            let view = &self.ledger.view;
+            let Some(key) = view.runnable(actor, at).into_iter().next() else {
+                return Ok(Reply::Unchanged);
+            };
+            return Ok(Reply::Offer(view.assignment(&key, at)?));
+        }
+        let mut next = self.ledger.clone();
+        let v = &mut next.view;
+        match request {
+            WorkerRequest::Start(task) => {
+                ensure!(self.online, "live authority required");
+                v.confirm_assignment(actor, &task, at)?;
+                v.transition(&task.job, State::Running, "", None, at)?;
+            }
+            WorkerRequest::Unavailable(task) => {
+                v.confirm_assignment(actor, &task, at)?;
+                v.transition(
+                    &task.job,
+                    State::Blocked,
+                    "版本或工具不可用 · Commit or tool unavailable",
+                    None,
+                    at,
+                )?;
+            }
+            WorkerRequest::Report(result) => v.report(actor, &result, at)?,
+            WorkerRequest::Poll { .. } => unreachable!(),
+        }
+        self.store.set("ledger", &next)?;
+        self.ledger = next;
+        Ok(Reply::Ok)
+    }
     pub fn handle(&mut self, actor: &str, request: Request) -> Result<Reply> {
         let at = now();
+        if let Request::Worker(worker) = request {
+            return Ok(self.worker(actor, worker, at).unwrap_or(Reply::Denied));
+        }
         let previous = self.invites.len();
         self.invites
             .retain(|_, t| t.expires > at && t.epoch == self.ledger.view.epoch);
@@ -348,7 +434,7 @@ impl Station {
             return Ok(Reply::Denied);
         };
         match request {
-            Request::Join { .. } => unreachable!(),
+            Request::Worker(_) | Request::Join { .. } => unreachable!(),
             Request::Invite { proof, until } => {
                 if !g.admin()
                     || !self.online

@@ -1,3 +1,4 @@
+use crate::domain::{Assignment, Evidence};
 use crate::{
     domain::{self, Command, Receipt, Role, View},
     security::{Device, Exchange, Key, Public, derive, lock, unlock},
@@ -32,7 +33,18 @@ pub struct Candidate {
     pub expires: u64,
 }
 #[derive(Serialize, Deserialize, Clone)]
+pub enum WorkerRequest {
+    Poll {
+        installed: bool,
+        active: Option<String>,
+    },
+    Start(Assignment),
+    Unavailable(Assignment),
+    Report(Evidence),
+}
+#[derive(Serialize, Deserialize, Clone)]
 pub enum Request {
+    Worker(WorkerRequest),
     Join { proof: String, name: String },
     Invite { proof: String, until: u64 },
     Authorize { id: String, allow: bool, role: Role },
@@ -44,7 +56,13 @@ pub enum Request {
 impl Request {
     pub fn needs_server(&self) -> bool {
         match self {
-            Self::Sync { .. } | Self::Lookup(_) => false,
+            Self::Sync { .. }
+            | Self::Lookup(_)
+            | Self::Worker(
+                WorkerRequest::Poll { .. }
+                | WorkerRequest::Report(_)
+                | WorkerRequest::Unavailable(_),
+            ) => false,
             Self::Execute(cmd) => cmd.action.sensitive(),
             _ => true,
         }
@@ -52,6 +70,7 @@ impl Request {
 }
 #[derive(Serialize, Deserialize)]
 pub enum Reply {
+    Offer(Assignment),
     Offline,
     Joined,
     Pending,
