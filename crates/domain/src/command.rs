@@ -1,0 +1,523 @@
+use super::*;
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub enum Action {
+    Create {
+        project: String,
+        node: String,
+        title: String,
+        bot: Option<String>,
+    },
+    Send {
+        session: String,
+        text: String,
+        generation: u64,
+        turn: Option<String>,
+    },
+    Stop {
+        session: String,
+        turn: String,
+    },
+    Decide {
+        session: String,
+        approval: String,
+        fingerprint: String,
+        allow: bool,
+    },
+    Read {
+        session: String,
+        seq: u64,
+    },
+    Draft {
+        session: String,
+        base: u64,
+        body: String,
+    },
+    Associate {
+        session: String,
+        bot: Option<String>,
+    },
+    Main {
+        bot: String,
+        session: Option<String>,
+    },
+    Remember {
+        bot: String,
+        version: u64,
+        decision: String,
+    },
+    Primary {
+        bot: Option<String>,
+    },
+    NewBot {
+        project: String,
+        name: String,
+        background: String,
+    },
+    Archive {
+        session: String,
+        archived: bool,
+    },
+    Delete {
+        session: String,
+    },
+    Plan {
+        parent: String,
+        version: String,
+        steps: Vec<Step>,
+    },
+    Retry {
+        job: String,
+        target: String,
+    },
+    Grant {
+        grant: Grant,
+    },
+    Revoke {
+        device: String,
+    },
+}
+impl Action {
+    pub fn sensitive(&self) -> bool {
+        !matches!(
+            self,
+            Self::Read { .. }
+                | Self::Draft { .. }
+                | Self::Create { .. }
+                | Self::Send { turn: None, .. }
+        )
+    }
+    pub fn may_queue(&self) -> bool {
+        !self.sensitive()
+    }
+}
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct Command {
+    pub id: String,
+    pub space: String,
+    pub epoch: u64,
+    pub issued: u64,
+    pub expires: u64,
+    pub action: Action,
+}
+impl Command {
+    pub fn new(view: &View, action: Action, at: u64) -> Self {
+        let ttl = if action.sensitive() { 60 } else { 86400 };
+        Self {
+            id: id(),
+            space: view.id.clone(),
+            epoch: view.epoch,
+            issued: at,
+            expires: at + ttl,
+            action,
+        }
+    }
+}
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct Receipt {
+    pub command: String,
+    pub object: String,
+    pub version: u64,
+    pub when: u64,
+}
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub enum Effect {
+    Steer {
+        session: String,
+        turn: String,
+        text: String,
+    },
+    Stop {
+        session: String,
+        turn: String,
+    },
+    Respond {
+        session: String,
+        approval: String,
+        allow: bool,
+    },
+}
+#[derive(Clone, Debug, Serialize, Deserialize)]
+struct Record {
+    actor: String,
+    digest: String,
+    receipt: Receipt,
+    expires: u64,
+}
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct Ledger {
+    pub view: View,
+    history: Map<String, Record>,
+    pub pending: Map<String, Effect>,
+}
+impl Ledger {
+    pub fn new(view: View) -> Self {
+        Self {
+            view,
+            history: Map::new(),
+            pending: Map::new(),
+        }
+    }
+    pub fn receipt(&self, actor: &str, cmd: &str, at: u64) -> Result<Option<Receipt>> {
+        self.view.grant(actor, at)?;
+        Ok(self
+            .history
+            .get(cmd)
+            .filter(|r| r.actor == actor)
+            .map(|r| r.receipt.clone()))
+    }
+    pub fn apply(&mut self, actor: &str, cmd: &Command, at: u64, live: bool) -> Result<Receipt> {
+        ensure!(
+            cmd.space == self.view.id && cmd.id.len() == 22,
+            "wrong space or request"
+        );
+        let grant = self.view.grant(actor, at)?.clone();
+        let digest = checksum(&serde_json::to_vec(cmd)?);
+        if let Some(prior) = self.history.get(&cmd.id) {
+            ensure!(
+                prior.actor == actor && prior.digest == digest,
+                "request collision"
+            );
+            return Ok(prior.receipt.clone());
+        }
+        ensure!(
+            cmd.epoch == self.view.epoch
+                && cmd.issued <= at + 30
+                && at < cmd.expires
+                && cmd.issued < cmd.expires
+                && cmd.expires - cmd.issued <= if cmd.action.sensitive() { 60 } else { 86400 },
+            "authorization changed or request expired"
+        );
+        ensure!(live || cmd.action.may_queue(), "live confirmation required");
+        ensure!(
+            grant.role != Role::Viewer || matches!(cmd.action, Action::Read { .. }),
+            "read only"
+        );
+        let mut next = self.view.clone();
+        let (object, effect) = next.execute(&grant, &cmd.action, at)?;
+        next.revision += 1;
+        let receipt = Receipt {
+            command: cmd.id.clone(),
+            object,
+            version: next.revision,
+            when: at,
+        };
+        self.view = next;
+        if let Some(e) = effect {
+            self.pending.insert(cmd.id.clone(), e);
+        }
+        self.history
+            .retain(|_, r| r.expires.saturating_add(604800) > at);
+        self.history.insert(
+            cmd.id.clone(),
+            Record {
+                actor: actor.into(),
+                digest,
+                receipt: receipt.clone(),
+                expires: cmd.expires,
+            },
+        );
+        Ok(receipt)
+    }
+}
+impl View {
+    fn editable(&mut self, grant: &Grant, sid: &str) -> Result<&mut Session> {
+        self.sessions
+            .get_mut(sid)
+            .filter(|s| grant.allows(s))
+            .context("session unavailable")
+    }
+    fn execute(&mut self, g: &Grant, action: &Action, at: u64) -> Result<(String, Option<Effect>)> {
+        let actor = &g.device;
+        let epoch = self.epoch;
+        let mut effect = None;
+        let result = match action {
+            Action::Create {
+                project,
+                node,
+                title,
+                bot,
+            } => {
+                valid_text(title, 240)?;
+                ensure!(
+                    g.may_project(project)
+                        && g.may_node(node)
+                        && self.projects.contains_key(project)
+                        && self.nodes.contains_key(node),
+                    "project or node outside grant"
+                );
+                if let Some(b) = bot {
+                    ensure!(
+                        self.bots.get(b).is_some_and(|x| &x.project == project),
+                        "invalid bot"
+                    );
+                }
+                let mut s = Session::new(project, node, title, at);
+                s.bot = bot.clone();
+                let id = s.id.clone();
+                self.sessions.insert(id.clone(), s);
+                id
+            }
+            Action::Send {
+                session,
+                text,
+                generation,
+                turn,
+            } => {
+                valid_text(text, 65536)?;
+                let s = self.editable(g, session)?;
+                ensure!(
+                    !s.archived && s.generation == *generation && s.turn == *turn,
+                    "turn changed; keep draft"
+                );
+                if let Some(t) = turn {
+                    ensure!(
+                        matches!(s.state, State::Running | State::Input),
+                        "active turn unavailable"
+                    );
+                    effect = Some(Effect::Steer {
+                        session: session.clone(),
+                        turn: t.clone(),
+                        text: text.clone(),
+                    });
+                    session.clone()
+                } else {
+                    ensure!(!s.state.busy(), "execution already pending");
+                    let mut job = Job::direct(s, actor, epoch, text.clone(), at);
+                    s.add(Author::User, text.clone(), actor, at);
+                    s.current_job = Some(job.id.clone());
+                    s.generation += 1;
+                    let node = s.node.clone();
+                    if !self
+                        .nodes
+                        .get(&node)
+                        .is_some_and(|n| n.ready(&job.required, at))
+                    {
+                        job.state = State::Blocked;
+                        job.reason = "required environment unavailable".into();
+                    }
+                    self.sessions.get_mut(session).unwrap().state = job.state;
+                    let id = job.id.clone();
+                    self.jobs.insert(id.clone(), job);
+                    id
+                }
+            }
+            Action::Stop { session, turn } => {
+                let s = self.editable(g, session)?;
+                ensure!(
+                    s.turn.as_ref() == Some(turn)
+                        && matches!(s.state, State::Input | State::Running | State::Approval),
+                    "inactive turn"
+                );
+                s.approval = None;
+                s.state = State::Unconfirmed;
+                s.add(Author::System, "Stop requested".into(), actor, at);
+                effect = Some(Effect::Stop {
+                    session: session.clone(),
+                    turn: turn.clone(),
+                });
+                session.clone()
+            }
+            Action::Decide {
+                session,
+                approval,
+                fingerprint,
+                allow,
+            } => {
+                let s = self.editable(g, session)?;
+                let a = s.approval.as_ref().context("already handled")?;
+                ensure!(
+                    s.state == State::Approval
+                        && &a.id == approval
+                        && a.epoch == epoch
+                        && a.expires > at
+                        && a.fingerprint() == *fingerprint
+                        && s.turn.as_ref() == Some(&a.turn),
+                    "approval mismatch"
+                );
+                let verdict = if *allow { "Approved once" } else { "Denied" };
+                s.add(
+                    Author::System,
+                    format!("{verdict} · {}", a.action),
+                    actor,
+                    at,
+                );
+                s.approval = None;
+                s.state = State::Unconfirmed;
+                effect = Some(Effect::Respond {
+                    session: session.clone(),
+                    approval: approval.clone(),
+                    allow: *allow,
+                });
+                session.clone()
+            }
+            Action::Read { session, seq } => {
+                let s = self.editable(g, session)?;
+                s.read = s
+                    .read
+                    .max((*seq).min(s.messages.last().map_or(0, |m| m.seq)));
+                session.clone()
+            }
+            Action::Draft {
+                session,
+                base,
+                body,
+            } => {
+                ensure!(body.len() <= 65536, "draft too large");
+                let revision = self.revision + 1;
+                let s = self.editable(g, session)?;
+                s.drafts
+                    .retain(|d| d.version != *base && &d.device != actor);
+                if !body.is_empty() {
+                    s.drafts.push(Draft {
+                        device: actor.clone(),
+                        body: body.clone(),
+                        version: revision,
+                        time: at,
+                    });
+                }
+                session.clone()
+            }
+            Action::Associate { session, bot } => {
+                let project = self.editable(g, session)?.project.clone();
+                if let Some(b) = bot {
+                    ensure!(
+                        self.bots.get(b).is_some_and(|x| x.project == project),
+                        "wrong project"
+                    );
+                }
+                for b in self.bots.values_mut() {
+                    if b.main.as_ref() == Some(session) && bot.as_ref() != Some(&b.id) {
+                        b.main = None;
+                    }
+                }
+                let s = self.editable(g, session)?;
+                s.bot = bot.clone();
+                s.manually_assigned = true;
+                session.clone()
+            }
+            Action::Main { bot, session } => {
+                if let Some(s) = session {
+                    ensure!(
+                        self.editable(g, s)?.bot.as_ref() == Some(bot),
+                        "not associated"
+                    );
+                }
+                let b = self
+                    .bots
+                    .get_mut(bot)
+                    .filter(|b| g.may_project(&b.project))
+                    .context("bot unavailable")?;
+                b.main = session.clone();
+                b.version += 1;
+                bot.clone()
+            }
+            Action::NewBot {
+                project,
+                name,
+                background,
+            } => {
+                valid_text(name, 160)?;
+                ensure!(g.admin() && background.len() <= 8192, "admin required");
+                let id = self.bot(name, project)?;
+                self.bots.get_mut(&id).unwrap().background = background.clone();
+                id
+            }
+            Action::Remember {
+                bot,
+                version,
+                decision,
+            } => {
+                valid_text(decision, 4096)?;
+                let b = self
+                    .bots
+                    .get_mut(bot)
+                    .filter(|b| g.may_project(&b.project))
+                    .context("unknown bot")?;
+                ensure!(b.version == *version, "check current version");
+                b.decisions.push(decision.clone());
+                b.version += 1;
+                bot.clone()
+            }
+            Action::Primary { bot } => {
+                ensure!(
+                    g.admin() && bot.as_ref().is_none_or(|id| self.bots.contains_key(id)),
+                    "not authorized"
+                );
+                self.primary_bot = bot.clone();
+                self.id.clone()
+            }
+            Action::Archive { session, archived } => {
+                self.editable(g, session)?.archived = *archived;
+                session.clone()
+            }
+            Action::Delete { session } => {
+                ensure!(
+                    g.admin() && !self.editable(g, session)?.state.busy(),
+                    "cannot remove session"
+                );
+                ensure!(
+                    !self
+                        .jobs
+                        .values()
+                        .any(|j| j.parent.as_ref() == Some(session) && j.state.busy()),
+                    "delegated work pending"
+                );
+                self.sessions.remove(session);
+                self.removed.insert(session.clone());
+                self.jobs.retain(|_, j| &j.session != session);
+                for bot in self.bots.values_mut() {
+                    if bot.main.as_ref() == Some(session) {
+                        bot.main = None;
+                    }
+                }
+                session.clone()
+            }
+            Action::Plan {
+                parent,
+                version,
+                steps,
+            } => self.plan(g, parent, version, steps, at)?,
+            Action::Retry { job, target } => {
+                let j = self.jobs.get(job).context("unknown job")?;
+                ensure!(
+                    j.state == State::Blocked && j.target == *target && &j.actor == actor,
+                    "not an unstarted check"
+                );
+                self.check_job(j, at)?;
+                self.transition(job, State::Queued, "", None, at)?;
+                job.clone()
+            }
+            Action::Grant { grant } => {
+                ensure!(
+                    g.admin()
+                        && grant.subset_of(g)
+                        && grant.until > at
+                        && !self.devices.contains_key(&grant.device),
+                    "denied"
+                );
+                valid_text(&grant.name, 120)?;
+                ensure!(
+                    grant.projects.iter().all(|p| self.projects.contains_key(p))
+                        && grant.nodes.iter().all(|n| self.nodes.contains_key(n)),
+                    "unknown scope"
+                );
+                self.devices.insert(grant.device.clone(), grant.clone());
+                grant.device.clone()
+            }
+            Action::Revoke { device } => {
+                ensure!(
+                    g.admin() && device != actor && self.devices.remove(device).is_some(),
+                    "denied"
+                );
+                self.epoch += 1;
+                for s in self.sessions.values_mut() {
+                    if s.approval.take().is_some() {
+                        s.state = State::Unconfirmed;
+                    }
+                }
+                device.clone()
+            }
+        };
+        Ok((result, effect))
+    }
+}

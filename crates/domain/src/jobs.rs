@@ -1,0 +1,251 @@
+use super::*;
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct Step {
+    pub project: String,
+    pub bot: Option<String>,
+    pub node: Option<String>,
+    pub required: Set<String>,
+    pub goal: String,
+    pub depends_on: Vec<usize>,
+}
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct Job {
+    pub id: String,
+    pub actor: String,
+    pub epoch: u64,
+    pub session: String,
+    pub node: String,
+    pub prompt: String,
+    pub target: String,
+    pub dependencies: Set<String>,
+    pub required: Set<String>,
+    pub state: State,
+    pub artifact: Option<String>,
+    pub reason: String,
+    pub group: String,
+    pub parent: Option<String>,
+    pub created: u64,
+}
+impl Job {
+    pub fn direct(session: &Session, actor: &str, epoch: u64, prompt: String, at: u64) -> Self {
+        Self {
+            id: id(),
+            actor: actor.into(),
+            epoch,
+            session: session.id.clone(),
+            node: session.node.clone(),
+            prompt,
+            target: String::new(),
+            dependencies: Set::new(),
+            required: Set::from(["codex".into()]),
+            state: State::Queued,
+            artifact: None,
+            reason: String::new(),
+            group: id(),
+            parent: None,
+            created: at,
+        }
+    }
+}
+impl View {
+    pub fn select_node(
+        &self,
+        grant: &Grant,
+        desired: Option<&str>,
+        required: &Set<String>,
+        at: u64,
+    ) -> Result<String> {
+        let candidates = self
+            .nodes
+            .values()
+            .filter(|n| grant.may_node(&n.id) && desired.is_none_or(|d| d == n.id));
+        Ok(candidates
+            .min_by_key(|n| {
+                (
+                    !n.ready(required, at),
+                    !required.is_subset(&n.capabilities),
+                    !n.preferred,
+                    &n.id,
+                )
+            })
+            .context("no authorized execution node")?
+            .id
+            .clone())
+    }
+    pub(crate) fn plan(
+        &mut self,
+        grant: &Grant,
+        parent: &str,
+        version: &str,
+        steps: &[Step],
+        at: u64,
+    ) -> Result<String> {
+        valid_text(version, 160)?;
+        ensure!((1..=24).contains(&steps.len()), "invalid step count");
+        let source = self
+            .sessions
+            .get(parent)
+            .filter(|s| grant.allows(s))
+            .context("unknown origin")?;
+        let bot = source.bot.as_ref().context("delegation requires a bot")?;
+        let multi = self.primary_bot.as_ref() == Some(bot);
+        let project = source.project.clone();
+        let group = id();
+        let mut deps: Vec<String> = vec![];
+        for (i, step) in steps.iter().enumerate() {
+            valid_text(&step.goal, 32768)?;
+            ensure!(
+                (multi || project == step.project)
+                    && grant.may_project(&step.project)
+                    && self.projects.contains_key(&step.project),
+                "delegation exceeds project"
+            );
+            ensure!(
+                step.depends_on.iter().all(|idx| *idx < i),
+                "invalid dependency"
+            );
+            if let Some(b) = &step.bot {
+                ensure!(
+                    self.bots
+                        .get(b)
+                        .is_some_and(|bot| bot.project == step.project),
+                    "bot outside project"
+                );
+            }
+            let mut required = step.required.clone();
+            required.insert("codex".into());
+            let node = self.select_node(grant, step.node.as_deref(), &required, at)?;
+            let mut child = Session::new(
+                &step.project,
+                &node,
+                &step.goal.chars().take(52).collect::<String>(),
+                at,
+            );
+            child.bot = step.bot.clone();
+            child.add(Author::User, step.goal.clone(), &grant.device, at);
+            let mut job = Job::direct(&child, &grant.device, self.epoch, step.goal.clone(), at);
+            job.target = version.into();
+            job.required = required;
+            job.group = group.clone();
+            job.parent = Some(parent.into());
+            job.dependencies = step
+                .depends_on
+                .iter()
+                .map(|idx| deps[*idx].clone())
+                .collect();
+            if !self.nodes[&node].ready(&job.required, at) {
+                job.state = State::Blocked;
+                job.reason = "required environment unavailable".into();
+            }
+            child.current_job = Some(job.id.clone());
+            child.state = job.state;
+            deps.push(job.id.clone());
+            self.sessions.insert(child.id.clone(), child);
+            self.jobs.insert(job.id.clone(), job);
+        }
+        Ok(group)
+    }
+    pub fn runnable(&self, node: &str, at: u64) -> Vec<String> {
+        self.jobs
+            .values()
+            .filter(|job| {
+                job.node == node
+                    && job.state == State::Queued
+                    && job.dependencies.iter().all(|key| {
+                        self.jobs.get(key).is_some_and(|prior| {
+                            prior.state == State::Complete && prior.target == job.target
+                        })
+                    })
+                    && self.check_job(job, at).is_ok()
+            })
+            .map(|j| j.id.clone())
+            .collect()
+    }
+    pub fn check_job(&self, job: &Job, at: u64) -> Result<()> {
+        let grant = self.grant(&job.actor, at)?;
+        let session = self
+            .sessions
+            .get(&job.session)
+            .context("session unavailable")?;
+        ensure!(
+            grant.role != Role::Viewer
+                && self.epoch == job.epoch
+                && grant.allows(session)
+                && job.node == session.node,
+            "permission changed"
+        );
+        ensure!(
+            self.nodes
+                .get(&job.node)
+                .is_some_and(|n| n.ready(&job.required, at)),
+            "environment unavailable"
+        );
+        ensure!(session.current_job.as_ref() == Some(&job.id), "stale job");
+        Ok(())
+    }
+    pub fn transition(
+        &mut self,
+        job: &str,
+        next: State,
+        reason: &str,
+        artifact: Option<String>,
+        at: u64,
+    ) -> Result<()> {
+        let j = self.jobs.get_mut(job).context("unknown job")?;
+        ensure!(
+            j.state.busy() || j.state == State::Blocked && next == State::Queued,
+            "job already terminated"
+        );
+        let session = self
+            .sessions
+            .get_mut(&j.session)
+            .context("unknown session")?;
+        ensure!(
+            session.current_job.as_deref() == Some(job),
+            "target changed"
+        );
+        if next == State::Blocked {
+            ensure!(
+                matches!(j.state, State::Queued | State::Blocked),
+                "attempted work cannot become unstarted"
+            );
+        }
+        if next == State::Queued {
+            ensure!(j.state == State::Blocked, "only blocked work can retry");
+        }
+        j.state = next;
+        j.reason = reason.into();
+        j.artifact = artifact;
+        session.state = next;
+        session.updated = at;
+        if !next.busy() {
+            session.turn = None;
+            session.approval = None;
+            if !reason.is_empty() {
+                session.add(Author::System, reason.into(), &j.node, at);
+            }
+        }
+        self.revision += 1;
+        Ok(())
+    }
+    pub fn recover_uncertain(&mut self, at: u64) {
+        let jobs: Vec<_> = self
+            .jobs
+            .values()
+            .filter(|j| matches!(j.state, State::Running | State::Input | State::Approval))
+            .map(|j| j.id.clone())
+            .collect();
+        for job in jobs {
+            if let Some(s) = self.sessions.get_mut(&self.jobs[&job].session) {
+                s.approval = None;
+            }
+            let _ = self.transition(
+                &job,
+                State::Unconfirmed,
+                "lost runtime connection",
+                None,
+                at,
+            );
+        }
+    }
+}

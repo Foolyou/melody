@@ -1,0 +1,421 @@
+use crate::{
+    domain::*,
+    link::{Candidate, Link, Reply, Request, rpc_service},
+    security::{Device, Key},
+    store::Store,
+    transport::{Endpoint, Identity, Mailbox, Op, Service, StreamService, b64, now, random},
+};
+use anyhow::{Context, Result, ensure};
+use prost::Message;
+use serde::{Deserialize, Serialize};
+use std::{
+    collections::{BTreeMap as Map, BTreeSet as Set},
+    path::{Path, PathBuf},
+    sync::{Arc, Mutex},
+};
+use zeroize::Zeroizing;
+
+#[derive(Clone, Serialize, Deserialize)]
+pub struct Setup {
+    pub root: PathBuf,
+    pub instance: String,
+    pub label: String,
+    pub projects: Vec<(String, PathBuf)>,
+    pub relay: Option<Endpoint>,
+    pub lan: Option<String>,
+    pub synthetic: bool,
+}
+impl Setup {
+    pub fn pipe(&self) -> String {
+        format!(
+            "manager-{}-{}",
+            self.instance,
+            &checksum(self.root.to_string_lossy().as_bytes())[..12]
+        )
+    }
+}
+#[derive(Serialize, Deserialize)]
+struct Profile {
+    identity: Identity,
+    seed: [u8; 32],
+    setup: Setup,
+    node: String,
+    mailbox: String,
+}
+#[derive(Serialize, Deserialize)]
+struct Event {
+    revision: u64,
+    device: String,
+    object: String,
+    hash: String,
+    at: u64,
+}
+struct Ticket {
+    expires: u64,
+    requested: Option<Candidate>,
+    issuer: String,
+    epoch: u64,
+}
+pub struct Station {
+    pub ledger: Ledger,
+    profile: Profile,
+    store: Store,
+    pub id: Arc<Device>,
+    invites: Map<String, Ticket>,
+    pending_version: u64,
+    pub online: bool,
+}
+pub type Shared = Arc<Mutex<Station>>;
+impl Station {
+    pub fn create(store: Store, setup: Setup, owner: &str) -> Result<Self> {
+        ensure!(
+            store.get::<Profile>("profile")?.is_none(),
+            "already initialized"
+        );
+        let seed: Key = Zeroizing::new(random());
+        let id = Arc::new(Device::from_seed(&seed));
+        let mut v = View::empty(&setup.label);
+        v.devices
+            .insert(owner.into(), Grant::owner(owner.into(), "Windows".into()));
+        let node = id.public().id();
+        v.nodes.insert(
+            node.clone(),
+            Node {
+                id: node.clone(),
+                name: setup.instance.clone(),
+                platform: "Windows".into(),
+                available: false,
+                preferred: true,
+                capabilities: Set::new(),
+                last_seen: 0,
+            },
+        );
+        for (label, path) in &setup.projects {
+            valid_text(label, 160)?;
+            let directory = if setup.synthetic {
+                path.clone()
+            } else {
+                ensure!(path.is_dir(), "project directory missing");
+                path.canonicalize()?
+            };
+            let project = v.project(label, &directory.to_string_lossy());
+            let bot = v.bot(label, &project)?;
+            let mut session = Session::new(&project, &node, label, now());
+            session.bot = Some(bot.clone());
+            v.bots.get_mut(&bot).unwrap().main = Some(session.id.clone());
+            v.sessions.insert(session.id.clone(), session);
+        }
+        if let Some(project) = v.projects.keys().next().cloned() {
+            let bot = v.bot("Melody", &project)?;
+            v.primary_bot = Some(bot.clone());
+            let mut main = Session::new(&project, &node, "Melody", now());
+            main.bot = Some(bot.clone());
+            v.bots.get_mut(&bot).unwrap().main = Some(main.id.clone());
+            v.sessions.insert(main.id.clone(), main);
+        }
+        v.revision = 1;
+        let profile = Profile {
+            identity: Identity::create()?,
+            seed: *seed,
+            setup,
+            node,
+            mailbox: b64(random::<32>()),
+        };
+        let ledger = Ledger::new(v);
+        store.transaction(|db| {
+            db.set("profile", &profile)?;
+            db.set("ledger", &ledger)
+        })?;
+        Ok(Self {
+            ledger,
+            profile,
+            store,
+            id,
+            invites: Map::new(),
+            pending_version: 1,
+            online: true,
+        })
+    }
+    pub fn resume(store: Store) -> Result<Self> {
+        let profile: Profile = store.get("profile")?.context("instance not initialized")?;
+        let id = Arc::new(Device::from_seed(&profile.seed));
+        ensure!(
+            id.public().id() == profile.node,
+            "station identity inconsistent"
+        );
+        let mut ledger: Ledger = store.get("ledger")?.context("missing ledger")?;
+        ledger.view.recover_uncertain(now());
+        ledger.pending.clear();
+        ledger.view.revision += 1;
+        store.set("ledger", &ledger)?;
+        Ok(Self {
+            profile,
+            store,
+            ledger,
+            id,
+            invites: Map::new(),
+            pending_version: 0,
+            online: true,
+        })
+    }
+    pub fn setup(&self) -> &Setup {
+        &self.profile.setup
+    }
+    pub fn identity(&self) -> &Identity {
+        &self.profile.identity
+    }
+    pub fn node(&self) -> &str {
+        &self.profile.node
+    }
+    pub fn route(&self) -> Link {
+        Link {
+            space: self.ledger.view.id.clone(),
+            peer: self.id.public().clone(),
+            mailbox: self.profile.mailbox.clone(),
+            ipc: Some(self.profile.setup.pipe()),
+            lan: self
+                .profile
+                .setup
+                .lan
+                .clone()
+                .map(|s| self.profile.identity.endpoint(s)),
+            server: self.profile.setup.relay.clone(),
+        }
+    }
+    pub fn set_lan(&mut self, addr: String) -> Result<()> {
+        self.profile.identity.endpoint(addr.clone()).validate()?;
+        self.profile.setup.lan = Some(addr);
+        self.store.set("profile", &self.profile)
+    }
+    pub fn set_node(&mut self, available: bool, capabilities: Set<String>) -> Result<()> {
+        let node = self
+            .ledger
+            .view
+            .nodes
+            .get_mut(&self.profile.node)
+            .context("node unavailable")?;
+        let changed = node.available != available || node.capabilities != capabilities;
+        node.available = available;
+        node.capabilities = capabilities;
+        node.last_seen = now();
+        if changed {
+            self.changed()?;
+        }
+        Ok(())
+    }
+    pub fn changed(&mut self) -> Result<()> {
+        self.ledger.view.revision += 1;
+        self.save()
+    }
+    pub fn save(&self) -> Result<()> {
+        self.store.set("ledger", &self.ledger)
+    }
+    pub fn service(shared: &Shared) -> Result<Service> {
+        let locked = shared
+            .lock()
+            .map_err(|_| anyhow::anyhow!("instance unavailable"))?;
+        let manager = shared.clone();
+        let direct = rpc_service(
+            locked.ledger.view.id.clone(),
+            locked.id.clone(),
+            move |actor, req| {
+                let mut s = manager
+                    .lock()
+                    .map_err(|_| anyhow::anyhow!("instance unavailable"))?;
+                s.handle(actor, req)
+            },
+        );
+        let mailbox = Mailbox::open(":memory:")?;
+        Ok(StreamService::new(move |frame| {
+            let rpc = direct.clone();
+            let offers = mailbox.clone();
+            async move {
+                match frame.op() {
+                    Op::Direct => rpc.dispatch(frame).await,
+                    Op::Locate | Op::Publish => offers.exchange(frame).await,
+                    Op::Ping => Ok(frame.response()),
+                    _ => anyhow::bail!("unsupported manager operation"),
+                }
+            }
+        }))
+    }
+    fn commit(&mut self, actor: &str, cmd: &Command) -> Result<Receipt> {
+        let mut next = self.ledger.clone();
+        let receipt = next.apply(actor, cmd, now(), self.online)?;
+        if next.view.revision == self.ledger.view.revision {
+            return Ok(receipt);
+        }
+        let event = Event {
+            revision: receipt.version,
+            device: actor.into(),
+            object: receipt.object.clone(),
+            hash: checksum(&serde_json::to_vec(cmd)?),
+            at: receipt.when,
+        };
+        self.store.transaction(|tx| {
+            tx.set("ledger", &next)?;
+            tx.event(&next.view.id, next.view.revision, &event)?;
+            tx.compact(&next.view.id, next.view.revision.saturating_sub(1000))
+        })?;
+        self.ledger = next;
+        if matches!(cmd.action, Action::Revoke { .. }) {
+            self.invites.clear();
+        }
+        Ok(receipt)
+    }
+    pub fn handle(&mut self, actor: &str, request: Request) -> Result<Reply> {
+        let at = now();
+        let previous = self.invites.len();
+        self.invites
+            .retain(|_, t| t.expires > at && t.epoch == self.ledger.view.epoch);
+        if previous != self.invites.len() {
+            self.pending_version = self.ledger.view.revision;
+            self.ledger.view.revision += 1;
+        }
+        let view = &self.ledger.view;
+        if let Request::Join { proof, name } = request {
+            if view.grant(actor, at).is_ok() {
+                return Ok(Reply::Joined);
+            }
+            if !self.online {
+                return Ok(Reply::Denied);
+            }
+            let Some(ticket) = self.invites.get_mut(&proof) else {
+                return Ok(Reply::Expired);
+            };
+            if let Some(p) = &ticket.requested {
+                return Ok(if p.id == actor {
+                    Reply::Pending
+                } else {
+                    Reply::Denied
+                });
+            }
+            valid_text(&name, 100)?;
+            ticket.requested = Some(Candidate {
+                id: actor.into(),
+                name,
+                expires: ticket.expires,
+            });
+            self.ledger.view.revision += 1;
+            self.pending_version = self.ledger.view.revision;
+            return Ok(Reply::Pending);
+        }
+        let Ok(g) = view.grant(actor, at) else {
+            return Ok(Reply::Denied);
+        };
+        match request {
+            Request::Join { .. } => unreachable!(),
+            Request::Invite { proof, until } => {
+                if !g.admin()
+                    || !self.online
+                    || until <= at
+                    || until > at + 630
+                    || proof.len() != 43
+                    || self.invites.len() >= 32
+                    || self.invites.contains_key(&proof)
+                {
+                    return Ok(Reply::Denied);
+                }
+                self.invites.insert(
+                    proof,
+                    Ticket {
+                        expires: until,
+                        issuer: actor.into(),
+                        requested: None,
+                        epoch: view.epoch,
+                    },
+                );
+                Ok(Reply::Ok)
+            }
+            Request::Authorize { id, allow, role } => {
+                if !g.admin() || !self.online {
+                    return Ok(Reply::Denied);
+                }
+                let Some((key, ticket)) = self
+                    .invites
+                    .iter()
+                    .find(|(_, t)| t.requested.as_ref().is_some_and(|r| r.id == id))
+                else {
+                    return Ok(Reply::Expired);
+                };
+                if !view.grant(&ticket.issuer, at).is_ok_and(|g| g.admin()) {
+                    return Ok(Reply::Denied);
+                }
+                let name = ticket.requested.as_ref().unwrap().name.clone();
+                let key = key.clone();
+                if allow {
+                    let grant = Grant {
+                        device: id,
+                        name,
+                        role,
+                        projects: view.projects.keys().cloned().collect(),
+                        nodes: view.nodes.keys().cloned().collect(),
+                        until: at + 90 * 86400,
+                    };
+                    let cmd = Command::new(view, Action::Grant { grant }, at);
+                    self.commit(actor, &cmd)?;
+                } else {
+                    self.ledger.view.revision += 1;
+                }
+                self.invites.remove(&key);
+                self.pending_version = self.ledger.view.revision;
+                Ok(Reply::Ok)
+            }
+            Request::Sync { since } => {
+                if since > view.revision {
+                    return Ok(Reply::Conflict);
+                }
+                if since == view.revision && since > self.pending_version {
+                    return Ok(Reply::Unchanged);
+                }
+                let pending = if g.admin() {
+                    self.invites
+                        .values()
+                        .filter_map(|t| t.requested.clone())
+                        .collect()
+                } else {
+                    vec![]
+                };
+                Ok(Reply::State {
+                    view: Box::new(view.for_device(actor, at)?),
+                    pending,
+                })
+            }
+            Request::Lookup(key) => Ok(self
+                .ledger
+                .receipt(actor, &key, at)?
+                .map(Reply::Recorded)
+                .unwrap_or(Reply::Missing)),
+            Request::Execute(cmd) => {
+                if matches!(cmd.action, Action::Grant { .. }) {
+                    return Ok(Reply::Denied);
+                }
+                Ok(match self.commit(actor, &cmd) {
+                    Ok(r) => Reply::Recorded(r),
+                    Err(_) => Reply::Conflict,
+                })
+            }
+            Request::Checkpoint => {
+                if !g.admin() || !self.online {
+                    return Ok(Reply::Denied);
+                }
+                let payload = b64(self
+                    .id
+                    .sign(
+                        "checkpoint/1",
+                        &serde_json::to_vec(&(view.id.clone(), view.epoch, view.revision, actor))?,
+                    )
+                    .encode_to_vec());
+                Ok(Reply::Backup {
+                    epoch: view.epoch,
+                    revision: view.revision,
+                    payload,
+                })
+            }
+        }
+    }
+}
+pub fn project_directory(dir: &Path) -> Result<PathBuf> {
+    ensure!(dir.is_dir(), "missing directory");
+    Ok(dir.canonicalize()?)
+}

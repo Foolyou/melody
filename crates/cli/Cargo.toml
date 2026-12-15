@@ -1,0 +1,24 @@
+[package]
+name = "melody"
+edition.workspace = true
+version.workspace = true
+publish.workspace = true
+
+[features]
+default = ["workstation"]
+workstation = ["dep:melody-engine","dep:qrcode"]
+
+[dependencies]
+anyhow.workspace = true
+base64.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+zeroize.workspace = true
+tokio.workspace = true
+melody-engine = {workspace=true,optional=true}
+melody-transport.workspace = true
+clap = {version="4",features=["derive"]}
+clap_complete = "4"
+rpassword = "7"
+dirs = "6"
+qrcode = { version="0.14", default-features=false, optional=true }

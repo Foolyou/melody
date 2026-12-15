@@ -1,0 +1,418 @@
+use super::*;
+use clap::ValueEnum;
+use melody_engine::{
+    domain::{Action, Role, State},
+    sdk::Sdk,
+    security::Recovery,
+    transport::now,
+    workstation::Instance,
+};
+use std::io::{BufRead, IsTerminal, Write};
+use zeroize::Zeroizing;
+#[derive(Subcommand)]
+pub enum Control {
+    Start,
+    Stop,
+    Status,
+    Restart,
+    Autostart {
+        #[arg(value_enum)]
+        switch: Switch,
+    },
+}
+#[derive(Clone, ValueEnum)]
+pub enum Switch {
+    On,
+    Off,
+}
+#[derive(Subcommand)]
+pub enum Work {
+    Init {
+        #[arg(long)]
+        project: Vec<PathBuf>,
+        #[arg(long)]
+        demo: bool,
+        #[arg(long)]
+        lan: bool,
+        #[arg(long)]
+        endpoint: Option<PathBuf>,
+    },
+    Status,
+    Manager {
+        #[command(subcommand)]
+        action: Manager,
+    },
+    Invite,
+    Pair,
+    Devices,
+    Confirm {
+        #[arg(long)]
+        deny: bool,
+    },
+    Revoke,
+    Sessions,
+    Create {
+        #[arg(long)]
+        project: String,
+        #[arg(long)]
+        node: String,
+    },
+    Send {
+        session: String,
+    },
+    History {
+        session: String,
+    },
+    Tasks,
+    Decide {
+        session: String,
+        #[arg(long)]
+        deny: bool,
+    },
+    StopTurn {
+        session: String,
+    },
+    Backup,
+    ChangePassword,
+    Diagnose,
+}
+#[derive(Subcommand)]
+pub enum Manager {
+    Run,
+    #[command(flatten)]
+    Control(Control),
+}
+fn instance(config: &Config) -> Result<Instance> {
+    Instance::new(config.base.clone(), &config.instance)
+}
+pub async fn serve_control(config: &Config, role: &str, listener: &Listener) -> Result<()> {
+    let local = instance(config)?;
+    tokio::select! {
+        result=local.watch(role)=>result,
+        _=async{while listener.healthy(){tokio::time::sleep(std::time::Duration::from_secs(1)).await;}}=>anyhow::bail!("listener stopped"),
+    }
+}
+pub async fn control(c: &Config, role: &str, op: Control) -> Result<()> {
+    let local = instance(c)?;
+    match op {
+        Control::Start => local.start(role).await?,
+        Control::Stop => local.stop(role).await?,
+        Control::Restart => {
+            local.stop(role).await?;
+            local.start(role).await?;
+        }
+        Control::Status => {}
+        Control::Autostart { switch } => local.autostart(role, matches!(switch, Switch::On))?,
+    }
+    c.print(
+        "Service",
+        "服务",
+        json!({"role":role,"running":local.ping(role).await}),
+    );
+    Ok(())
+}
+async fn status(c: &Config) -> Result<()> {
+    let i = instance(c)?;
+    c.print("Local services","本机服务",json!({"server":i.ping("server").await,"manager":i.ping("manager").await,"client":"locked"}));
+    Ok(())
+}
+fn read(c: &Config, english: &str, chinese: &str, hide: bool) -> Result<Zeroizing<String>> {
+    if c.interactive {
+        eprint!("{} ", if c.zh { chinese } else { english });
+        io::stderr().flush()?;
+        if hide {
+            return Ok(Zeroizing::new(rpassword::read_password()?));
+        }
+    } else {
+        ensure!(!io::stdin().is_terminal(), "interactive input required");
+    }
+    let mut line = Zeroizing::new(String::new());
+    ensure!(
+        io::stdin().lock().read_line(&mut line)? > 0,
+        "interactive input required"
+    );
+    while line.ends_with(['\r', '\n']) {
+        line.pop();
+    }
+    Ok(line)
+}
+fn password(c: &Config) -> Result<Zeroizing<String>> {
+    read(c, "Master password", "主密码", true)
+}
+fn confirm(c: &Config) -> Result<()> {
+    ensure!(c.interactive, "interactive input required");
+    ensure!(
+        read(c, "Type YES to confirm", "输入 YES 确认", false)?.as_str() == "YES",
+        "operation not allowed"
+    );
+    Ok(())
+}
+pub async fn start(c: &Config) -> Result<()> {
+    if !c.interactive || melody_engine::store::Store::exists(&instance(c)?.dir("client")) {
+        return status(c).await;
+    }
+    let choice = read(
+        c,
+        "1 Create workstation · 2 Connect · 3 Local demo",
+        "1 创建工作站 · 2 连接已有工作站 · 3 本机演示",
+        false,
+    )?;
+    match choice.as_str() {
+        "1" => {
+            let dir = read(c, "Project folder", "项目目录", false)?;
+            work(
+                c,
+                Work::Init {
+                    project: vec![PathBuf::from(dir.as_str())],
+                    demo: false,
+                    lan: false,
+                    endpoint: None,
+                },
+            )
+            .await
+        }
+        "2" => work(c, Work::Pair).await,
+        "3" => {
+            work(
+                c,
+                Work::Init {
+                    project: vec![],
+                    demo: true,
+                    lan: false,
+                    endpoint: None,
+                },
+            )
+            .await
+        }
+        _ => status(c).await,
+    }
+}
+fn show_code(code: &str) -> Result<()> {
+    use qrcode::{QrCode, render::unicode};
+    ensure!(io::stdout().is_terminal(), "interactive input required");
+    let symbol = QrCode::new(code.as_bytes())?
+        .render::<unicode::Dense1x2>()
+        .quiet_zone(true)
+        .build();
+    println!("{symbol}\n{code}");
+    Ok(())
+}
+pub async fn work(c: &Config, cmd: Work) -> Result<()> {
+    let i = instance(c)?;
+    let dir = i.dir("client");
+    match cmd {
+        Work::Status | Work::Diagnose => return status(c).await,
+        Work::Manager {
+            action: Manager::Control(op),
+        } => return control(c, "manager", op).await,
+        Work::Manager {
+            action: Manager::Run,
+        } => return i.run().await,
+        Work::Init {
+            project,
+            demo,
+            lan,
+            endpoint: path,
+        } => {
+            ensure!(demo == project.is_empty(), "invalid projects");
+            let projects = if demo {
+                vec![
+                    ("Project Alpha".into(), "sample/alpha".into()),
+                    ("Project Beta".into(), "sample/beta".into()),
+                ]
+            } else {
+                ensure!(project.iter().all(|p| p.is_dir()), "missing project");
+                project
+                    .iter()
+                    .enumerate()
+                    .map(|(k, p)| (format!("Project {}", k + 1), p.clone()))
+                    .collect()
+            };
+            let external = path.as_deref().map(endpoint).transpose()?;
+            let pass = password(c)?;
+            if c.interactive {
+                ensure!(
+                    *pass == *read(c, "Confirm password", "确认主密码", true)?,
+                    "password mismatch"
+                );
+            }
+            let mut sdk = if melody_engine::store::Store::exists(&dir) {
+                Sdk::open(&dir, &pass)?
+            } else {
+                Sdk::create(&dir, &pass)?
+            };
+            if let Some(server) = external {
+                ensure!(!lan, "configure one path at a time");
+                i.configure(
+                    &mut sdk,
+                    projects,
+                    "Workspace".into(),
+                    Some(server),
+                    None,
+                    demo,
+                )?;
+                i.start("manager").await?;
+            } else {
+                i.create_local(&mut sdk, projects, "Workspace".into(), demo, lan)
+                    .await?;
+            }
+            return status(c).await;
+        }
+        Work::Pair => {
+            ensure!(c.interactive, "interactive input required");
+            let pass = password(c)?;
+            let mut sdk = if melody_engine::store::Store::exists(&dir) {
+                Sdk::open(&dir, &pass)?
+            } else {
+                Sdk::create(&dir, &pass)?
+            };
+            let code = read(c, "Invitation", "邀请码", true)?;
+            let mut joined = sdk.begin_join(&code, "Melody CLI").await?;
+            eprintln!("{}", sdk.device.public().short());
+            while !joined {
+                tokio::time::sleep(std::time::Duration::from_secs(2)).await;
+                joined = sdk.poll_join().await?;
+            }
+            c.print("Connected", "已连接", json!({"state":"joined"}));
+            return Ok(());
+        }
+        _ => {}
+    }
+    let mut sdk = Sdk::open(&dir, &password(c)?)?;
+    if matches!(cmd, Work::ChangePassword) {
+        let old = password(c)?;
+        let next = read(c, "New password", "新主密码", true)?;
+        ensure!(
+            *next == *read(c, "Confirm password", "确认密码", true)?,
+            "password mismatch"
+        );
+        return sdk.change_password(&old, &next);
+    }
+    sdk.sync(true).await?;
+    let current = sdk.current()?;
+    let v = &current.view;
+    let action = match cmd {
+        Work::Invite => {
+            ensure!(c.interactive, "interactive input required");
+            let ticket = sdk.invite().await?;
+            return show_code(&ticket.code);
+        }
+        Work::Devices => {
+            c.print(
+                "Devices",
+                "设备",
+                json!({"paired":v.devices,"requests":current.pending}),
+            );
+            return Ok(());
+        }
+        Work::Confirm { deny } => {
+            ensure!(
+                current.pending.len() == 1,
+                "exactly one pending request required"
+            );
+            let id = current.pending[0].id.clone();
+            eprintln!("{} · {}", current.pending[0].name, &id[..12]);
+            confirm(c)?;
+            return sdk.authorize(&id, Role::Operator, !deny).await;
+        }
+        Work::Revoke => {
+            let key = read(c, "Device ID", "设备标识", false)?;
+            confirm(c)?;
+            Action::Revoke {
+                device: key.to_string(),
+            }
+        }
+        Work::Sessions => {
+            let list:Vec<_>=v.ordered(false).into_iter().map(|s|json!({"id":s.id,"project":s.project,"node":s.node,"title":s.title,"state":s.state,"unread":s.unread()})).collect();
+            c.print(
+                "Sessions",
+                "会话",
+                json!({"sessions":list,"path":sdk.route()}),
+            );
+            return Ok(());
+        }
+        Work::Create { project, node } => Action::Create {
+            project,
+            node,
+            title: read(c, "Title", "会话名称", false)?.to_string(),
+            bot: None,
+        },
+        Work::Tasks => {
+            let jobs: Vec<_> = v
+                .jobs
+                .values()
+                .map(|j| json!({"id":j.id,"session":j.session,"state":j.state,"version":j.target}))
+                .collect();
+            c.print("Tasks", "任务", json!({"jobs":jobs}));
+            return Ok(());
+        }
+        Work::History { session } => {
+            let s = v.sessions.get(&session).context("unknown session")?;
+            c.print(
+                "Messages",
+                "消息",
+                json!({"messages":s.messages,"state":s.state,"approval":s.approval}),
+            );
+            return Ok(());
+        }
+        Work::Send { session } => {
+            let s = v.sessions.get(&session).context("unknown session")?;
+            Action::Send {
+                session,
+                text: read(c, "Message", "消息", false)?.to_string(),
+                generation: s.generation,
+                turn: s.turn.clone(),
+            }
+        }
+        Work::Decide { session, deny } => {
+            let s = v.sessions.get(&session).context("unknown session")?;
+            let a = s.approval.as_ref().context("no approval")?;
+            ensure!(
+                s.state == State::Approval && a.expires > now() && c.interactive,
+                "interactive input required"
+            );
+            eprintln!(
+                "{}",
+                json!({"space":v.name,"project":v.projects[&s.project].name,"node":v.nodes[&s.node].name,"request":a,"approve":!deny})
+            );
+            confirm(c)?;
+            Action::Decide {
+                session,
+                approval: a.id.clone(),
+                fingerprint: a.fingerprint(),
+                allow: !deny,
+            }
+        }
+        Work::StopTurn { session } => {
+            let turn = v
+                .sessions
+                .get(&session)
+                .and_then(|s| s.turn.clone())
+                .context("no turn")?;
+            Action::Stop { session, turn }
+        }
+        Work::Backup => {
+            ensure!(c.interactive, "interactive input required");
+            let recovery = Recovery::generate();
+            eprintln!("Save offline · 离线保存");
+            show_code(&recovery.grouped())?;
+            println!("{}", *recovery.words());
+            confirm(c)?;
+            let mark = sdk.configure_backup(&recovery).await?;
+            c.print(
+                "Keep this checkpoint offline",
+                "请离线保存检查点",
+                json!({"checkpoint":mark}),
+            );
+            return Ok(());
+        }
+        _ => anyhow::bail!("unsupported command"),
+    };
+    let receipt = sdk.execute(action).await?;
+    c.print(
+        "Accepted by Manager",
+        "执行端已签收",
+        serde_json::to_value(receipt)?,
+    );
+    Ok(())
+}

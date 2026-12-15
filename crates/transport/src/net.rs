@@ -1,0 +1,387 @@
+use crate::{Endpoint, Frame, LIMIT, Op, VERSION, b64, random, un64, write_private};
+use anyhow::{Context, Result, ensure};
+use futures_util::{SinkExt, StreamExt};
+use prost::Message;
+use quinn::{
+    Endpoint as Quic,
+    crypto::rustls::{QuicClientConfig, QuicServerConfig},
+};
+use rustls::{
+    ClientConfig, RootCertStore, ServerConfig,
+    pki_types::{CertificateDer, PrivatePkcs8KeyDer, ServerName},
+};
+use serde::{Deserialize, Serialize};
+use std::{fs, future::Future, net::SocketAddr, pin::Pin, sync::Arc, time::Duration};
+use subtle::ConstantTimeEq;
+use tokio::{
+    net::{TcpListener, TcpStream},
+    sync::Semaphore,
+    task::JoinHandle,
+    time::timeout,
+};
+use tokio_tungstenite::{
+    WebSocketStream,
+    tungstenite::{Message as WebMessage, protocol::WebSocketConfig},
+};
+const NAME: &str = "melody.local";
+const HANDSHAKE: Duration = Duration::from_secs(5);
+const IDLE: Duration = Duration::from_secs(65);
+const ALPN: &[u8] = b"melody/1";
+
+#[derive(Serialize, Deserialize, Clone)]
+pub struct Identity {
+    certificate: String,
+    private_key: String,
+    access: String,
+}
+impl Identity {
+    pub fn create() -> Result<Self> {
+        let rcgen::CertifiedKey { cert, signing_key } =
+            rcgen::generate_simple_self_signed(vec![NAME.to_owned()])?;
+        Ok(Self {
+            certificate: b64(cert.der()),
+            private_key: b64(signing_key.serialize_der()),
+            access: b64(random::<32>()),
+        })
+    }
+    pub fn init(dir: &std::path::Path) -> Result<Self> {
+        fs::create_dir_all(dir)?;
+        let id = Self::create()?;
+        write_private(&dir.join("listener.key"), &serde_json::to_vec(&id)?)?;
+        Ok(id)
+    }
+    pub fn load(dir: &std::path::Path) -> Result<Self> {
+        Ok(serde_json::from_slice(
+            &fs::read(dir.join("listener.key")).context("instance not initialized")?,
+        )?)
+    }
+    pub fn endpoint(&self, address: String) -> Endpoint {
+        Endpoint {
+            address,
+            certificate: self.certificate.clone(),
+            access: self.access.clone(),
+        }
+    }
+    fn tls(&self) -> Result<ServerConfig> {
+        let key = PrivatePkcs8KeyDer::from(un64(&self.private_key)?);
+        let cert = CertificateDer::from(un64(&self.certificate)?);
+        Ok(ServerConfig::builder_with_provider(provider())
+            .with_protocol_versions(&[&rustls::version::TLS13])?
+            .with_no_client_auth()
+            .with_single_cert(vec![cert], key.into())?)
+    }
+}
+#[allow(
+    deprecated,
+    reason = "outer TLS transport uses ring, payloads require independent X-Wing and dual signatures"
+)]
+pub(crate) fn provider() -> Arc<rustls::crypto::CryptoProvider> {
+    Arc::new(rustls::crypto::ring::default_provider())
+}
+fn client_tls(dst: &Endpoint) -> Result<ClientConfig> {
+    let certificate = un64(&dst.certificate)?;
+    if certificate.len() == 32 {
+        let verifier = crate::pin::Pinned(certificate.try_into().expect("checked length"));
+        return Ok(ClientConfig::builder_with_provider(provider())
+            .with_protocol_versions(&[&rustls::version::TLS13])?
+            .dangerous()
+            .with_custom_certificate_verifier(Arc::new(verifier))
+            .with_no_client_auth());
+    }
+    let mut roots = RootCertStore::empty();
+    roots.add(CertificateDer::from(un64(&dst.certificate)?))?;
+    Ok(ClientConfig::builder_with_provider(provider())
+        .with_protocol_versions(&[&rustls::version::TLS13])?
+        .with_root_certificates(roots)
+        .with_no_client_auth())
+}
+fn ws_config() -> WebSocketConfig {
+    WebSocketConfig::default()
+        .max_frame_size(Some(LIMIT))
+        .max_message_size(Some(LIMIT))
+}
+fn transport() -> Arc<quinn::TransportConfig> {
+    let mut cfg = quinn::TransportConfig::default();
+    cfg.max_concurrent_uni_streams(0u8.into())
+        .max_concurrent_bidi_streams(4u8.into())
+        .keep_alive_interval(Some(Duration::from_secs(12)))
+        .max_idle_timeout(Some(
+            quinn::IdleTimeout::try_from(IDLE).expect("fixed timeout"),
+        ));
+    Arc::new(cfg)
+}
+type Call = Pin<Box<dyn Future<Output = Result<Frame>> + Send>>;
+pub type Service = Arc<StreamService>;
+pub struct StreamService(Box<dyn Fn(Frame) -> Call + Send + Sync>);
+impl StreamService {
+    pub fn new<F, U>(f: F) -> Service
+    where
+        F: Fn(Frame) -> U + Send + Sync + 'static,
+        U: Future<Output = Result<Frame>> + Send + 'static,
+    {
+        Arc::new(Self(Box::new(move |req| Box::pin(f(req)))))
+    }
+    pub async fn dispatch(&self, req: Frame) -> Result<Frame> {
+        (self.0)(req).await
+    }
+    pub async fn handle(&self, bytes: &[u8], access: &str) -> Result<Vec<u8>> {
+        ensure!(bytes.len() <= LIMIT, "request too large");
+        let mut frame = Frame::decode(bytes)?;
+        ensure!(
+            frame.version == VERSION
+                && (bool::from(frame.access.as_bytes().ct_eq(access.as_bytes()))
+                    || (frame.op() == Op::Locate
+                        && frame.access == frame.route
+                        && frame.route.len() == 43)),
+            "peer rejected"
+        );
+        frame.access.clear();
+        let response = timeout(Duration::from_secs(25), self.dispatch(frame))
+            .await?
+            .unwrap_or_else(|_| Frame::failure(400));
+        ensure!(response.encoded_len() <= LIMIT, "response too large");
+        Ok(response.encode_to_vec())
+    }
+}
+pub struct Listener {
+    pub address: SocketAddr,
+    tasks: Vec<JoinHandle<()>>,
+    close: Quic,
+    lifetime: tokio::sync::watch::Sender<bool>,
+}
+impl Drop for Listener {
+    fn drop(&mut self) {
+        self.lifetime.send_replace(true);
+        self.close.close(0u32.into(), b"closed");
+        for task in &self.tasks {
+            task.abort()
+        }
+    }
+}
+impl Listener {
+    pub async fn bind(bind: SocketAddr, id: &Identity, svc: Service) -> Result<Self> {
+        let socket = TcpListener::bind(bind).await?;
+        let address = socket.local_addr()?;
+        let tls = tokio_rustls::TlsAcceptor::from(Arc::new(id.tls()?));
+        let mut qtls = id.tls()?;
+        qtls.alpn_protocols = vec![ALPN.to_vec()];
+        let mut qcfg =
+            quinn::ServerConfig::with_crypto(Arc::new(QuicServerConfig::try_from(qtls)?));
+        qcfg.transport_config(transport());
+        let quic = Quic::server(qcfg, address)?;
+        let close = quic.clone();
+        let (lifetime, done) = tokio::sync::watch::channel(false);
+        let mut tasks = vec![];
+        let service = svc.clone();
+        let auth = id.access.clone();
+        tasks.push(tokio::spawn(async move {
+            let cap = Arc::new(Semaphore::new(128));
+            while let Ok((stream, _)) = socket.accept().await {
+                let Ok(guard) = cap.clone().try_acquire_owned() else {
+                    continue;
+                };
+                let (tls, service, auth, mut done) =
+                    (tls.clone(), service.clone(), auth.clone(), done.clone());
+                tokio::spawn(async move {
+                    let _permit = guard;
+                    tokio::select! {
+                        _=done.changed()=>{},
+                        _=handle_web(stream,tls,service,auth)=>{}
+                    }
+                });
+            }
+        }));
+        let auth = id.access.clone();
+        tasks.push(tokio::spawn(async move {
+            let cap = Arc::new(Semaphore::new(128));
+            while let Some(incoming) = quic.accept().await {
+                let Ok(guard) = cap.clone().try_acquire_owned() else {
+                    incoming.refuse();
+                    continue;
+                };
+                let (svc, auth) = (svc.clone(), auth.clone());
+                tokio::spawn(async move {
+                    let _permit = guard;
+                    let Ok(Ok(conn)) = timeout(HANDSHAKE, incoming).await else {
+                        return;
+                    };
+                    while let Ok(Ok((mut send, mut recv))) = timeout(IDLE, conn.accept_bi()).await {
+                        let Ok(Ok(raw)) = timeout(HANDSHAKE, recv.read_to_end(LIMIT)).await else {
+                            break;
+                        };
+                        let Ok(reply) = svc.handle(&raw, &auth).await else {
+                            break;
+                        };
+                        if timeout(HANDSHAKE, send.write_all(&reply)).await.is_err()
+                            || send.finish().is_err()
+                        {
+                            break;
+                        }
+                    }
+                });
+            }
+        }));
+        Ok(Self {
+            address,
+            tasks,
+            close,
+            lifetime,
+        })
+    }
+    pub fn healthy(&self) -> bool {
+        self.tasks.iter().all(|t| !t.is_finished())
+    }
+}
+async fn handle_web(
+    stream: TcpStream,
+    tls: tokio_rustls::TlsAcceptor,
+    service: Service,
+    auth: String,
+) -> Result<()> {
+    stream.set_nodelay(true)?;
+    let tls = timeout(HANDSHAKE, tls.accept(stream)).await??;
+    let mut ws = timeout(
+        HANDSHAKE,
+        tokio_tungstenite::accept_async_with_config(tls, Some(ws_config())),
+    )
+    .await??;
+    loop {
+        match timeout(IDLE, ws.next()).await?.context("closed")?? {
+            WebMessage::Binary(b) => {
+                let reply = service.handle(&b, &auth).await?;
+                timeout(HANDSHAKE, ws.send(WebMessage::binary(reply))).await??;
+            }
+            WebMessage::Ping(_) => ws.flush().await?,
+            _ => break,
+        }
+    }
+    Ok(())
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Path {
+    Quic,
+    Wss,
+}
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Mode {
+    Auto,
+    Quic,
+    Wss,
+}
+type WebSocket = WebSocketStream<tokio_rustls::client::TlsStream<TcpStream>>;
+enum Connection {
+    Quic(Quic, quinn::Connection),
+    Web(Box<WebSocket>),
+}
+pub struct Channel {
+    io: Connection,
+    access: String,
+    valid: bool,
+}
+impl Channel {
+    pub fn path(&self) -> Path {
+        match self.io {
+            Connection::Quic(..) => Path::Quic,
+            Connection::Web(_) => Path::Wss,
+        }
+    }
+    pub async fn connect(target: &Endpoint, mode: Mode) -> Result<Self> {
+        target.validate()?;
+        let addrs: Vec<_> = timeout(HANDSHAKE, tokio::net::lookup_host(&target.address))
+            .await??
+            .collect();
+        ensure!(!addrs.is_empty(), "no address");
+        if mode != Mode::Wss {
+            for addr in &addrs {
+                let bind = if addr.is_ipv4() {
+                    "0.0.0.0:0"
+                } else {
+                    "[::]:0"
+                };
+                let mut endpoint = Quic::client(bind.parse()?)?;
+                let mut tls = client_tls(target)?;
+                tls.alpn_protocols = vec![ALPN.to_vec()];
+                let mut cfg = quinn::ClientConfig::new(Arc::new(QuicClientConfig::try_from(tls)?));
+                cfg.transport_config(transport());
+                endpoint.set_default_client_config(cfg);
+                let attempt = endpoint.connect(*addr, NAME)?;
+                let limit = if mode == Mode::Auto {
+                    Duration::from_millis(700)
+                } else {
+                    HANDSHAKE
+                };
+                match timeout(limit, attempt).await {
+                    Ok(Ok(conn)) => {
+                        return Ok(Self {
+                            io: Connection::Quic(endpoint, conn),
+                            access: target.access.clone(),
+                            valid: true,
+                        });
+                    }
+                    Ok(Err(quinn::ConnectionError::TransportError(e))) => {
+                        anyhow::bail!("QUIC handshake rejected: {}", e.code)
+                    }
+                    _ => continue,
+                }
+            }
+        }
+        ensure!(mode != Mode::Quic, "QUIC unavailable");
+        let socket = timeout(HANDSHAKE, TcpStream::connect(addrs.as_slice())).await??;
+        socket.set_nodelay(true)?;
+        let connector = tokio_rustls::TlsConnector::from(Arc::new(client_tls(target)?));
+        let stream = timeout(
+            HANDSHAKE,
+            connector.connect(ServerName::try_from(NAME)?, socket),
+        )
+        .await??;
+        let uri = format!("wss://{}/v1", target.address);
+        let (ws, _) = timeout(
+            HANDSHAKE,
+            tokio_tungstenite::client_async_with_config(uri, stream, Some(ws_config())),
+        )
+        .await??;
+        Ok(Self {
+            io: Connection::Web(Box::new(ws)),
+            access: target.access.clone(),
+            valid: true,
+        })
+    }
+    pub async fn send(&mut self, mut frame: Frame) -> Result<Frame> {
+        ensure!(self.valid, "stale connection");
+        self.valid = false;
+        frame.access.clone_from(&self.access);
+        ensure!(frame.encoded_len() <= LIMIT, "packet too large");
+        let raw = frame.encode_to_vec();
+        let limit = Duration::from_millis(4500 + frame.wait_ms.min(15000) as u64);
+        let data = timeout(limit, async {
+            match &mut self.io {
+                Connection::Quic(endpoint, conn) => {
+                    let _keepalive = endpoint;
+                    let (mut send, mut recv) = conn.open_bi().await?;
+                    send.write_all(&raw).await?;
+                    send.finish()?;
+                    Ok::<_, anyhow::Error>(recv.read_to_end(LIMIT).await?)
+                }
+                Connection::Web(ws) => {
+                    ws.send(WebMessage::binary(raw)).await?;
+                    match ws.next().await.context("disconnected")?? {
+                        WebMessage::Binary(b) => Ok(b.to_vec()),
+                        _ => anyhow::bail!("invalid reply"),
+                    }
+                }
+            }
+        })
+        .await??;
+        let answer = Frame::decode(data.as_slice())?;
+        ensure!(
+            answer.version == VERSION
+                && answer.op == frame.op
+                && answer.route == frame.route
+                && (200..300).contains(&answer.status),
+            "unconfirmed or rejected response"
+        );
+        self.valid = true;
+        Ok(answer)
+    }
+}

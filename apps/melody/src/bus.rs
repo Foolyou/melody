@@ -1,0 +1,481 @@
+use anyhow::{Context, Result, ensure};
+use melody_engine::{
+    domain::{Action, Role, View},
+    link::{Candidate, Invitation},
+    sdk::Sdk,
+    store::Store,
+    transport::now,
+};
+use std::{
+    collections::BTreeMap,
+    path::PathBuf,
+    sync::{
+        Arc, Mutex, OnceLock,
+        atomic::{AtomicU64, Ordering},
+    },
+    time::Duration,
+};
+use tokio::sync::mpsc::{UnboundedSender, unbounded_channel};
+use zeroize::Zeroizing;
+
+pub enum Event {
+    Unlock(Zeroizing<String>),
+    Lock,
+    Pair(Zeroizing<String>),
+    Cancel,
+    Allow(String, bool),
+    Invite,
+    ClearInvite,
+    Choose(String),
+    Retry,
+    Submit(Action),
+    Draft(String, String),
+    Load(String),
+    #[cfg(windows)]
+    Setup {
+        projects: Vec<PathBuf>,
+        sample: bool,
+        lan: bool,
+    },
+    #[cfg(windows)]
+    Service(&'static str, bool),
+    #[cfg(windows)]
+    Startup(&'static str, bool),
+    Refresh,
+}
+#[derive(Default, Clone)]
+pub struct Snapshot {
+    pub revision: u64,
+    pub exists: bool,
+    pub unlocked: bool,
+    pub busy: bool,
+    pub online: bool,
+    pub synced: u64,
+    pub state: &'static str,
+    pub route: String,
+    pub view: Option<Arc<View>>,
+    pub spaces: Vec<(String, String, usize)>,
+    pub device: String,
+    pub invite: Option<(Zeroizing<String>, u64)>,
+    pub pending: Vec<Candidate>,
+    pub waiting: bool,
+    pub server: bool,
+    pub manager: bool,
+    pub outbox: usize,
+    pub local: BTreeMap<String, String>,
+    pub sent: Option<(String, String)>,
+    pub created: Option<String>,
+}
+pub struct Bus {
+    view: Mutex<Arc<Snapshot>>,
+    queue: UnboundedSender<(u64, Event)>,
+    epoch: AtomicU64,
+    active: AtomicU64,
+}
+impl Bus {
+    pub fn init(base: PathBuf) -> &'static Self {
+        static INSTANCE: OnceLock<Bus> = OnceLock::new();
+        INSTANCE.get_or_init(|| {
+            let (tx, mut rx) = unbounded_channel::<(u64, Event)>();
+            let mut task = Worker::new(base);
+            let initial = task.ui.clone();
+            std::thread::Builder::new()
+                .name("melody-client".into())
+                .stack_size(8 * 1024 * 1024)
+                .spawn(move || {
+                    let runtime = tokio::runtime::Builder::new_multi_thread()
+                        .worker_threads(2)
+                        .enable_all()
+                        .build()
+                        .expect("client runtime");
+                    runtime.block_on(async move {
+                        let mut epoch = 0;
+                        let mut interval = tokio::time::interval(Duration::from_millis(400));
+                        interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+                        loop {
+                            let event = tokio::select! {
+                                biased;
+                                msg=rx.recv()=>msg,
+                                _=interval.tick()=>Some((epoch,Event::Refresh))
+                            };
+                            let Some((generation, event)) = event else {
+                                break;
+                            };
+                            let Some(bus) = INSTANCE.get() else { continue };
+                            if generation != bus.epoch.load(Ordering::Acquire) {
+                                continue;
+                            }
+                            if generation != epoch {
+                                task.reset();
+                                epoch = generation;
+                            }
+                            if matches!(event, Event::Refresh) && task.sdk.is_none() {
+                                continue;
+                            }
+                            let refresh = matches!(event, Event::Refresh);
+                            let quiet = matches!(
+                                event,
+                                Event::Refresh | Event::Draft(..) | Event::Load(..)
+                            );
+                            if !quiet {
+                                task.ui.busy = true;
+                                bus.publish(epoch, &mut task.ui);
+                            }
+                            let result = task.process(event).await;
+                            if epoch != bus.epoch.load(Ordering::Acquire) {
+                                task.reset();
+                                continue;
+                            }
+                            task.ui.busy = false;
+                            let changed = match result {
+                                Ok(v) => v,
+                                Err(err) => {
+                                    let status = match err.to_string().as_str() {
+                                        "incorrect password or damaged database"
+                                        | "unlock required" => {
+                                            "请检查主密码和本机数据 · Check password"
+                                        }
+                                        "use at least ten characters" => {
+                                            "主密码至少 10 个字符 · Use 10 or more characters"
+                                        }
+                                        "missing project" => "找不到项目目录 · Folder not found",
+                                        "invitation unavailable"
+                                        | "invitation expired"
+                                        | "invalid invitation" => {
+                                            "邀请不可用，请重新获取 · Invitation expired"
+                                        }
+                                        "operation rejected; refresh before retry" => {
+                                            "目标或授权已变，已保留原输入 · Refresh required"
+                                        }
+                                        "device authorization unavailable" => {
+                                            "设备授权失效 · Device access revoked"
+                                        }
+                                        "untrusted checkpoint" | "manager identity mismatch" => {
+                                            "身份或记录异常，已阻断 · Trust check failed"
+                                        }
+                                        "service did not start" => {
+                                            "服务未启动，请检查端口和权限 · Start failed"
+                                        }
+                                        "private network unavailable" => {
+                                            "未找到局域网 · LAN unavailable"
+                                        }
+                                        "already initialized" => {
+                                            "已有同名实例 · Instance already exists"
+                                        }
+                                        _ if refresh => "连接中断，正在核对 · Reconnecting",
+                                        _ => "操作待核对，请检查连接与权限 · Check connection",
+                                    };
+                                    let changed = task.ui.state != status || task.ui.online;
+                                    task.ui.state = status;
+                                    if refresh {
+                                        task.ui.online = false;
+                                    }
+                                    changed
+                                }
+                            };
+                            if changed || !quiet {
+                                task.project();
+                                bus.publish(epoch, &mut task.ui);
+                            }
+                        }
+                    });
+                })
+                .expect("SDK worker");
+            Self {
+                view: Mutex::new(Arc::new(initial)),
+                queue: tx,
+                epoch: AtomicU64::new(0),
+                active: AtomicU64::new(now()),
+            }
+        })
+    }
+    pub fn snapshot(&self) -> Arc<Snapshot> {
+        self.view.lock().unwrap().clone()
+    }
+    fn publish(&self, epoch: u64, model: &mut Snapshot) {
+        let mut old = self.view.lock().unwrap();
+        if self.epoch.load(Ordering::Acquire) == epoch {
+            model.revision = old.revision + 1;
+            *old = Arc::new(model.clone());
+        }
+    }
+    pub fn send(&self, event: Event) {
+        self.touch();
+        if matches!(event, Event::Lock) {
+            let epoch = self.epoch.fetch_add(1, Ordering::AcqRel) + 1;
+            self.publish(
+                epoch,
+                &mut Snapshot {
+                    exists: true,
+                    ..Default::default()
+                },
+            );
+            let _ = self.queue.send((epoch, Event::Lock));
+            return;
+        }
+        let _ = self.queue.send((self.epoch.load(Ordering::Acquire), event));
+    }
+    pub fn touch(&self) {
+        self.active.store(now(), Ordering::Release)
+    }
+    pub fn idle(&self) -> u64 {
+        now().saturating_sub(self.active.load(Ordering::Acquire))
+    }
+}
+
+struct Worker {
+    sdk: Option<Sdk>,
+    ui: Snapshot,
+    base: PathBuf,
+    #[cfg(windows)]
+    last_check: u64,
+    slow_tick: u64,
+}
+impl Worker {
+    fn new(base: PathBuf) -> Self {
+        let ui = Snapshot {
+            exists: Store::exists(&base.join("client/default")),
+            ..Default::default()
+        };
+        Self {
+            sdk: None,
+            ui,
+            base,
+            #[cfg(windows)]
+            last_check: 0,
+            slow_tick: 0,
+        }
+    }
+    fn reset(&mut self) {
+        *self = Self::new(self.base.clone());
+    }
+    fn project(&mut self) {
+        if let Some(sdk) = self.sdk.as_ref() {
+            self.ui.unlocked = true;
+            self.ui.exists = true;
+            self.ui.device = sdk.id();
+            self.ui.waiting = sdk.joining();
+            self.ui.route = sdk.route();
+            self.ui.spaces = sdk
+                .book
+                .spaces
+                .values()
+                .map(|c| {
+                    (
+                        c.view.id.clone(),
+                        c.view.name.clone(),
+                        c.view.ordered(true).len(),
+                    )
+                })
+                .collect();
+            if let Ok(c) = sdk.current() {
+                self.ui.view = Some(Arc::new(c.view.clone()));
+                self.ui.pending = c.pending.clone();
+                self.ui.synced = c.last_verified;
+                self.ui.outbox = c.outbox.len();
+            } else {
+                self.ui.view = None;
+                self.ui.pending.clear();
+                self.ui.local.clear();
+            }
+        }
+    }
+    async fn process(&mut self, event: Event) -> Result<bool> {
+        if matches!(event, Event::Lock) {
+            self.reset();
+            return Ok(true);
+        }
+        if let Event::Unlock(pass) = event {
+            let dir = self.base.join("client/default");
+            ensure!(self.sdk.is_none(), "unlocked");
+            self.sdk = Some(if Store::exists(&dir) {
+                Sdk::open(&dir, &pass)?
+            } else {
+                Sdk::create(&dir, &pass)?
+            });
+            self.ui.state = "";
+            self.ui.exists = true;
+            return Ok(true);
+        }
+        let sdk = self.sdk.as_mut().context("unlock required")?;
+        #[cfg(windows)]
+        let instance = melody_engine::workstation::Instance::new(self.base.clone(), "default")?;
+        let mut changed = true;
+        match event {
+            Event::Unlock(_) | Event::Lock => unreachable!(),
+            #[cfg(windows)]
+            Event::Setup {
+                projects,
+                sample,
+                lan,
+            } => {
+                let projects = if sample {
+                    vec![
+                        ("Alpha".into(), "sample/alpha".into()),
+                        ("Beta".into(), "sample/beta".into()),
+                    ]
+                } else {
+                    ensure!(!projects.is_empty(), "missing project");
+                    projects
+                        .into_iter()
+                        .map(|p| {
+                            (
+                                p.file_name()
+                                    .unwrap_or_default()
+                                    .to_string_lossy()
+                                    .into_owned(),
+                                p,
+                            )
+                        })
+                        .collect()
+                };
+                instance
+                    .create_local(
+                        sdk,
+                        projects,
+                        if sample {
+                            "演示工作区"
+                        } else {
+                            "Workspace"
+                        }
+                        .into(),
+                        sample,
+                        lan,
+                    )
+                    .await?;
+                self.ui.state = "工作站已创建 · Ready";
+            }
+            #[cfg(windows)]
+            Event::Service(role, start) => {
+                if start {
+                    instance.start(role).await?
+                } else {
+                    instance.stop(role).await?
+                }
+                self.last_check = 0;
+                self.ui.state = "服务状态已更新 · Service updated";
+            }
+            #[cfg(windows)]
+            Event::Startup(role, enable) => {
+                instance.autostart(role, enable)?;
+                self.ui.state = "启动设置已更新 · Startup updated";
+            }
+            Event::Invite => {
+                let Invitation { code, until, .. } = sdk.invite().await?;
+                self.ui.invite = Some((code, until));
+                self.ui.state = "";
+            }
+            Event::ClearInvite => self.ui.invite = None,
+            Event::Pair(code) => {
+                let done = sdk
+                    .begin_join(&code, if cfg!(windows) { "Windows" } else { "Android" })
+                    .await?;
+                self.ui.state = if done {
+                    "已连接 · Joined"
+                } else {
+                    "请在可信设备上核对指纹 · Verify on trusted device"
+                };
+            }
+            Event::Cancel => {
+                sdk.cancel_join();
+                self.ui.state = "";
+                self.ui.invite = None;
+            }
+            Event::Allow(device, yes) => {
+                sdk.authorize(&device, Role::Owner, yes).await?;
+                self.ui.invite = None;
+                self.ui.state = "已处理 · Updated";
+            }
+            Event::Choose(id) => {
+                sdk.select(&id)?;
+                self.ui.local.clear();
+                self.ui.online = false;
+                self.ui.created = None;
+                self.ui.sent = None;
+            }
+            Event::Submit(a) => {
+                if a.may_queue() && !self.ui.online {
+                    sdk.enqueue(a)?;
+                    self.ui.state = "仅在本机排队 · Queued locally";
+                    return Ok(true);
+                }
+                let result = sdk.execute(a.clone()).await?;
+                if let Action::Send { session, text, .. } = a {
+                    sdk.save_draft(&session, "")?;
+                    self.ui.local.remove(&session);
+                    self.ui.sent = Some((session, text));
+                } else if let Action::Create { .. } = a {
+                    self.ui.created = Some(result.object);
+                }
+                self.ui.state = "执行端已签收 · Accepted";
+                sdk.sync(false).await?;
+            }
+            Event::Load(id) => {
+                self.ui.local.insert(id.clone(), sdk.draft(&id)?);
+            }
+            Event::Draft(sid, text) => {
+                sdk.save_draft(&sid, &text)?;
+                self.ui.local.insert(sid, text);
+                changed = false;
+            }
+            Event::Retry => {
+                sdk.connection()?.disconnect();
+                sdk.sync(true).await?;
+                sdk.reconcile().await?;
+                self.ui.online = true;
+                self.ui.state = "连接已恢复 · Connected";
+            }
+            Event::Refresh => {
+                changed = false;
+                if self
+                    .ui
+                    .invite
+                    .as_ref()
+                    .is_some_and(|(_, exp)| *exp <= now())
+                {
+                    self.ui.invite = None;
+                    changed = true;
+                }
+                #[cfg(windows)]
+                if now() > self.last_check + 3 {
+                    let running = instance.ping("manager").await;
+                    let server = instance.ping("server").await;
+                    changed |= self.ui.manager != running || self.ui.server != server;
+                    self.ui.manager = running;
+                    self.ui.server = server;
+                    self.last_check = now();
+                }
+                if sdk.joining() && sdk.poll_join().await? {
+                    self.ui.state = "已连接 · Joined";
+                    changed = true;
+                }
+                if sdk.current().is_ok() {
+                    let live_before = self.ui.online;
+                    changed |= sdk.sync(false).await?;
+                    if !live_before {
+                        self.ui.online = true;
+                        self.ui.state = "";
+                        changed = true;
+                        if !sdk.current()?.outbox.is_empty() {
+                            sdk.reconcile().await?;
+                        }
+                    }
+                    if now() > self.slow_tick + 8 {
+                        self.slow_tick = now();
+                        let others: Vec<_> = sdk
+                            .book
+                            .spaces
+                            .keys()
+                            .filter(|id| *id != &sdk.book.selected)
+                            .cloned()
+                            .collect();
+                        for id in others {
+                            changed |= sdk.sync_space(&id, false).await.unwrap_or(false);
+                        }
+                    }
+                }
+            }
+        }
+        Ok(changed)
+    }
+}

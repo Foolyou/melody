@@ -1,0 +1,432 @@
+use super::*;
+use nsh_core::element::ImageSrc;
+use qrcode::QrCode;
+
+pub(super) fn setup(a: Ui) -> View {
+    let mut content = view()
+        .w_full()
+        .max_w(px(540.))
+        .gap_4()
+        .p_5()
+        .child(brand())
+        .child(title(a.t("接入工作区", "Connect your workspace")));
+    #[cfg(windows)]
+    {
+        content = content.child(
+            panel()
+                .child(title(a.t("创建工作站", "Create a workstation")))
+                .child(help(a.t(
+                    "由此电脑运行 Manager 和 Server。每行一个已授权的项目目录。",
+                    "Run Manager and Server here. Enter one approved project folder per line.",
+                )))
+                .child(
+                    nsh_core::element::input()
+                        .w_full()
+                        .min_h(px(80.))
+                        .p_3()
+                        .text_size(px(15.))
+                        .rounded(px(9.))
+                        .border_1()
+                        .border_color(palette().soft)
+                        .text_color(palette().ink)
+                        .multiline(true)
+                        .placeholder(a.t("粘贴项目目录", "Paste project folder"))
+                        .placeholder_color(palette().soft)
+                        .value(move || a.folder.get())
+                        .on_change(move |v: &str| {
+                            a.folder.set(v.into());
+                            a.bus.touch()
+                        }),
+                )
+                .child(dynamic(move || {
+                    tab(
+                        if a.lan.get() {
+                            a.t("✓ 允许局域网接入", "✓ LAN access enabled")
+                        } else {
+                            a.t("仅本机 · 点击开启局域网", "Local only · Enable LAN")
+                        },
+                        a.lan.get(),
+                        move || a.lan.update(|v| *v = !*v),
+                    )
+                }))
+                .child(help(a.t(
+                    "开启后可在同一网络上配对手机，服务不会设为自启。",
+                    "Enable LAN to pair a phone on this network. Autostart stays off.",
+                )))
+                .child(button(
+                    a.t("创建工作站", "Create workstation"),
+                    true,
+                    move || {
+                        let projects = a
+                            .folder
+                            .get_untracked()
+                            .lines()
+                            .map(str::trim)
+                            .filter(|p| !p.is_empty())
+                            .map(std::path::PathBuf::from)
+                            .collect();
+                        a.send(Event::Setup {
+                            projects,
+                            sample: false,
+                            lan: a.lan.get_untracked(),
+                        });
+                    },
+                ))
+                .child(link(
+                    a.t("用两个虚构项目体验", "Try two sample projects"),
+                    move || {
+                        a.send(Event::Setup {
+                            projects: vec![],
+                            sample: true,
+                            lan: a.lan.get_untracked(),
+                        })
+                    },
+                )),
+        );
+    }
+    content = content
+        .child(
+            panel()
+                .child(body(a.t("已有工作站", "Existing workstation")))
+                .child(help(a.t(
+                    "在可信设备的管理页选择「添加设备」，核对新设备的指纹。",
+                    "Choose Add device on a trusted client, then verify the new fingerprint.",
+                )))
+                .child(button(
+                    a.t("连接已有工作站", "Join workspace"),
+                    !cfg!(windows),
+                    move || a.go(Page::Pair),
+                )),
+        )
+        .child(notice(a))
+        .child(
+            row()
+                .child(link(a.t("锁定", "Lock"), move || a.lock()))
+                .child(link(a.t("管理", "Manage"), move || a.go(Page::Manage))),
+        );
+    view().flex_1().child(
+        scroll()
+            .flex_1()
+            .child(view().w_full().pt_5().items_center().child(content)),
+    )
+}
+pub(super) fn page(a: Ui, page: Page) -> View {
+    let caption = match page {
+        Page::Pair => a.t("连接工作站", "Pair device"),
+        Page::Manage => a.t("设备与服务", "Devices & services"),
+        _ => a.t("设置", "Settings"),
+    };
+    let mut bar = row().px_4().py_3();
+    if page == Page::Pair || a.status.with_untracked(|m| m.view.is_none()) {
+        bar = bar.child(link(a.t("返回", "Back"), move || {
+            a.send(Event::Cancel);
+            a.code.set(String::new());
+            a.go(Page::Workspace);
+        }));
+    }
+    bar = bar.child(title(caption));
+    let inner = view()
+        .w_full()
+        .max_w(px(780.))
+        .p_4()
+        .gap_4()
+        .child(notice(a));
+    let inner = match page {
+        Page::Pair => inner.child(pair(a)),
+        Page::Manage => inner.child(dynamic(move || devices(a, a.status.get()))),
+        _ => inner.child(preferences(a)),
+    };
+    view().flex_1().child(bar).child(
+        scroll()
+            .flex_1()
+            .child(view().w_full().items_center().child(inner)),
+    )
+}
+fn pair(a: Ui) -> View {
+    let mut card = panel()
+        .child(sub(a.t("设备指纹", "Device fingerprint")))
+        .child(title(
+            a.bus.snapshot().device.chars().take(12).collect::<String>(),
+        ))
+        .child(help(a.t(
+            "请核对上方指纹，只在自己信任的设备上确认。",
+            "Check this fingerprint before confirming on your trusted device.",
+        )));
+    card = card
+        .child(field(
+            a,
+            a.code,
+            a.t("一次性邀请码", "Single-use invitation"),
+            true,
+        ))
+        .child(link(
+            a.t("粘贴邀请码", "Paste invitation"),
+            move || {
+                let _ = spawn(async move {
+                    let code = clipboard_text().await;
+                    a.code.set(code.trim().to_owned());
+                });
+            },
+        ))
+        .child(dynamic(move || {
+            let s = a.status.get();
+            if s.waiting {
+                button(a.t("取消等待", "Cancel request"), false, move || {
+                    a.send(Event::Cancel)
+                })
+            } else {
+                button(a.t("请求加入", "Request access"), true, move || {
+                    if !a.bus.snapshot().busy {
+                        a.send(Event::Pair(Zeroizing::new(a.code.get_untracked())))
+                    }
+                })
+            }
+        }));
+    card
+}
+fn qr(code: &str) -> View {
+    let Ok(q) = QrCode::new(code.as_bytes()) else {
+        return view();
+    };
+    let grid = q.width();
+    let side = (grid + 8) * 6;
+    let mut pixels = vec![255u8; side * side * 4];
+    for y in 0..grid {
+        for x in 0..grid {
+            if q[(x, y)] == qrcode::Color::Dark {
+                for j in 0..6 {
+                    for i in 0..6 {
+                        let at = (((y + 4) * 6 + j) * side + (x + 4) * 6 + i) * 4;
+                        pixels[at..at + 3].fill(0);
+                    }
+                }
+            }
+        }
+    }
+    let source = ImageSrc::rgba(side as u32, side as u32, pixels);
+    view()
+        .items_center()
+        .child(image(source).w(px(222.)).h(px(222.)))
+}
+fn devices(a: Ui, s: Arc<Snapshot>) -> View {
+    let mut column = view().w_full().gap_3();
+    #[cfg(windows)]
+    {
+        let mut local = panel().child(sub(a.t("本机服务", "Local services")));
+        for (kind, label, running) in [
+            ("server", "Server", s.server),
+            ("manager", "Manager", s.manager),
+        ] {
+            let line = row()
+                .justify_between()
+                .child(body(format!(
+                    "{}  ·  {}",
+                    label,
+                    if running {
+                        a.t("运行中", "Running")
+                    } else {
+                        a.t("已停止", "Stopped")
+                    }
+                )))
+                .child(button(
+                    if running {
+                        a.t("停止", "Stop")
+                    } else {
+                        a.t("启动", "Start")
+                    },
+                    false,
+                    move || {
+                        if running && a.alert.get_untracked() != kind {
+                            a.alert.set(kind.into());
+                            return;
+                        }
+                        a.send(Event::Service(kind, !running))
+                    },
+                ));
+            local = local.child(line).child(
+                row()
+                    .child(link(a.t("登录时启动", "Start at login"), move || {
+                        a.send(Event::Startup(kind, true))
+                    }))
+                    .child(link(a.t("关闭自启", "Disable startup"), move || {
+                        a.send(Event::Startup(kind, false))
+                    })),
+            );
+        }
+        column = column.child(local.child(help(a.t(
+            "停止服务需再次点击确认。退出应用后，独立服务保持运行。",
+            "Tap twice to stop a service. Services keep running after exit.",
+        ))));
+    }
+    column = column.child(
+        panel()
+            .child(sub(a.t("连接", "Connection")))
+            .child(body(if s.online {
+                s.route.clone()
+            } else {
+                a.t("正在核对连接", "Checking connection").into()
+            }))
+            .child(help(format!(
+                "{}  ·  {}",
+                a.t("本机指纹", "This device"),
+                s.device.chars().take(12).collect::<String>()
+            )))
+            .child(
+                row()
+                    .child(button(a.t("重新连接", "Reconnect"), false, move || {
+                        a.send(Event::Retry)
+                    }))
+                    .child(link(
+                        a.t("连接其他工作站", "Join another"),
+                        move || a.go(Page::Pair),
+                    )),
+            ),
+    );
+    if let Some(v) = s.view.as_ref() {
+        for node in v.nodes.values() {
+            column = column.child(
+                panel()
+                    .child(sub(node.name.clone()))
+                    .child(body(format!(
+                        "{}  ·  {}",
+                        node.platform,
+                        if node.available {
+                            a.t("可用", "Available")
+                        } else {
+                            a.t("未就绪", "Not ready")
+                        }
+                    )))
+                    .child(help(
+                        node.capabilities
+                            .iter()
+                            .cloned()
+                            .collect::<Vec<_>>()
+                            .join(" · "),
+                    )),
+            );
+        }
+        if v.devices.get(&s.device).is_some_and(|g| g.admin()) {
+            for c in &s.pending {
+                let (allow, deny) = (c.id.clone(), c.id.clone());
+                column=column.child(panel().child(sub(a.t("新设备请求","New device request")))
+                    .child(title(format!("{}  ·  {}",c.name,c.id.chars().take(12).collect::<String>())))
+                    .child(help(a.t("核对以上指纹。批准后该设备可管理本 Space 的项目和其他设备。","Verify the fingerprint. This grants owner access to projects and devices in this Space.")))
+                    .child(row().child(button(a.t("确认并授权","Grant access"),true,move||a.send(Event::Allow(allow.clone(),true))))
+                        .child(button(a.t("拒绝","Deny"),false,move||a.send(Event::Allow(deny.clone(),false))))));
+            }
+            let mut list = panel().child(sub(a.t("已授权设备", "Paired devices")));
+            for dev in v.devices.values() {
+                let key = dev.device.clone();
+                let mut line = row().justify_between().child(body(format!(
+                    "{} · {}",
+                    dev.name,
+                    key.chars().take(8).collect::<String>()
+                )));
+                if key != s.device {
+                    line = line.child(dynamic(move || {
+                        let target = key.clone();
+                        let confirm = a.alert.get() == target;
+                        link(
+                            if confirm {
+                                a.t("确认撤销", "Confirm")
+                            } else {
+                                a.t("撤销", "Revoke")
+                            },
+                            move || {
+                                if confirm {
+                                    a.send(Event::Submit(Action::Revoke {
+                                        device: target.clone(),
+                                    }))
+                                } else {
+                                    a.alert.set(target.clone())
+                                }
+                            },
+                        )
+                    }));
+                }
+                list = list.child(line);
+            }
+            if let Some((code, expires)) = &s.invite
+                && *expires > now()
+            {
+                let value = code.clone();
+                list = list
+                    .child(qr(code))
+                    .child(help(a.t(
+                        "5 分钟内有效。请保密，仅可使用一次。",
+                        "Private, single-use code. Valid for five minutes.",
+                    )))
+                    .child(button(
+                        a.t("复制邀请码", "Copy invitation"),
+                        true,
+                        move || {
+                            let _ = set_clipboard_text(value.to_string());
+                        },
+                    ))
+                    .child(link(a.t("隐藏邀请码", "Hide invitation"), move || {
+                        a.send(Event::ClearInvite)
+                    }));
+            } else {
+                list = list.child(button(a.t("添加设备", "Add device"), true, move || {
+                    a.send(Event::Invite)
+                }));
+            }
+            column = column.child(list);
+        }
+    }
+    column
+}
+fn preferences(a: Ui) -> View {
+    let mut result = view().gap_4().child(
+        panel()
+            .child(sub(a.t("外观", "Appearance")))
+            .child(link(a.t("English", "简体中文"), move || {
+                a.zh.update(|z| *z = !*z)
+            }))
+            .child(help(a.t("界面密度", "Density")))
+            .child(dynamic(move || {
+                let mut choices = row();
+                for (n, label) in [
+                    a.t("紧凑", "Tight"),
+                    a.t("标准", "Normal"),
+                    a.t("舒适", "Roomy"),
+                ]
+                .into_iter()
+                .enumerate()
+                {
+                    choices = choices.child(tab(label, a.density.get() == n as u8, move || {
+                        a.density.set(n as u8)
+                    }));
+                }
+                choices
+            })),
+    );
+    if !narrow() {
+        result = result.child(
+            panel().child(sub(a.t("侧栏宽度", "Sidebar width"))).child(
+                row()
+                    .child(link("240", move || a.side.set(240.)))
+                    .child(link("286", move || a.side.set(286.)))
+                    .child(link("340", move || a.side.set(340.))),
+            ),
+        );
+    }
+    result.child(
+        panel()
+            .child(sub(a.t("隐私与安全", "Privacy & security")))
+            .child(help(if cfg!(windows) {
+                a.t(
+                    "空闲 15 分钟后锁定全部窗口。",
+                    "All windows lock after 15 minutes idle.",
+                )
+            } else {
+                a.t(
+                    "进入后台立即遮挡，5 分钟后锁定。",
+                    "Hide on background. Lock after five minutes.",
+                )
+            }))
+            .child(button(a.t("立即锁定", "Lock now"), true, move || {
+                a.lock()
+            })),
+    )
+}

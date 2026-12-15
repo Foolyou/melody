@@ -1,0 +1,500 @@
+use crate::{
+    domain::{self, Command, Receipt, Role, View},
+    security::{Device, Exchange, Key, Public, derive, lock, unlock},
+    transport::{
+        Channel, Endpoint, Frame, Mode, Op, Service, StreamService, VERSION, b64, digest, now,
+        random, un64,
+    },
+};
+use anyhow::{Context, Result, ensure};
+use prost::Message;
+use serde::{Deserialize, Serialize};
+use std::{
+    collections::BTreeMap as Map,
+    sync::{Arc, Mutex},
+    time::Duration,
+};
+use zeroize::Zeroizing;
+
+#[derive(Clone, Serialize, Deserialize)]
+pub struct Link {
+    pub space: String,
+    pub peer: Public,
+    pub mailbox: String,
+    pub ipc: Option<String>,
+    pub lan: Option<Endpoint>,
+    pub server: Option<Endpoint>,
+}
+#[derive(Serialize, Deserialize, Clone)]
+pub struct Candidate {
+    pub id: String,
+    pub name: String,
+    pub expires: u64,
+}
+#[derive(Serialize, Deserialize, Clone)]
+pub enum Request {
+    Join { proof: String, name: String },
+    Invite { proof: String, until: u64 },
+    Authorize { id: String, allow: bool, role: Role },
+    Sync { since: u64 },
+    Execute(Command),
+    Lookup(String),
+    Checkpoint,
+}
+#[derive(Serialize, Deserialize)]
+pub enum Reply {
+    Joined,
+    Pending,
+    Denied,
+    Conflict,
+    Expired,
+    Ok,
+    Unchanged,
+    State {
+        view: Box<View>,
+        pending: Vec<Candidate>,
+    },
+    Recorded(Receipt),
+    Missing,
+    Backup {
+        epoch: u64,
+        revision: u64,
+        payload: String,
+    },
+}
+#[derive(Serialize, Deserialize)]
+struct Offer {
+    link: Link,
+    until: u64,
+}
+pub struct Invitation {
+    pub code: Zeroizing<String>,
+    pub proof: String,
+    pub until: u64,
+}
+impl Invitation {
+    pub async fn publish(link: &Link, ttl: u64) -> Result<Self> {
+        ensure!((30..=600).contains(&ttl), "invalid duration");
+        let mut public = link.clone();
+        public.ipc = None;
+        let dst = public
+            .server
+            .as_ref()
+            .or(public.lan.as_ref())
+            .context("no pairing endpoint")?
+            .clone();
+        let pin = *blake3::hash(&un64(&dst.certificate)?).as_bytes();
+        let secret = Zeroizing::new(random::<32>());
+        let proof = b64(*derive(&*secret, b"joining-device"));
+        let until = now() + ttl;
+        let route = b64(*derive(&*secret, b"invitation-index"));
+        let data = Zeroizing::new(serde_json::to_vec(&Offer {
+            link: public,
+            until,
+        })?);
+        let mut frame = Frame::new(Op::Publish, &route);
+        frame.expires = until;
+        frame.data = lock(&secret, route.as_bytes(), &data)?;
+        Channel::connect(&dst, Mode::Auto)
+            .await?
+            .send(frame)
+            .await?;
+        let material = Zeroizing::new([&pin[..], &secret[..]].concat());
+        Ok(Self {
+            code: Zeroizing::new(format!("M1 {} {}", dst.address, b64(material.as_slice()))),
+            proof,
+            until,
+        })
+    }
+    pub async fn resolve(code: &str) -> Result<(Link, String, u64)> {
+        let fields: Vec<_> = code.split_whitespace().collect();
+        ensure!(
+            fields.len() == 3 && fields[0] == "M1" && fields[2].len() < 100,
+            "invalid invitation"
+        );
+        let bytes = Zeroizing::new(un64(fields[2])?);
+        ensure!(bytes.len() == 64, "invalid invitation");
+        let secret: &[u8; 32] = bytes[32..].try_into()?;
+        let route = b64(*derive(secret, b"invitation-index"));
+        let dst = Endpoint {
+            certificate: b64(&bytes[..32]),
+            address: fields[1].into(),
+            access: route.clone(),
+        };
+        let packet = Channel::connect(&dst, Mode::Auto)
+            .await?
+            .send(Frame::new(Op::Locate, &route))
+            .await?;
+        let raw = unlock(secret, route.as_bytes(), &packet.data)?;
+        let offer: Offer = serde_json::from_slice(&raw)?;
+        ensure!(
+            offer.until > now() && offer.until <= now() + 630 && offer.link.ipc.is_none(),
+            "expired invitation"
+        );
+        let actual = offer
+            .link
+            .server
+            .as_ref()
+            .or(offer.link.lan.as_ref())
+            .context("bad invitation")?;
+        ensure!(
+            actual.address == dst.address && digest(un64(&actual.certificate)?) == dst.certificate,
+            "substituted endpoint"
+        );
+        Ok((
+            offer.link,
+            b64(*derive(secret, b"joining-device")),
+            offer.until,
+        ))
+    }
+}
+
+#[derive(Clone, PartialEq, Message)]
+struct Packet {
+    #[prost(uint32, tag = "1")]
+    version: u32,
+    #[prost(string, tag = "2")]
+    channel: String,
+    #[prost(uint64, tag = "3")]
+    seq: u64,
+    #[prost(bytes = "vec", tag = "4")]
+    data: Vec<u8>,
+}
+#[derive(Clone, PartialEq, Message)]
+struct Hello {
+    #[prost(string, tag = "1")]
+    space: String,
+    #[prost(uint64, tag = "2")]
+    issued: u64,
+    #[prost(bytes = "vec", tag = "3")]
+    reply_key: Vec<u8>,
+    #[prost(bytes = "vec", tag = "4")]
+    nonce: Vec<u8>,
+}
+#[derive(Clone, PartialEq, Message)]
+struct Welcome {
+    #[prost(string, tag = "1")]
+    channel: String,
+    #[prost(uint64, tag = "2")]
+    expires: u64,
+    #[prost(bytes = "vec", tag = "3")]
+    entropy: Vec<u8>,
+    #[prost(bytes = "vec", tag = "4")]
+    nonce: Vec<u8>,
+}
+struct SessionKey {
+    id: String,
+    peer: String,
+    up: Key,
+    down: Key,
+    seq: u64,
+    until: u64,
+}
+impl SessionKey {
+    fn establish(w: &Welcome, peer: &str, space: &str) -> Result<Self> {
+        ensure!(
+            w.entropy.len() == 32 && w.channel.len() == 22 && w.nonce.len() == 32,
+            "invalid handshake"
+        );
+        let info = format!("melody/channel/1/{space}/{}/{}", w.channel, b64(&w.nonce));
+        Ok(Self {
+            id: w.channel.clone(),
+            peer: peer.into(),
+            up: derive(&w.entropy, format!("{info}/request").as_bytes()),
+            down: derive(&w.entropy, format!("{info}/response").as_bytes()),
+            seq: 0,
+            until: w.expires,
+        })
+    }
+    fn aad(&self, seq: u64) -> Vec<u8> {
+        format!("melody/1/{}/{}", self.id, seq).into_bytes()
+    }
+}
+type Channels = Arc<Mutex<Map<String, SessionKey>>>;
+pub fn rpc_service<F>(space: String, identity: Arc<Device>, handler: F) -> Service
+where
+    F: Fn(&str, Request) -> Result<Reply> + Send + Sync + 'static,
+{
+    let handler = Arc::new(handler);
+    let channels: Channels = Arc::default();
+    StreamService::new(move |frame| {
+        let (sessions, space, manager, handle) = (
+            channels.clone(),
+            space.clone(),
+            identity.clone(),
+            handler.clone(),
+        );
+        async move {
+            tokio::task::spawn_blocking(move || {
+                ensure!(frame.op() == Op::Direct, "unsupported operation");
+                let packet = Packet::decode(frame.data.as_slice())?;
+                ensure!(
+                    packet.version == VERSION && packet.encode_to_vec() == frame.data,
+                    "invalid packet"
+                );
+                let mut reply = frame.response();
+                if packet.channel.is_empty() {
+                    ensure!(
+                        packet.seq == 0 && packet.data.len() < 32768,
+                        "invalid hello"
+                    );
+                    let (peer, body) = manager.open("hello/1", &packet.data)?;
+                    let hello = Hello::decode(body.as_slice())?;
+                    ensure!(
+                        hello.space == space
+                            && now().abs_diff(hello.issued) <= 60
+                            && hello.nonce.len() == 32,
+                        "stale handshake"
+                    );
+                    let w = Welcome {
+                        channel: domain::id(),
+                        expires: now() + 300,
+                        entropy: random::<32>().to_vec(),
+                        nonce: hello.nonce,
+                    };
+                    let session = SessionKey::establish(&w, &peer.id(), &space)?;
+                    reply.data = manager.seal(
+                        &hello.reply_key,
+                        "welcome/1",
+                        &Zeroizing::new(w.encode_to_vec()),
+                    )?;
+                    let mut all = sessions
+                        .lock()
+                        .map_err(|_| anyhow::anyhow!("session state unavailable"))?;
+                    all.retain(|_, s| s.until > now());
+                    ensure!(all.len() < 512, "session limit");
+                    all.insert(session.id.clone(), session);
+                } else {
+                    let (peer, raw, down, aad) = {
+                        let mut all = sessions
+                            .lock()
+                            .map_err(|_| anyhow::anyhow!("session state unavailable"))?;
+                        let s = all.get_mut(&packet.channel).context("unknown channel")?;
+                        ensure!(
+                            s.until > now() && packet.seq == s.seq + 1,
+                            "expired or replayed packet"
+                        );
+                        let aad = s.aad(packet.seq);
+                        let body = unlock(&s.up, &aad, &packet.data)?;
+                        s.seq = packet.seq;
+                        (s.peer.clone(), body, s.down.clone(), aad)
+                    };
+                    let request: Request = serde_json::from_slice(&raw)?;
+                    let answer = handle(&peer, request)?;
+                    let bytes = Zeroizing::new(serde_json::to_vec(&answer)?);
+                    reply.data = lock(&down, &aad, &bytes)?;
+                }
+                Ok(reply)
+            })
+            .await?
+        }
+    })
+}
+pub struct Client {
+    pub link: Link,
+    device: Arc<Device>,
+    session: Option<SessionKey>,
+    socket: Option<Channel>,
+    path: Option<Route>,
+    retry_direct: u64,
+    pub force_relay: bool,
+    pub mode: Mode,
+}
+#[derive(Clone, Debug, Copy, PartialEq, Eq)]
+pub enum Route {
+    Local,
+    Direct,
+    Server,
+}
+impl Client {
+    pub fn new(link: Link, device: Arc<Device>) -> Self {
+        Self {
+            link,
+            device,
+            session: None,
+            socket: None,
+            path: None,
+            retry_direct: 0,
+            force_relay: false,
+            mode: Mode::Auto,
+        }
+    }
+    pub fn route(&self) -> Option<Route> {
+        self.path
+    }
+    pub fn description(&self) -> String {
+        match (self.path, self.socket.as_ref()) {
+            (Some(Route::Local), _) => "IPC".into(),
+            (Some(p), Some(s)) => format!("{p:?} · {:?}", s.path()),
+            _ => "Offline".into(),
+        }
+    }
+    pub fn disconnect(&mut self) {
+        self.path = None;
+        self.socket = None;
+        self.session = None;
+        self.retry_direct = 0;
+    }
+    async fn choose(&mut self) -> Result<()> {
+        if self.path == Some(Route::Server)
+            && self.retry_direct <= now()
+            && !self.force_relay
+            && self.link.lan.is_some()
+        {
+            self.socket = None;
+            self.path = None;
+        }
+        if self.path.is_some() {
+            return Ok(());
+        }
+        if !self.force_relay {
+            #[cfg(windows)]
+            if self.link.ipc.is_some() {
+                self.path = Some(Route::Local);
+                return Ok(());
+            }
+            if let Some(lan) = self.link.lan.as_ref() {
+                match tokio::time::timeout(
+                    Duration::from_millis(1200),
+                    Channel::connect(lan, self.mode),
+                )
+                .await
+                {
+                    Ok(Ok(sock)) => {
+                        self.path = Some(Route::Direct);
+                        self.socket = Some(sock);
+                        return Ok(());
+                    }
+                    Ok(Err(error)) if trust_error(&error) => return Err(error),
+                    _ => {}
+                }
+            }
+        }
+        let endpoint = self.link.server.as_ref().context("manager unavailable")?;
+        let socket = Channel::connect(endpoint, self.mode).await?;
+        self.retry_direct = now() + 20;
+        self.socket = Some(socket);
+        self.path = Some(Route::Server);
+        Ok(())
+    }
+    async fn transmit(&mut self, packet: Packet) -> Result<Vec<u8>> {
+        self.choose().await?;
+        let data = packet.encode_to_vec();
+        let mut frame = Frame::new(Op::Direct, "");
+        frame.data = data;
+        #[cfg(windows)]
+        if self.path == Some(Route::Local) {
+            return Ok(
+                crate::pipe::call(self.link.ipc.as_ref().context("no pipe")?, frame)
+                    .await?
+                    .data,
+            );
+        }
+        let conn = self.socket.as_mut().context("connection absent")?;
+        if self.path == Some(Route::Direct) {
+            return Ok(conn.send(frame).await?.data);
+        }
+        let send = Frame::post(&self.link.mailbox, frame.data, now() + 35);
+        let id = send.id.clone();
+        conn.send(send).await?;
+        let mut read = Frame::new(Op::Receive, id);
+        read.wait_ms = 4000;
+        let response = conn.send(read).await?;
+        ensure!(
+            response.status == 200 && response.id == digest(&response.data),
+            "manager receipt pending"
+        );
+        let ack = response.ack();
+        conn.send(ack).await?;
+        Ok(response.data)
+    }
+    async fn handshake(&mut self) -> Result<()> {
+        let ephemeral = Exchange::ephemeral();
+        let hello = Hello {
+            space: self.link.space.clone(),
+            issued: now(),
+            reply_key: ephemeral.public(),
+            nonce: random::<32>().to_vec(),
+        };
+        let data = self.device.seal(
+            self.link.peer.encryption_key(),
+            "hello/1",
+            &hello.encode_to_vec(),
+        )?;
+        let response = self
+            .transmit(Packet {
+                version: VERSION,
+                data,
+                ..Default::default()
+            })
+            .await?;
+        let (from, bytes) = ephemeral.open("welcome/1", &response)?;
+        ensure!(from == self.link.peer, "manager identity mismatch");
+        let welcome = Welcome::decode(bytes.as_slice())?;
+        ensure!(
+            welcome.nonce == hello.nonce && (now() + 1..=now() + 365).contains(&welcome.expires),
+            "stale welcome"
+        );
+        self.session = Some(SessionKey::establish(
+            &welcome,
+            &from.id(),
+            &self.link.space,
+        )?);
+        Ok(())
+    }
+    async fn perform(&mut self, request: &Request) -> Result<Reply> {
+        if self.session.as_ref().is_none_or(|s| s.until <= now() + 5) {
+            self.handshake().await?;
+        }
+        let s = self.session.as_mut().context("no session")?;
+        s.seq += 1;
+        let aad = s.aad(s.seq);
+        let down = s.down.clone();
+        let data = lock(&s.up, &aad, &Zeroizing::new(serde_json::to_vec(request)?))?;
+        let packet = Packet {
+            version: VERSION,
+            channel: s.id.clone(),
+            seq: s.seq,
+            data,
+        };
+        let answer = self.transmit(packet).await?;
+        let reply = unlock(&down, &aad, &answer)?;
+        Ok(serde_json::from_slice(&reply)?)
+    }
+    pub async fn call(&mut self, request: Request) -> Result<Reply> {
+        let result = self.perform(&request).await;
+        if result.is_err() {
+            self.disconnect();
+        }
+        result
+    }
+}
+fn trust_error(e: &anyhow::Error) -> bool {
+    e.chain().any(|error| {
+        let message = error.to_string().to_lowercase();
+        message.contains("certificate")
+            || message.contains("identity mismatch")
+            || message.contains("handshake rejected")
+            || message.contains("peer incompatible")
+    })
+}
+pub async fn relay_service(endpoint: &Endpoint, route: &str, svc: Service) -> Result<()> {
+    let mut conn = Channel::connect(endpoint, Mode::Auto).await?;
+    loop {
+        let mut receive = Frame::new(Op::Receive, route);
+        receive.wait_ms = 3000;
+        let frame = conn.send(receive).await?;
+        if frame.status == 204 {
+            continue;
+        }
+        if frame.id == digest(&frame.data) {
+            let mut direct = Frame::new(Op::Direct, "");
+            direct.data.clone_from(&frame.data);
+            if let Ok(reply) = svc.dispatch(direct).await {
+                conn.send(Frame::post(&frame.id, reply.data, now() + 60))
+                    .await?;
+            }
+        }
+        conn.send(frame.ack()).await?;
+    }
+}

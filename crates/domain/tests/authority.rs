@@ -1,0 +1,302 @@
+use anyhow::Result;
+use melody_domain::*;
+use std::collections::BTreeSet as Set;
+
+fn workspace() -> (Ledger, String, String, String) {
+    let mut v = View::empty("Synthetic workspace");
+    v.devices.insert(
+        "desktop".into(),
+        Grant::owner("desktop".into(), "Desk".into()),
+    );
+    v.devices.insert(
+        "mobile".into(),
+        Grant::owner("mobile".into(), "Handset".into()),
+    );
+    let a = v.project("Alpha", "test/alpha");
+    let b = v.project("Beta", "test/beta");
+    for (id, tool) in [("one", "lint"), ("two", "build")] {
+        v.nodes.insert(
+            id.into(),
+            Node {
+                id: id.into(),
+                name: id.into(),
+                platform: "Windows".into(),
+                available: true,
+                last_seen: 100,
+                preferred: id == "one",
+                capabilities: Set::from(["codex".into(), tool.into()]),
+            },
+        );
+    }
+    let s = Session::new(&a, "one", "Synthetic", 100);
+    let sid = s.id.clone();
+    v.sessions.insert(sid.clone(), s);
+    (Ledger::new(v), sid, a, b)
+}
+fn run(l: &mut Ledger, action: Action) -> Result<String> {
+    let cmd = Command::new(&l.view, action, 100);
+    Ok(l.apply("desktop", &cmd, 100, true)?.object)
+}
+#[test]
+fn simultaneous_decisions_are_consumed_once_and_retries_keep_receipt() -> Result<()> {
+    for first in [false, true] {
+        let (mut l, sid, _, _) = workspace();
+        let s = l.view.sessions.get_mut(&sid).unwrap();
+        s.turn = Some("original".into());
+        s.decide(
+            "original",
+            "Write only one sample".into(),
+            "report".into(),
+            1,
+            100,
+        )?;
+        let approval = s.approval.clone().unwrap();
+        let action = |allow| Action::Decide {
+            session: sid.clone(),
+            approval: approval.id.clone(),
+            fingerprint: approval.fingerprint(),
+            allow,
+        };
+        let cmd = Command::new(&l.view, action(first), 100);
+        assert!(l.apply("mobile", &cmd, 101, false).is_err());
+        let mut modified = cmd.clone();
+        if let Action::Decide { fingerprint, .. } = &mut modified.action {
+            *fingerprint = "other".into();
+        }
+        assert!(l.apply("mobile", &modified, 101, true).is_err());
+        let receipt = l.apply("mobile", &cmd, 101, true)?;
+        let mut restored: Ledger = serde_json::from_slice(&serde_json::to_vec(&l)?)?;
+        assert!(run(&mut restored, action(!first)).is_err());
+        assert_eq!(
+            restored.apply("mobile", &cmd, 200, true)?.version,
+            receipt.version
+        );
+        assert!(restored.apply("desktop", &cmd, 101, true).is_err());
+        assert_eq!(restored.pending.len(), 1);
+        assert_eq!(
+            restored
+                .pending
+                .values()
+                .filter(|e| matches!(e, Effect::Respond { allow: true, .. }))
+                .count(),
+            usize::from(first)
+        );
+    }
+    Ok(())
+}
+#[test]
+fn visibility_and_delegation_are_bounded_by_each_grant() -> Result<()> {
+    let (mut l, sid, a, b) = workspace();
+    let viewer = Grant {
+        device: "viewer".into(),
+        name: "limited".into(),
+        role: Role::Viewer,
+        projects: Set::from([b.clone()]),
+        nodes: Set::from(["one".into()]),
+        until: 130,
+    };
+    run(&mut l, Action::Grant { grant: viewer })?;
+    let v = l.view.for_device("viewer", 101)?;
+    assert!(
+        !v.projects.contains_key(&a)
+            && !v.sessions.contains_key(&sid)
+            && !v.nodes.contains_key("two")
+    );
+    assert!(l.view.for_device("viewer", 130).is_err());
+    let send = Command::new(
+        &v,
+        Action::Send {
+            session: sid.clone(),
+            text: "test".into(),
+            generation: 0,
+            turn: None,
+        },
+        100,
+    );
+    assert!(l.apply("viewer", &send, 101, true).is_err());
+    let mut wrong = send.clone();
+    wrong.space = id();
+    assert!(l.apply("mobile", &wrong, 101, true).is_err());
+    run(
+        &mut l,
+        Action::Revoke {
+            device: "mobile".into(),
+        },
+    )?;
+    assert!(l.apply("mobile", &send, 101, true).is_err());
+    assert!(l.apply("desktop", &send, 101, true).is_err());
+    Ok(())
+}
+#[test]
+fn drafts_conflict_and_main_session_switch_is_explicit() -> Result<()> {
+    let (mut l, sid, a, b) = workspace();
+    let bot = l.view.bot("Alpha", &a)?;
+    l.view.associate(&sid)?;
+    assert_eq!(l.view.sessions[&sid].bot.as_ref(), Some(&bot));
+    let other = l.view.bot("Other", &a)?;
+    l.view.associate(&sid)?;
+    assert!(l.view.sessions[&sid].bot.is_none());
+    run(
+        &mut l,
+        Action::Associate {
+            session: sid.clone(),
+            bot: Some(other.clone()),
+        },
+    )?;
+    l.view.associate(&sid)?;
+    assert_eq!(l.view.sessions[&sid].bot.as_ref(), Some(&other));
+    assert!(l.view.bots[&other].main.is_none());
+    run(
+        &mut l,
+        Action::Main {
+            bot: other.clone(),
+            session: Some(sid.clone()),
+        },
+    )?;
+    let bbot = l.view.bot("Beta", &b)?;
+    assert!(
+        run(
+            &mut l,
+            Action::Associate {
+                session: sid.clone(),
+                bot: Some(bbot)
+            }
+        )
+        .is_err()
+    );
+    for device in ["mobile", "desktop"] {
+        let cmd = Command::new(
+            &l.view,
+            Action::Draft {
+                session: sid.clone(),
+                body: device.into(),
+                base: 0,
+            },
+            100,
+        );
+        l.apply(device, &cmd, 101, true)?;
+    }
+    assert_eq!(l.view.sessions[&sid].drafts.len(), 2);
+    let job = run(
+        &mut l,
+        Action::Send {
+            session: sid.clone(),
+            text: "first".into(),
+            generation: 0,
+            turn: None,
+        },
+    )?;
+    l.view.transition(&job, State::Running, "", None, 102)?;
+    l.view.sessions.get_mut(&sid).unwrap().turn = Some("t2".into());
+    assert!(
+        run(
+            &mut l,
+            Action::Send {
+                session: sid.clone(),
+                text: "steer".into(),
+                generation: 1,
+                turn: Some("t1".into())
+            }
+        )
+        .is_err()
+    );
+    run(
+        &mut l,
+        Action::Main {
+            bot: other,
+            session: None,
+        },
+    )?;
+    assert_eq!(l.view.sessions[&sid].state, State::Running);
+    l.view.recover_uncertain(110);
+    assert_eq!(l.view.sessions[&sid].state, State::Unconfirmed);
+    assert!(l.view.runnable("one", 111).is_empty());
+    Ok(())
+}
+#[test]
+fn parallel_jobs_recheck_locality_dependencies_and_version() -> Result<()> {
+    let (mut l, sid, a, b) = workspace();
+    let bot = l.view.bot("Orchestrator", &a)?;
+    run(
+        &mut l,
+        Action::Associate {
+            session: sid.clone(),
+            bot: Some(bot.clone()),
+        },
+    )?;
+    let step = |project: &str, req: &str, depends: Vec<usize>| Step {
+        project: project.into(),
+        goal: "Verify sample".into(),
+        bot: None,
+        node: None,
+        required: Set::from([req.into()]),
+        depends_on: depends,
+    };
+    let plan = Action::Plan {
+        parent: sid,
+        version: "v1".into(),
+        steps: vec![
+            step(&a, "lint", vec![]),
+            step(&b, "build", vec![]),
+            step(&b, "build", vec![0, 1]),
+        ],
+    };
+    assert!(run(&mut l, plan.clone()).is_err());
+    assert!(l.view.jobs.is_empty());
+    run(&mut l, Action::Primary { bot: Some(bot) })?;
+    l.view.nodes.get_mut("two").unwrap().available = false;
+    run(&mut l, plan)?;
+    let first = l.view.runnable("one", 101).pop().unwrap();
+    assert!(l.view.runnable("two", 101).is_empty());
+    l.view.transition(&first, State::Running, "", None, 101)?;
+    l.view
+        .transition(&first, State::Complete, "", Some("hash".into()), 102)?;
+    l.view.nodes.get_mut("two").unwrap().available = true;
+    let ids: Vec<_> = l
+        .view
+        .jobs
+        .values()
+        .filter(|j| j.state == State::Blocked)
+        .map(|j| j.id.clone())
+        .collect();
+    assert_eq!(ids.len(), 2);
+    for job in ids {
+        assert!(
+            run(
+                &mut l,
+                Action::Retry {
+                    job: job.clone(),
+                    target: "v2".into()
+                }
+            )
+            .is_err()
+        );
+        run(
+            &mut l,
+            Action::Retry {
+                job,
+                target: "v1".into(),
+            },
+        )?;
+    }
+    let allowed = l.view.runnable("two", 103);
+    assert_eq!(allowed.len(), 1);
+    l.view
+        .transition(&allowed[0], State::Running, "", None, 103)?;
+    l.view
+        .transition(&allowed[0], State::Complete, "", None, 104)?;
+    assert_eq!(l.view.runnable("two", 105).len(), 1);
+    assert!(
+        run(
+            &mut l,
+            Action::Retry {
+                job: first,
+                target: "v1".into()
+            }
+        )
+        .is_err()
+    );
+    let needs = Set::from(["lint".into(), "build".into()]);
+    assert!(l.view.nodes.values().all(|n| !n.ready(&needs, 105)));
+    Ok(())
+}

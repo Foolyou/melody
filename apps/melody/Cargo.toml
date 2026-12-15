@@ -1,0 +1,22 @@
+[package]
+name = "melody-app"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[dependencies]
+nsh-core = "=0.9.0"
+nsh-base = "=0.9.0"
+qrcode = { version="0.14", default-features=false }
+melody-engine.workspace = true
+tokio.workspace = true
+anyhow.workspace = true
+zeroize.workspace = true
+
+[target.'cfg(windows)'.dependencies]
+nsh-platform-windows = { version = "=0.9.0", default-features = false, features = ["svg"] }
+windows-sys = {version="0.61",features=["Win32_UI_WindowsAndMessaging","Win32_Foundation","Win32_UI_Shell","Win32_System_LibraryLoader","Win32_Graphics_Gdi","Win32_System_RemoteDesktop"]}
+
+[target.'cfg(target_os="android")'.dependencies]
+jni = "0.21"
+ndk-context = "0.1"
