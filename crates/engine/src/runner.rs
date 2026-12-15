@@ -316,9 +316,19 @@ async fn real(shared: Shared, j: &Job, mut commands: Controls) -> Result<()> {
     ensure!(dir.is_dir(), "project missing");
     let mut c = Codex::start(&dir).await?;
     ensure!(c.ready().await?, "Codex needs sign in");
-    let thread = c
+    let thread = match c
         .open(&dir, existing.as_deref(), background.as_deref())
-        .await?;
+        .await
+    {
+        Ok(thread) => thread,
+        Err(error) if error.is::<crate::codex::Occupied>() => {
+            return update(&shared, |v| {
+                v.transition(&j.id, State::Blocked,
+                "原线程仍由其他客户端持有，消息未发出。请在原客户端继续，或释放后重试。 · Original thread in use. Message not sent.", None, now())
+            });
+        }
+        Err(error) => return Err(error),
+    };
     update(&shared, |view| start_job(view, j, thread.clone(), None))?;
     let turn = c.run(&thread, &j.prompt).await?;
     update(&shared, |v| {

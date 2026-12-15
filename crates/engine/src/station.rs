@@ -216,6 +216,13 @@ impl Station {
         self.store.set("ledger", &self.ledger)
     }
     pub fn service(shared: &Shared) -> Result<Service> {
+        Self::endpoint(shared, false)
+    }
+    #[cfg(windows)]
+    pub(crate) fn local_service(shared: &Shared) -> Result<Service> {
+        Self::endpoint(shared, true)
+    }
+    fn endpoint(shared: &Shared, local: bool) -> Result<Service> {
         let locked = shared
             .lock()
             .map_err(|_| anyhow::anyhow!("instance unavailable"))?;
@@ -254,6 +261,16 @@ impl Station {
                     if !live {
                         return Ok(Reply::Offline);
                     }
+                }
+                if let Request::Native { project, selection } = req {
+                    #[cfg(windows)]
+                    if local {
+                        let result = tokio::runtime::Handle::current()
+                            .block_on(crate::native::access(&manager, actor, &project, selection));
+                        return Ok(result.unwrap_or(Reply::Denied));
+                    }
+                    let _ = (project, selection, local);
+                    return Ok(Reply::Denied);
                 }
                 let mut s = manager
                     .lock()
@@ -434,6 +451,7 @@ impl Station {
             return Ok(Reply::Denied);
         };
         match request {
+            Request::Native { .. } => Ok(Reply::Denied),
             Request::Worker(_) | Request::Join { .. } => unreachable!(),
             Request::Invite { proof, until } => {
                 if !g.admin()

@@ -43,12 +43,35 @@ pub enum WorkerRequest {
     Report(Evidence),
 }
 #[derive(Serialize, Deserialize, Clone)]
+pub struct NativeThread {
+    pub id: String,
+    pub title: String,
+    pub updated: u64,
+    pub version: String,
+}
+#[derive(Serialize, Deserialize, Clone)]
 pub enum Request {
+    Native {
+        project: String,
+        selection: Option<(String, String)>,
+    },
     Worker(WorkerRequest),
-    Join { proof: String, name: String },
-    Invite { proof: String, until: u64 },
-    Authorize { id: String, allow: bool, role: Role },
-    Sync { since: u64 },
+    Join {
+        proof: String,
+        name: String,
+    },
+    Invite {
+        proof: String,
+        until: u64,
+    },
+    Authorize {
+        id: String,
+        allow: bool,
+        role: Role,
+    },
+    Sync {
+        since: u64,
+    },
     Execute(Command),
     Lookup(String),
     Checkpoint,
@@ -70,6 +93,8 @@ impl Request {
 }
 #[derive(Serialize, Deserialize)]
 pub enum Reply {
+    NativeList(Vec<NativeThread>),
+    Attached(String),
     Offer(Assignment),
     Offline,
     Joined,

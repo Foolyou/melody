@@ -248,6 +248,7 @@ impl Instance {
         let pipe = Pipe::bind(&station.setup().pipe())?;
         let state = Arc::new(Mutex::new(station));
         let service = Station::service(&state)?;
+        let local = Station::local_service(&state)?;
         let _listener = if let Some(lan) = link.lan {
             let addr: SocketAddr = lan.address.parse()?;
             ensure!(
@@ -273,7 +274,7 @@ impl Instance {
         };
         tokio::select! {
             result=self.watch("manager")=>result,
-            result=pipe.run(String::new(),service)=>result,
+            result=pipe.run(String::new(),local)=>result,
             result=runner::run(state)=>result,
             _=worker=>anyhow::bail!("relay failure"),
         }

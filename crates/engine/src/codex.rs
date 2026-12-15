@@ -7,6 +7,15 @@ use tokio::{
     time::timeout,
 };
 
+#[derive(Debug)]
+pub struct Occupied;
+impl std::fmt::Display for Occupied {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("original thread is owned by a different runtime")
+    }
+}
+impl std::error::Error for Occupied {}
+
 pub struct Codex {
     _child: Child,
     input: ChildStdin,
@@ -99,6 +108,16 @@ impl Codex {
                 let msg = self.read().await?;
                 if msg.get("method").is_none() && msg["id"].as_u64() == Some(id) {
                     if msg.get("error").is_some() {
+                        let note = msg["error"]["message"]
+                            .as_str()
+                            .unwrap_or_default()
+                            .to_ascii_lowercase();
+                        if method == "thread/resume"
+                            && note.contains("already")
+                            && note.contains("active")
+                        {
+                            return Err(Occupied.into());
+                        }
                         anyhow::bail!("Codex rejected {method}")
                     }
                     return msg.get("result").cloned().context("missing result");
@@ -119,7 +138,7 @@ impl Codex {
         let result = self
             .request(
                 "thread/list",
-                json!({"cwd":dunce::simplified(dir),"limit":50,"archived":false}),
+                json!({"cwd":[dunce::simplified(dir),dir],"limit":50,"archived":false,"currentAccountOnly":true,"modelProviders":[],"useStateDbOnly":true,"sourceKinds":["vscode","cli","appServer"]}),
             )
             .await?;
         Ok(result["data"]
@@ -155,12 +174,13 @@ impl Codex {
         }
         let action = if let Some(id) = existing {
             let thread = self.read_thread(dir, id).await?;
-            ensure!(
-                !thread["turns"]
+            if thread["status"]["type"] == "active"
+                || thread["turns"]
                     .as_array()
-                    .is_some_and(|turns| turns.iter().any(|v| v["status"] == "inProgress")),
-                "original turn still active"
-            );
+                    .is_some_and(|turns| turns.iter().any(|turn| turn["status"] == "inProgress"))
+            {
+                return Err(Occupied.into());
+            }
             args["threadId"] = id.into();
             "thread/resume"
         } else {

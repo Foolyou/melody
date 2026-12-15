@@ -312,3 +312,96 @@ async fn two_windows_instances_pin_checks_and_retry_only_missing_work() -> Resul
     drop(primary);
     Ok(())
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 3)]
+#[ignore = "requires the isolated projectless desktop APRICOT fixture"]
+async fn local_native_discovery_requires_confirmation_and_preserves_thread() -> Result<()> {
+    let source = std::fs::canonicalize(
+        std::env::var_os("MELODY_NATIVE_FIXTURE").context("fixture required")?,
+    )?;
+    ensure!(
+        source
+            .file_name()
+            .is_some_and(|n| n == "melody-qa-native-fixture"),
+        "wrong folder"
+    );
+    let temp = tempfile::tempdir()?;
+    let manager = Instance::new(temp.path().join("state"), "desktop")?;
+    let mut s = Sdk::create(&manager.dir("client"), &id())?;
+    let other = temp.path().join("separate");
+    fs::create_dir(&other)?;
+    manager.configure(
+        &mut s,
+        vec![("Desktop".into(), source), ("Other".into(), other)],
+        "Test".into(),
+        None,
+        None,
+        false,
+    )?;
+    let service = start(&manager).await?;
+    s.sync(true).await?;
+    let initial = &s.current()?.view;
+    let project = initial
+        .projects
+        .values()
+        .find(|p| p.name == "Desktop")
+        .unwrap()
+        .id
+        .clone();
+    let separate = initial
+        .projects
+        .values()
+        .find(|p| p.name == "Other")
+        .unwrap()
+        .id
+        .clone();
+    let count = initial.sessions.len();
+    let list = s.discover(&project).await?;
+    ensure!(list.len() == 1, "only one synthetic thread expected");
+    let card = &list[0];
+    let mut forged = card.clone();
+    forged.version = id();
+    ensure!(
+        s.adopt(&project, &forged).await.is_err(),
+        "incorrect thread version accepted"
+    );
+    ensure!(
+        s.adopt(&separate, card).await.is_err(),
+        "cross-project history imported"
+    );
+    s.sync(true).await?;
+    ensure!(
+        s.current()?.view.sessions.len() == count,
+        "unexpected session created"
+    );
+    let sid = s.adopt(&project, card).await?;
+    ensure!(s.adopt(&project, card).await? == sid, "thread duplicated");
+    let v = &s.current()?.view;
+    let session = &v.sessions[&sid];
+    ensure!(
+        session.native
+            && session.thread.as_ref() == Some(&card.id)
+            && v.sessions.len() == count + 1,
+        "missing original link"
+    );
+    ensure!(
+        session
+            .messages
+            .iter()
+            .any(|m| m.author == Author::Agent && m.body == "APRICOT"),
+        "missing scoped text"
+    );
+    ensure!(
+        session
+            .messages
+            .iter()
+            .all(|m| matches!(m.author, Author::Agent | Author::User)),
+        "unexpected tool import"
+    );
+    println!(
+        "Native fixture linked once, scoped text available. Invalid project and version rejected."
+    );
+    manager.stop("manager").await?;
+    drop(service);
+    Ok(())
+}

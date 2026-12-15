@@ -7,6 +7,8 @@ pub use melody_transport as transport;
 pub mod codex;
 pub mod link;
 #[cfg(windows)]
+mod native;
+#[cfg(windows)]
 pub mod pipe;
 #[cfg(windows)]
 pub mod runner;

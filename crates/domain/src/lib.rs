@@ -213,6 +213,8 @@ pub struct Session {
     pub bot: Option<String>,
     pub manually_assigned: bool,
     pub thread: Option<String>,
+    #[serde(default)]
+    pub native: bool,
     pub turn: Option<String>,
     pub state: State,
     pub approval: Option<Approval>,
@@ -234,6 +236,7 @@ impl Session {
             bot: None,
             manually_assigned: false,
             thread: None,
+            native: false,
             turn: None,
             state: State::Idle,
             approval: None,

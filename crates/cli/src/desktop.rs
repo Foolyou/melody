@@ -51,6 +51,10 @@ pub enum Work {
     },
     Revoke,
     Sessions,
+    Attach {
+        #[arg(long)]
+        project: String,
+    },
     Create {
         #[arg(long)]
         project: String,
@@ -352,6 +356,34 @@ pub async fn work(c: &Config, cmd: Work) -> Result<()> {
             Action::Revoke {
                 device: key.to_string(),
             }
+        }
+        Work::Attach { project } => {
+            ensure!(c.interactive, "interactive input required");
+            let list = sdk.discover(&project).await?;
+            ensure!(!list.is_empty(), "no eligible session");
+            for (i, t) in list.iter().enumerate() {
+                eprintln!("{}  {}", i + 1, t.title);
+            }
+            let index = read(c, "Select a thread", "选择原会话", false)?.parse::<usize>()?;
+            let card = list
+                .get(index.checked_sub(1).context("invalid selection")?)
+                .context("invalid selection")?;
+            eprintln!(
+                "{}",
+                if c.zh {
+                    "所选对话的文字将对本项目已授权设备可见。原客户端占用时只能查看。"
+                } else {
+                    "Authorized project devices can read this text. Active desktop threads may be read-only."
+                }
+            );
+            confirm(c)?;
+            let session = sdk.adopt(&project, card).await?;
+            c.print(
+                "Linked original session",
+                "已关联原会话",
+                json!({"session":session}),
+            );
+            return Ok(());
         }
         Work::Sessions => {
             let list:Vec<_>=v.ordered(false).into_iter().map(|s|json!({"id":s.id,"project":s.project,"node":s.node,"title":s.title,"state":s.state,"unread":s.unread()})).collect();
