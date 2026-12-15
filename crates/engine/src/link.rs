@@ -82,7 +82,7 @@ pub enum Request {
         epoch: u64,
         expires: u64,
     },
-    Checkpoint,
+    Recovery(Box<crate::recovery::Change>),
 }
 impl Request {
     pub fn needs_server(&self) -> bool {
@@ -118,11 +118,8 @@ pub enum Reply {
     Page(String),
     Recorded(Receipt),
     Missing,
-    Backup {
-        epoch: u64,
-        revision: u64,
-        payload: String,
-    },
+    Witness(Box<crate::recovery::Evidence>),
+    BackedUp(String),
 }
 #[derive(Serialize, Deserialize)]
 struct Offer {

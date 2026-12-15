@@ -11,6 +11,7 @@ pub mod link;
 mod native;
 #[cfg(windows)]
 pub mod pipe;
+pub mod recovery;
 pub mod replica;
 #[cfg(windows)]
 pub mod runner;

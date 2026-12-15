@@ -320,6 +320,10 @@ pub struct View {
     pub retention_days: u64,
     #[serde(default)]
     pub retention_version: u64,
+    #[serde(default)]
+    pub protected: bool,
+    #[serde(default)]
+    pub protected_at: u64,
     pub projects: Map<String, Project>,
     pub nodes: Map<String, Node>,
     #[serde(default)]
@@ -340,6 +344,8 @@ impl View {
             primary_bot: None,
             retention_days: 0,
             retention_version: 0,
+            protected: false,
+            protected_at: 0,
             projects: Map::new(),
             nodes: Map::new(),
             verifiers: Map::new(),

@@ -295,6 +295,14 @@ fn inbox(a: Ui, s: Arc<Snapshot>) -> View {
     if let Some(v) = s.view.as_ref() {
         content = content.child(spaces(a, &s));
         let waiting = v.ordered(true);
+        if (!v.protected || v.protected_at == 0)
+            && v.grant(&s.device, now()).is_ok_and(|g| g.admin())
+        {
+            content = content.child(link(
+                a.t("恢复与备份尚未确认", "Check recovery and backup"),
+                move || a.go(Page::Settings),
+            ));
+        }
         if !s.pending.is_empty() {
             content = content.child(button(
                 a.t("核对新设备", "Verify device"),

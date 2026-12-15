@@ -2,9 +2,9 @@ use crate::{
     domain::*,
     link::{Candidate, Client, Invitation, Link, Reply, Request},
     replica::{Probe, Update},
-    security::{Device, Recovery, lock, unlock},
+    security::Device,
     store::Store,
-    transport::{Channel, Frame, Mode, Op, digest, now, random},
+    transport::{now, random},
 };
 use anyhow::{Context, Result, ensure};
 use serde::{Deserialize, Serialize};
@@ -183,7 +183,7 @@ impl Sdk {
             String::new(),
         )
     }
-    fn insert(
+    pub(crate) fn insert(
         &mut self,
         client: Client,
         view: View,
@@ -223,7 +223,7 @@ impl Sdk {
         }
         self.persist()
     }
-    fn cutoff(&self) -> u64 {
+    pub(crate) fn cutoff(&self) -> u64 {
         if self.days == 0 {
             0
         } else {
@@ -663,66 +663,5 @@ impl Sdk {
             self.store.set_book(&cached(&key), cache)?;
         }
         Ok(count)
-    }
-    pub async fn configure_backup(&mut self, recovery: &Recovery) -> Result<String> {
-        let space = &self.book.selected;
-        ensure!(
-            self.current()?.view.grant(&self.id(), now())?.admin(),
-            "owner required"
-        );
-        let key = recovery.backup_key(space);
-        self.store.set(&format!("backup/{space}"), &*key)?;
-        self.backup().await
-    }
-    pub async fn backup(&mut self) -> Result<String> {
-        let space = self.book.selected.clone();
-        let key = Zeroizing::new(
-            self.store
-                .get::<[u8; 32]>(&format!("backup/{space}"))?
-                .context("backup not configured")?,
-        );
-        self.sync(true).await?;
-        let cache = self.current()?;
-        ensure!(
-            cache.view.grant(&self.id(), now())?.admin() && cache.history_from == 0,
-            "complete history required"
-        );
-        let endpoint = cache.link.server.as_ref().context("no backup server")?;
-        let route = digest(&key[..]);
-        let raw = Zeroizing::new(serde_json::to_vec(&cache.view)?);
-        let mut req = Frame::new(Op::Save, &route);
-        req.data = lock(&key, space.as_bytes(), &raw)?;
-        let mark = digest(&req.data);
-        Channel::connect(endpoint, Mode::Auto)
-            .await?
-            .send(req)
-            .await?;
-        self.store.set(&format!("mark/{space}"), &mark)?;
-        Ok(mark)
-    }
-    pub async fn restore_snapshot(link: &Link, recovery: &Recovery, mark: &str) -> Result<View> {
-        let key = recovery.backup_key(&link.space);
-        let endpoint = link.server.as_ref().context("no backup server")?;
-        let frame = Frame::new(Op::Load, digest(&key[..]));
-        let reply = Channel::connect(endpoint, Mode::Auto)
-            .await?
-            .send(frame)
-            .await?;
-        ensure!(digest(&reply.data) == mark, "untrusted checkpoint");
-        let data = unlock(&key, link.space.as_bytes(), &reply.data)?;
-        let mut view: View = serde_json::from_slice(&data)?;
-        ensure!(view.id == link.space, "wrong space");
-        view.devices.clear();
-        view.jobs.clear();
-        view.epoch += 1;
-        for s in view.sessions.values_mut() {
-            if s.state.busy() {
-                s.state = State::Unconfirmed;
-            }
-            s.current_job = None;
-            s.approval = None;
-            s.turn = None;
-        }
-        Ok(view)
     }
 }

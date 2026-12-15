@@ -9,7 +9,6 @@ use crate::{
     },
 };
 use anyhow::{Context, Result, ensure};
-use prost::Message;
 use serde::{Deserialize, Serialize};
 use std::{
     collections::{BTreeMap as Map, BTreeSet as Set},
@@ -44,9 +43,11 @@ struct Profile {
     setup: Setup,
     node: String,
     mailbox: String,
+    #[serde(default)]
+    founder: String,
 }
 #[derive(Serialize, Deserialize)]
-struct Event {
+pub(crate) struct Event {
     revision: u64,
     device: String,
     object: String,
@@ -62,7 +63,9 @@ struct Ticket {
 pub struct Station {
     pub ledger: Ledger,
     profile: Profile,
-    store: Store,
+    pub(crate) store: Store,
+    pub(crate) authority: Option<crate::recovery::Authority>,
+    pub(crate) backup_gate: Arc<tokio::sync::Mutex<()>>,
     pub id: Arc<Device>,
     invites: Map<String, Ticket>,
     approvals: Map<String, (String, u64)>,
@@ -124,6 +127,7 @@ impl Station {
             setup,
             node,
             mailbox: b64(random::<32>()),
+            founder: owner.into(),
         };
         let ledger = Ledger::new(v);
         store.transaction(|db| {
@@ -133,6 +137,8 @@ impl Station {
         Ok(Self {
             ledger,
             profile,
+            authority: None,
+            backup_gate: Default::default(),
             store,
             id,
             invites: Map::new(),
@@ -155,6 +161,8 @@ impl Station {
         store.set_book("ledger", &ledger)?;
         Ok(Self {
             profile,
+            authority: store.get("recovery")?,
+            backup_gate: Default::default(),
             store,
             ledger,
             id,
@@ -163,6 +171,23 @@ impl Station {
             online: true,
             publisher: Default::default(),
         })
+    }
+    pub(crate) fn founder(&self) -> &str {
+        if !self.profile.founder.is_empty() {
+            return &self.profile.founder;
+        }
+        self.ledger
+            .view
+            .devices
+            .values()
+            .find(|g| g.admin() && g.until == u64::MAX)
+            .map(|g| g.device.as_str())
+            .unwrap_or("")
+    }
+    pub(crate) fn invalidate(&mut self) {
+        self.invites.clear();
+        self.approvals.clear();
+        self.publisher = Default::default();
     }
     pub fn setup(&self) -> &Setup {
         &self.profile.setup
@@ -245,6 +270,13 @@ impl Station {
                         return Ok(Reply::Offline);
                     }
                 }
+                if matches!(&req,Request::Recovery(kind) if matches!(kind.as_ref(),crate::recovery::Change::Backup))
+                {
+                    return Ok(tokio::runtime::Handle::current()
+                        .block_on(crate::recovery::save(&manager, Some(actor)))
+                        .map(Reply::BackedUp)
+                        .unwrap_or(Reply::Denied));
+                }
                 if let Request::Native { project, selection } = req {
                     #[cfg(windows)]
                     if local {
@@ -302,8 +334,7 @@ impl Station {
         })?;
         self.ledger = next;
         if matches!(cmd.action, Action::Revoke { .. }) {
-            self.invites.clear();
-            self.approvals.clear();
+            self.invalidate();
         }
         Ok(Some(receipt))
     }
@@ -392,6 +423,9 @@ impl Station {
         let at = now();
         if let Request::Worker(worker) = request {
             return Ok(self.worker(actor, worker, at).unwrap_or(Reply::Denied));
+        }
+        if let Request::Recovery(change) = request {
+            return Ok(self.recovery(actor, *change).unwrap_or(Reply::Denied));
         }
         let previous = self.invites.len();
         self.invites
@@ -548,23 +582,7 @@ impl Station {
                     .map(Reply::Recorded)
                     .unwrap_or(Reply::Conflict))
             }
-            Request::Checkpoint => {
-                if !g.admin() || !self.online {
-                    return Ok(Reply::Denied);
-                }
-                let payload = b64(self
-                    .id
-                    .sign(
-                        "checkpoint/1",
-                        &serde_json::to_vec(&(view.id.clone(), view.epoch, view.revision, actor))?,
-                    )
-                    .encode_to_vec());
-                Ok(Reply::Backup {
-                    epoch: view.epoch,
-                    revision: view.revision,
-                    payload,
-                })
-            }
+            Request::Recovery(_) => unreachable!(),
         }
     }
 }

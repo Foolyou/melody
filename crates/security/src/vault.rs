@@ -82,8 +82,8 @@ impl Recovery {
     pub fn parse(s: &str) -> Result<Self> {
         let s = s.trim();
         let mut bytes = Zeroizing::new([0; 32]);
-        if s.starts_with("MR1-") {
-            let raw = Zeroizing::new(s[4..].replace('-', ""));
+        if let Some(grouped) = s.strip_prefix("MR1-") {
+            let raw = Zeroizing::new(grouped.replace('-', ""));
             ensure!(raw.len() == 64 && raw.is_ascii(), "invalid recovery code");
             for (i, v) in bytes.iter_mut().enumerate() {
                 *v = u8::from_str_radix(&raw[2 * i..2 * i + 2], 16)?;

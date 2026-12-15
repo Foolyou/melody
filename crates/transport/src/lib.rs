@@ -77,6 +77,7 @@ pub enum Op {
     Ping = 7,
     Publish = 8,
     Locate = 9,
+    Discard = 10,
 }
 
 #[derive(Clone, PartialEq, prost::Message)]

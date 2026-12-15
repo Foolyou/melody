@@ -396,6 +396,14 @@ async fn real(shared: Shared, j: &Job, mut commands: Controls) -> Result<()> {
     loop {
         tokio::select! {
             _=expiry.tick()=>{
+                let authorized=guard(&shared)?.ledger.view.check_job(j,now()).is_ok();
+                if !authorized {
+                    if let Some((_,req,_))=approval.take(){
+                        let _=c.reply(req,json!({"decision":"decline"})).await;
+                    }
+                    let _=c.interrupt(&thread,&turn).await;
+                    anyhow::bail!("authorization changed");
+                }
                 if approval.as_ref().is_some_and(|(_,_,until)|*until<=now()) && let Some((_,req,_))=approval.take(){
                     c.reply(req,json!({"decision":"decline"})).await?;
                     update(&shared,|v|{

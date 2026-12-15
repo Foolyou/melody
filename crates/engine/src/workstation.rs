@@ -275,6 +275,7 @@ impl Instance {
         tokio::select! {
             result=self.watch("manager")=>result,
             result=pipe.run(String::new(),local)=>result,
+            _=Box::pin(crate::recovery::periodic(state.clone()))=>anyhow::bail!("backup stopped"),
             result=runner::run(state)=>result,
             _=worker=>anyhow::bail!("relay failure"),
         }

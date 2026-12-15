@@ -422,6 +422,20 @@ fn history_controls(a: Ui) -> View {
     if let Some(v) = &s.view
         && v.grant(&s.device, now()).is_ok_and(|g| g.admin())
     {
+        card=card.child(sub(a.t("加密备份","Encrypted backup"))).child(help(if !v.protected {
+            a.t("未设置恢复凭据。若设备全部丢失，可能无法恢复。请在原工作站运行 melody backup --out，指定一个新的离线文件。","Recovery is not set up. Losing all devices may prevent recovery. On the original workstation, run melody backup --out with a new offline file path.")
+        }else if v.protected_at==0 {
+            a.t("恢复凭据已设置，当前备份尚未确认。","Recovery is configured. Waiting for a confirmed backup.")
+        }else{
+            a.t("自动加密备份已开启。恢复时需核对原 Manager。","Automatic encrypted backups are on. The original Manager must verify recovery.")
+        }));
+        if v.protected_at > 0 {
+            card = card.child(help(format!(
+                "{} · {} s",
+                a.t("上次确认距今", "Last confirmed"),
+                now().saturating_sub(v.protected_at)
+            )));
+        }
         card=card.child(sub(format!("{} · {}",v.name,a.t("已归档会话保留期","Archived conversations"))))
             .child(help(a.t("到期后会从整个工作区删除。保留有草稿或未决任务的会话。","Expired conversations are deleted across this space. Pending work and drafts are kept.")));
         if s.online {

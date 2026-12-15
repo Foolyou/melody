@@ -1,9 +1,9 @@
+mod recovery;
 use super::*;
 use clap::ValueEnum;
 use melody_engine::{
     domain::{Action, Check, Role, State},
     sdk::Sdk,
-    security::Recovery,
     transport::now,
     workstation::Instance,
 };
@@ -91,7 +91,22 @@ pub enum Work {
     StopTurn {
         session: String,
     },
-    Backup,
+    Backup {
+        #[arg(long)]
+        out: Option<PathBuf>,
+        #[arg(long)]
+        reuse_seed: bool,
+    },
+    Recover {
+        #[arg(long)]
+        card: PathBuf,
+        #[arg(long)]
+        out: PathBuf,
+        #[arg(long)]
+        identity_only: bool,
+        #[arg(long)]
+        reuse_new_seed: bool,
+    },
     ChangePassword,
     Diagnose,
 }
@@ -293,6 +308,22 @@ pub async fn work(c: &Config, cmd: Work) -> Result<()> {
             }
             return status(c).await;
         }
+        Work::Recover {
+            card,
+            out,
+            identity_only,
+            reuse_new_seed,
+        } => {
+            return Box::pin(recovery::restore(
+                c,
+                &dir,
+                card,
+                out,
+                identity_only,
+                reuse_new_seed,
+            ))
+            .await;
+        }
         Work::Pair => {
             ensure!(c.interactive, "interactive input required");
             let pass = password(c)?;
@@ -313,9 +344,9 @@ pub async fn work(c: &Config, cmd: Work) -> Result<()> {
         }
         _ => {}
     }
-    let mut sdk = Sdk::open(&dir, &password(c)?)?;
+    let old = password(c)?;
+    let mut sdk = Sdk::open(&dir, &old)?;
     if matches!(cmd, Work::ChangePassword) {
-        let old = password(c)?;
         let next = read(c, "New password", "新主密码", true)?;
         ensure!(
             *next == *read(c, "Confirm password", "确认密码", true)?,
@@ -535,20 +566,8 @@ pub async fn work(c: &Config, cmd: Work) -> Result<()> {
                 .context("no turn")?;
             Action::Stop { session, turn }
         }
-        Work::Backup => {
-            ensure!(c.interactive, "interactive input required");
-            let recovery = Recovery::generate();
-            eprintln!("Save offline · 离线保存");
-            show_code(&recovery.grouped())?;
-            println!("{}", *recovery.words());
-            confirm(c)?;
-            let mark = sdk.configure_backup(&recovery).await?;
-            c.print(
-                "Keep this checkpoint offline",
-                "请离线保存检查点",
-                json!({"checkpoint":mark}),
-            );
-            return Ok(());
+        Work::Backup { out, reuse_seed } => {
+            return Box::pin(recovery::enable(c, &mut sdk, out, reuse_seed)).await;
         }
         _ => anyhow::bail!("unsupported command"),
     };

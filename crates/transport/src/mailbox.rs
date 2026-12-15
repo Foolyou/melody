@@ -138,6 +138,9 @@ impl Mailbox {
                 );
                 db.execute("INSERT INTO snapshots(route,payload) VALUES (?1,?2) ON CONFLICT(route) DO UPDATE SET payload=excluded.payload",params![req.route,req.data])?;
             }
+            Op::Discard => {
+                db.execute("DELETE FROM snapshots WHERE route=?1", [&req.route])?;
+            }
             Op::Load => {
                 reply.data = db
                     .query_row(

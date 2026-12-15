@@ -242,6 +242,17 @@ async fn main() -> ExitCode {
                 | "invalid instance address"
                 | "service did not start"
                 | "already initialized"
+                | "recovery already enabled"
+                | "choose a new recovery file with --out"
+                | "invalid recovery file"
+                | "current archive missing"
+                | "backup not confirmed"
+                | "backup missing or altered"
+                | "fresh credentials required"
+                | "recovery not confirmed"
+                | "recovery rejected"
+                | "recovery enrollment rejected"
+                | "recovery unavailable"
                 | "untrusted checkpoint" => &reason,
                 _ => "operation failed; check instance, authorization and connectivity",
             };
