@@ -84,3 +84,8 @@ pub fn secure_task() {
         .is_ok()
     }));
 }
+
+#[cfg(not(any(windows, target_os = "android")))]
+pub fn screen_locked() -> bool {
+    true
+}
