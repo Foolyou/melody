@@ -3,7 +3,10 @@ use crate::{
     link::{Candidate, Link, Reply, Request, rpc_service},
     security::{Device, Key},
     store::Store,
-    transport::{Endpoint, Identity, Mailbox, Op, Service, StreamService, b64, now, random},
+    transport::{
+        Channel, Endpoint, Frame, Identity, Mailbox, Mode, Op, Service, StreamService, b64, now,
+        random,
+    },
 };
 use anyhow::{Context, Result, ensure};
 use prost::Message;
@@ -62,7 +65,7 @@ pub struct Station {
     store: Store,
     pub id: Arc<Device>,
     invites: Map<String, Ticket>,
-    pending_version: u64,
+    approvals: Map<String, (String, u64)>,
     pub online: bool,
 }
 pub type Shared = Arc<Mutex<Station>>;
@@ -132,7 +135,7 @@ impl Station {
             store,
             id,
             invites: Map::new(),
-            pending_version: 1,
+            approvals: Map::new(),
             online: true,
         })
     }
@@ -154,7 +157,7 @@ impl Station {
             ledger,
             id,
             invites: Map::new(),
-            pending_version: 0,
+            approvals: Map::new(),
             online: true,
         })
     }
@@ -215,10 +218,41 @@ impl Station {
             .lock()
             .map_err(|_| anyhow::anyhow!("instance unavailable"))?;
         let manager = shared.clone();
+        let relay = locked.profile.setup.relay.clone();
+        let checker = tokio::sync::Mutex::new(None::<Channel>);
         let direct = rpc_service(
             locked.ledger.view.id.clone(),
             locked.id.clone(),
             move |actor, req| {
+                if let Some(endpoint) = &relay
+                    && req.needs_server()
+                {
+                    let live = tokio::runtime::Handle::current().block_on(async {
+                        let mut connection = checker.lock().await;
+                        let reply =
+                            tokio::time::timeout(std::time::Duration::from_millis(1500), async {
+                                if connection.is_none() {
+                                    *connection =
+                                        Some(Channel::connect(endpoint, Mode::Auto).await?);
+                                }
+                                connection
+                                    .as_mut()
+                                    .context("relay absent")?
+                                    .send(Frame::new(Op::Ping, ""))
+                                    .await
+                            })
+                            .await;
+                        if matches!(reply, Ok(Ok(ref f)) if f.status==200) {
+                            true
+                        } else {
+                            *connection = None;
+                            false
+                        }
+                    });
+                    if !live {
+                        return Ok(Reply::Offline);
+                    }
+                }
                 let mut s = manager
                     .lock()
                     .map_err(|_| anyhow::anyhow!("instance unavailable"))?;
@@ -260,6 +294,7 @@ impl Station {
         self.ledger = next;
         if matches!(cmd.action, Action::Revoke { .. }) {
             self.invites.clear();
+            self.approvals.clear();
         }
         Ok(receipt)
     }
@@ -269,13 +304,23 @@ impl Station {
         self.invites
             .retain(|_, t| t.expires > at && t.epoch == self.ledger.view.epoch);
         if previous != self.invites.len() {
-            self.pending_version = self.ledger.view.revision;
-            self.ledger.view.revision += 1;
+            self.changed()?;
         }
         let view = &self.ledger.view;
+        self.approvals.retain(|_, (_, until)| *until > at);
         if let Request::Join { proof, name } = request {
             if view.grant(actor, at).is_ok() {
-                return Ok(Reply::Joined);
+                return Ok(
+                    if self
+                        .approvals
+                        .get(&proof)
+                        .is_some_and(|(target, _)| target == actor)
+                    {
+                        Reply::Joined
+                    } else {
+                        Reply::Expired
+                    },
+                );
             }
             if !self.online {
                 return Ok(Reply::Denied);
@@ -296,8 +341,7 @@ impl Station {
                 name,
                 expires: ticket.expires,
             });
-            self.ledger.view.revision += 1;
-            self.pending_version = self.ledger.view.revision;
+            self.changed()?;
             return Ok(Reply::Pending);
         }
         let Ok(g) = view.grant(actor, at) else {
@@ -343,9 +387,10 @@ impl Station {
                 }
                 let name = ticket.requested.as_ref().unwrap().name.clone();
                 let key = key.clone();
+                let expires = ticket.expires;
                 if allow {
                     let grant = Grant {
-                        device: id,
+                        device: id.clone(),
                         name,
                         role,
                         projects: view.projects.keys().cloned().collect(),
@@ -354,18 +399,18 @@ impl Station {
                     };
                     let cmd = Command::new(view, Action::Grant { grant }, at);
                     self.commit(actor, &cmd)?;
+                    self.approvals.insert(key.clone(), (id, expires));
                 } else {
-                    self.ledger.view.revision += 1;
+                    self.changed()?;
                 }
                 self.invites.remove(&key);
-                self.pending_version = self.ledger.view.revision;
                 Ok(Reply::Ok)
             }
             Request::Sync { since } => {
                 if since > view.revision {
                     return Ok(Reply::Conflict);
                 }
-                if since == view.revision && since > self.pending_version {
+                if since == view.revision {
                     return Ok(Reply::Unchanged);
                 }
                 let pending = if g.admin() {

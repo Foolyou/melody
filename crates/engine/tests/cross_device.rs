@@ -83,6 +83,17 @@ async fn trusted_onboarding_is_scoped_and_revocable() -> Result<()> {
     assert_eq!(owner.current()?.pending[0].id, mobile.id());
     owner.authorize(&mobile.id(), Role::Operator, true).await?;
     assert!(mobile.poll_join().await?);
+    assert!(!owner.sync(false).await?);
+    assert!(matches!(
+        mobile
+            .connection()?
+            .call(Request::Join {
+                proof: id(),
+                name: "duplicate".into()
+            })
+            .await?,
+        Reply::Expired
+    ));
     assert!(matches!(
         guest
             .call(Request::Join {
@@ -185,6 +196,25 @@ async fn trusted_onboarding_is_scoped_and_revocable() -> Result<()> {
     assert!(mobile.current().is_err());
     drop(mobile);
     assert!(Sdk::open(&dir.join("mobile"), &pass)?.current().is_err());
+    owner.sync(false).await?;
     forward.abort();
+    drop(broker);
+    let attempt = owner
+        .execute(Action::Archive {
+            session: sid.clone(),
+            archived: true,
+        })
+        .await;
+    assert_eq!(
+        attempt.unwrap_err().to_string(),
+        "server confirmation unavailable"
+    );
+    owner
+        .execute(Action::Read {
+            session: sid.clone(),
+            seq: 1,
+        })
+        .await?;
+    assert!(!master.lock().unwrap().ledger.view.sessions[&sid].archived);
     Ok(())
 }

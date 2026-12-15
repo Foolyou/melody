@@ -41,8 +41,18 @@ pub enum Request {
     Lookup(String),
     Checkpoint,
 }
+impl Request {
+    pub fn needs_server(&self) -> bool {
+        match self {
+            Self::Sync { .. } | Self::Lookup(_) => false,
+            Self::Execute(cmd) => cmd.action.sensitive(),
+            _ => true,
+        }
+    }
+}
 #[derive(Serialize, Deserialize)]
 pub enum Reply {
+    Offline,
     Joined,
     Pending,
     Denied,

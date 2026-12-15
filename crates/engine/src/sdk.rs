@@ -265,6 +265,7 @@ impl Sdk {
             .await?
         {
             Reply::Pending => Ok(false),
+            Reply::Offline => anyhow::bail!("server confirmation unavailable"),
             Reply::Joined => {
                 if let Reply::State { view, pending } =
                     join.client.call(Request::Sync { since: 0 }).await?
@@ -298,6 +299,10 @@ impl Sdk {
                 allow,
             })
             .await?;
+        ensure!(
+            !matches!(reply, Reply::Offline),
+            "server confirmation unavailable"
+        );
         ensure!(matches!(reply, Reply::Ok), "request unavailable");
         self.sync(true).await?;
         Ok(())
@@ -413,6 +418,9 @@ impl Sdk {
                 .unwrap()
                 .status = Delivery::Rejected;
             self.store.set(&cached(key), cache)?;
+            if matches!(result, Reply::Offline) {
+                anyhow::bail!("server confirmation unavailable")
+            }
             anyhow::bail!("operation rejected; refresh before retry")
         }
     }
