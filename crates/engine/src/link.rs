@@ -693,6 +693,8 @@ impl Client {
             request,
             Request::Sync(_) | Request::Part { .. } | Request::Lookup(_) | Request::Inspect { .. }
         );
+        let bulk = matches!(request, Request::Part { .. })
+            || matches!(&request, Request::Sync(probe) if probe.previous.is_empty());
         let mut attempted = false;
         loop {
             if let Err(error) = self.prepare().await {
@@ -707,7 +709,7 @@ impl Client {
                 attempted = true;
                 continue;
             }
-            let result = if read && !attempted && self.path != Some(Route::Server) {
+            let result = if read && !attempted && !(bulk && self.path == Some(Route::Server)) {
                 match tokio::time::timeout(Duration::from_millis(900), self.perform(&request)).await
                 {
                     Ok(r) => r,

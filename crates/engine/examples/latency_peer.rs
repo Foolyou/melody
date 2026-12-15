@@ -23,7 +23,12 @@ async fn main() -> Result<()> {
     io::stdout().flush()?;
     let mut line = Zeroizing::new(String::new());
     io::stdin().lock().take(64 * 1024).read_line(&mut line)?;
-    let link: Link = serde_json::from_str(&line)?;
+    let (link, local): (Link, bool) = serde_json::from_str(&line)?;
     ensure!(link.ipc.is_none() && link.lan.is_some() && link.server.is_some());
-    receipts::network(&mut Client::new(link, device)).await
+    let mut peer = Client::new(link, device);
+    receipts::network(&mut peer).await?;
+    if local {
+        receipts::recovery(&mut peer).await?;
+    }
+    Ok(())
 }

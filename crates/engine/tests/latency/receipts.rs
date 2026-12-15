@@ -104,3 +104,34 @@ pub async fn network(peer: &mut Client) -> Result<()> {
     peer.mode = Mode::Auto;
     measure(peer, Route::Server, 20).await
 }
+
+pub const HOLD: &str = "hold-next-receipt";
+
+pub async fn recovery(peer: &mut Client) -> Result<()> {
+    peer.force_relay = true;
+    for mode in [Mode::Auto, Mode::Wss] {
+        let mut control = Channel::connect(peer.link.server.as_ref().unwrap(), mode).await?;
+        peer.mode = mode;
+        peer.disconnect();
+        verify(peer, Route::Server).await?;
+        let path = peer.description();
+        let mut reconnect = vec![];
+        for _ in 0..20 {
+            let armed = control.send(Frame::new(Op::Ping, HOLD)).await?;
+            ensure!(armed.status == 200);
+            let start = Instant::now();
+            verify(peer, Route::Server).await?;
+            let total = start.elapsed();
+            ensure!(
+                total >= Duration::from_millis(850) && path == peer.description(),
+                "stalled route not exercised"
+            );
+            reconnect.push(total);
+        }
+        percentiles(
+            &format!("{mode:?}/{path} stalled receipt recovery"),
+            reconnect,
+        );
+    }
+    Ok(())
+}

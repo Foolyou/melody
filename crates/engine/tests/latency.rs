@@ -11,12 +11,38 @@ use melody_engine::{
     sdk::Sdk,
     station::{Setup, Station},
     store::Store,
-    transport::{Endpoint, Identity, Listener, Mailbox},
+    transport::{Endpoint, Identity, Listener, Mailbox, Op, Service, StreamService},
 };
 use std::{
-    sync::{Arc, Mutex},
+    sync::{
+        Arc, Mutex,
+        atomic::{AtomicBool, Ordering},
+    },
     time::Duration,
 };
+
+fn delayed_mailbox() -> Result<Service> {
+    let delay = Arc::new(AtomicBool::new(false));
+    let mailbox = Mailbox::open(":memory:")?.service();
+    Ok(StreamService::new(move |request| {
+        let service = mailbox.clone();
+        let arm = delay.clone();
+        async move {
+            if request.op() == Op::Ping && request.route == receipts::HOLD {
+                arm.store(true, Ordering::SeqCst);
+                return Ok(request.response());
+            }
+            let stall = request.op() == Op::Post
+                && request.wait_ms != 0
+                && arm.swap(false, Ordering::SeqCst);
+            let reply = service.dispatch(request).await?;
+            if stall {
+                tokio::time::sleep(Duration::from_millis(3200)).await;
+            }
+            Ok(reply)
+        }
+    }))
+}
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 #[ignore = "performance measurements use an optional private endpoint and a release build"]
@@ -30,12 +56,7 @@ async fn measure_authenticated_receipt_paths() -> Result<()> {
     } else {
         println!("loopback server");
         let identity = Identity::create()?;
-        let broker = Listener::bind(
-            "127.0.0.1:0".parse()?,
-            &identity,
-            Mailbox::open(":memory:")?.service(),
-        )
-        .await?;
+        let broker = Listener::bind("127.0.0.1:0".parse()?, &identity, delayed_mailbox()?).await?;
         let target = identity.endpoint(broker.address.to_string());
         local = Some(broker);
         target
@@ -77,6 +98,9 @@ async fn measure_authenticated_receipt_paths() -> Result<()> {
         receipts::measure(peer, Route::Local, 20).await?;
         println!("loopback direct");
         receipts::network(peer).await?;
+        if local.is_some() {
+            receipts::recovery(peer).await?;
+        }
     }
     ipc.abort();
     relay.abort();

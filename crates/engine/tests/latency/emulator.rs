@@ -77,7 +77,7 @@ pub async fn run(actor: &Arc<Mutex<Station>>, mut link: Link, local: bool) -> Re
         map_host(link.server.as_mut().context("server required")?, gateway)?;
     }
     let mut input = child.stdin.take().context("missing input")?;
-    let mut route = zeroize::Zeroizing::new(serde_json::to_vec(&link)?);
+    let mut route = zeroize::Zeroizing::new(serde_json::to_vec(&(&link, local))?);
     route.push(b'\n');
     input.write_all(&route).await?;
     input.flush().await?;
@@ -91,7 +91,7 @@ pub async fn run(actor: &Arc<Mutex<Station>>, mut link: Link, local: bool) -> Re
         results += 1;
     }
     ensure!(
-        child.wait().await?.success() && results == 16,
+        child.wait().await?.success() && results == if local { 18 } else { 16 },
         "incomplete test"
     );
     Ok(())
