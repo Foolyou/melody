@@ -65,7 +65,6 @@ final class Store {
     func activate() {
         guard !active else { return }
         active = true
-        ready = false
         do {
             try finishRemoval()
             let saved: Profile? = try credentials.load("account")
@@ -77,6 +76,7 @@ final class Store {
             profile = saved
         } catch {
             profile = nil
+            ready = false
             connection = removing == nil ? "无法打开钥匙串，请解锁设备后重试。" :
                 "未能清理本机配对。请解锁设备后重试，并在管理端核对授权。"
             return
@@ -92,13 +92,17 @@ final class Store {
         generation += 1
         ticket += 1
         editor = nil
+        #if os(iOS)
+        ready = ready && !paired && removing == nil
+        #else
+        ready = false
+        #endif
         profile = nil
         activeRelay = nil
         board = nil
         pending = []
         scope = [:]
         online = false
-        ready = false
         waiting = ""
         error = ""
         connection = ""

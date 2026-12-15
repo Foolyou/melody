@@ -3,7 +3,6 @@ import SwiftUI
 @main
 struct MelodyApp: App {
     @State private var store = Store()
-    @Environment(\.scenePhase) private var phase
 
     #if os(iOS)
     init() {
@@ -17,7 +16,7 @@ struct MelodyApp: App {
     var body: some Scene {
         #if os(macOS)
         Window("Melody", id: "workspace") {
-            content
+            WorkspaceScene(store: store)
                 .frame(minWidth: 880, minHeight: 620)
                 .modifier(MacSession(store: store))
         }
@@ -27,11 +26,16 @@ struct MelodyApp: App {
             MacCommands(store: store)
         }
         #else
-        WindowGroup { content }
+        WindowGroup { WorkspaceScene(store: store) }
         #endif
     }
+}
 
-    private var content: some View {
+private struct WorkspaceScene: View {
+    let store: Store
+    @Environment(\.scenePhase) private var phase
+
+    var body: some View {
         Root()
             .environment(store)
             .tint(.melody)
@@ -39,6 +43,7 @@ struct MelodyApp: App {
                 if next == .active { store.activate() }
                 if next == .background { store.suspend() }
             }
+            .accessibilityHidden(phase != .active)
             .overlay { if phase != .active { Curtain() } }
     }
 }

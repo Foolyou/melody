@@ -57,7 +57,7 @@ if [ "$mode" = smoke ]; then
 else
   echo "Testing native iOS app against an isolated service"
   start_service
-  mobile_tests light 8 light "-skip-testing:$dark"
+  mobile_tests light 9 light "-skip-testing:$dark"
 fi
 mobile_tests dark 1 dark "-only-testing:$dark"
 if [ "$mode" = smoke ]; then

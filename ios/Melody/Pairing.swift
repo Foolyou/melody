@@ -9,6 +9,7 @@ struct Pairing: View {
     #if os(macOS)
     @State private var name = "我的 Mac"
     #else
+    @Environment(\.scenePhase) private var phase
     @State private var name = "我的 iPhone"
     #endif
     @FocusState private var focus: Field?
@@ -114,6 +115,14 @@ struct Pairing: View {
             #endif
         }
         .privacySensitive()
+        #if os(iOS)
+        .onChange(of: phase) { _, next in
+            if next == .background {
+                focus = nil
+                code = ""
+            }
+        }
+        #endif
         #if MELODY_TEST && targetEnvironment(simulator)
         .onAppear {
             guard ProcessInfo.processInfo.arguments.contains("--fixture"),

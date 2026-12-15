@@ -73,6 +73,41 @@ final class MobileTests: XCTestCase {
     }
 
     @MainActor
+    func testPairingResumesAfterBackground() throws {
+        #if MELODY_TEST && targetEnvironment(simulator)
+        let app = application()
+        app.launch()
+        defer { app.terminate() }
+
+        let server = app.textFields["server"]
+        let code = app.secureTextFields["code"]
+        XCTAssertTrue(server.waitForExistence(timeout: 25))
+        let emptyCode = code.value as? String
+        let address = "relay.example.invalid"
+        server.tap()
+        server.typeText(address)
+
+        for round in 1...2 {
+            if round == 2 {
+                code.tap()
+                code.typeText("1234")
+                XCTAssertNotEqual(code.value as? String, emptyCode)
+            }
+            XCUIDevice.shared.press(.home)
+            XCTAssertTrue(app.wait(for: .runningBackground, timeout: 3) || app.state == .runningBackgroundSuspended)
+            app.activate()
+            XCTAssertTrue(app.wait(for: .runningForeground, timeout: 10))
+            XCTAssertTrue(server.waitForExistence(timeout: 10))
+            XCTAssertEqual(server.value as? String, address)
+            XCTAssertEqual(code.value as? String, emptyCode)
+            server.tap()
+        }
+        #else
+        throw XCTSkip("请通过隔离的模拟器验收脚本运行此用例。")
+        #endif
+    }
+
+    @MainActor
     func testMobileWorkspace() throws {
         #if MELODY_TEST && targetEnvironment(simulator)
         let app = application()
