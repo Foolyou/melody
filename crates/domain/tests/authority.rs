@@ -797,3 +797,107 @@ fn bot_policy_applies_to_direct_work_planning_and_delegation_without_leaking_his
     assert!(l.apply("viewer", &denied, 103, true).is_err());
     Ok(())
 }
+
+#[test]
+fn lead_review_is_recipient_specific_bound_to_the_author_and_rechecked() -> Result<()> {
+    let (mut l, parent, alpha, beta) = workspace();
+    let lead = l.view.bot("Coordinator", &alpha)?;
+    let left = l.view.bot("Review", &alpha)?;
+    let right = l.view.bot("Build", &beta)?;
+    l.view.primary_bot = Some(lead.clone());
+    l.view.sessions.get_mut(&parent).unwrap().bot = Some(lead);
+    let viewer = Grant {
+        device: "guest".into(),
+        name: "Reviewer".into(),
+        role: Role::Operator,
+        projects: [alpha.clone(), beta.clone()].into(),
+        nodes: ["one".into()].into(),
+        capabilities: Some(["codex".into()].into()),
+        until: 200,
+    };
+    run(&mut l, Action::Grant { grant: viewer })?;
+    let update = update_resources(&l, "one", &[], true);
+    run(&mut l, update)?;
+    let request = Delegation {
+        parent: parent.clone(),
+        common: "Check the next release".into(),
+        recipients: vec![
+            Recipient {
+                project: alpha.clone(),
+                bot: Some(left),
+                node: None,
+                note: "ALTO".into(),
+            },
+            Recipient {
+                project: beta.clone(),
+                bot: Some(right.clone()),
+                node: Some("one".into()),
+                note: "BASS".into(),
+            },
+        ],
+    };
+    let client = l.view.for_device("guest", 100)?;
+    let preview = request.preview(&client, "guest", 100)?;
+    let action = |r, token| Action::Delegate {
+        request: r,
+        reviewed: token,
+    };
+    let submit = |l: &mut Ledger, req, token| {
+        let cmd = Command::new(&l.view, action(req, token), 101);
+        l.apply("guest", &cmd, 101, true)
+    };
+    assert!(!action(request.clone(), preview.digest.clone()).may_queue());
+    assert!(run(&mut l, action(request.clone(), preview.digest.clone())).is_err());
+    let mut mismatch = request.clone();
+    mismatch.recipients[0].note = "Changed".into();
+    assert!(submit(&mut l, mismatch, preview.digest.clone()).is_err());
+    let mut mismatch = request.clone();
+    mismatch.recipients[0].node = Some("two".into());
+    assert!(mismatch.preview(&l.view, "guest", 101).is_err());
+    let mut mismatch = request.clone();
+    mismatch.recipients[0].bot = Some(right.clone());
+    assert!(mismatch.preview(&l.view, "guest", 101).is_err());
+    let mut later = client.clone();
+    later.id = id();
+    assert_ne!(
+        request.preview(&later, "guest", 101)?.digest,
+        preview.digest
+    );
+    run(
+        &mut l,
+        Action::ConfigureBot {
+            bot: right,
+            version: 1,
+            name: "Test".into(),
+            background: "BETA CONTEXT".into(),
+        },
+    )?;
+    assert!(submit(&mut l, request.clone(), preview.digest).is_err());
+    assert!(l.view.jobs.is_empty());
+    let preview = request.preview(&l.view.for_device("guest", 102)?, "guest", 102)?;
+    let group = submit(&mut l, request, preview.digest)?.object;
+    assert_eq!(l.view.runnable("one", 102).len(), 2);
+    for job in l.view.jobs.values() {
+        assert_eq!(job.group, group);
+        assert_eq!(job.actor, "guest");
+        assert_eq!(job.parent.as_ref(), Some(&parent));
+        let s = &l.view.sessions[&job.session];
+        let expected = if s.project == alpha { "ALTO" } else { "BASS" };
+        assert_eq!(s.messages.len(), 1);
+        assert_eq!(
+            l.view.prompt_for(job, 102)?,
+            format!("Check the next release\n\n{expected}")
+        );
+    }
+    let guest = l.view.devices.get_mut("guest").unwrap();
+    guest.projects.remove(&beta);
+    assert!(
+        l.view
+            .for_device("guest", 103)?
+            .jobs
+            .values()
+            .all(|job| job.prompt.ends_with("ALTO"))
+    );
+    assert_eq!(l.view.runnable("one", 103).len(), 1);
+    Ok(())
+}

@@ -1,6 +1,8 @@
 mod capabilities;
 pub use capabilities::*;
 mod command;
+mod delegation;
+pub use delegation::*;
 mod jobs;
 mod planner;
 pub use planner::*;

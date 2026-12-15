@@ -180,93 +180,63 @@ fn reports(a: Ui, sid: &str) -> View {
     }))
 }
 fn delegation(a: Ui, v: &Book, s: &Session) -> View {
-    let lead = s.bot == v.primary_bot;
-    let parent = s.id.clone();
+    if s.bot == v.primary_bot {
+        return delegation::lead(a, v, s);
+    }
     let goal = signal(String::new());
-    let mut block = panel().child(sub(a.t("任务调度", "Delegate work")));
-    let mut assignments = vec![];
-    for p in v.projects.values().filter(|p| lead || p.id == s.project) {
-        let options = v
-            .bots
-            .values()
-            .filter(|b| b.project == p.id && Some(&b.id) != v.primary_bot.as_ref())
-            .collect::<Vec<_>>();
-        let bot = if lead {
-            options.first().map(|b| b.id.clone())
-        } else {
-            s.bot.clone()
-        };
-        let name = bot
-            .as_ref()
-            .and_then(|id| v.bots.get(id))
-            .map_or("Codex", |b| b.name.as_str());
-        let enabled = signal(true);
-        if lead {
-            let label = format!("{}  ·  {}", p.name, name);
-            block = block.child(dynamic(move || {
-                let on = enabled.get();
-                tab(
-                    &format!("{}  {}", if on { "✓" } else { "○" }, label),
-                    on,
-                    move || enabled.update(|set| *set = !*set),
-                )
-            }));
-        }
-        assignments.push((
-            enabled,
-            Step {
-                project: p.id.clone(),
-                bot,
-                node: if lead { None } else { Some(s.node.clone()) },
-                required: Default::default(),
-                goal: String::new(),
-                depends_on: vec![],
-            },
-        ));
-    }
+    let parent = s.id.clone();
     let target = parent.clone();
-    block = block.child(field(a, goal, a.t("要完成的目标", "Goal"), false));
-    if !lead {
-        block=block.child(help(a.t("由 Codex 读取目标和该 Bot 的背景与已确认决定，返回可审核的步骤。","Codex uses this goal, bot background and saved decisions to propose steps for review.")))
-            .child(button(a.t("让 Bot 拆解目标","Ask bot to plan"),true,move||{
-                let text=goal.get_untracked();
-                if text.trim().is_empty(){a.alert.set(a.t("请填写目标","Enter a goal").into());return}
-                a.send(Event::Submit(Action::Propose{session:target.clone(),goal:text}));
+    let step = Step {
+        project: s.project.clone(),
+        bot: s.bot.clone(),
+        node: Some(s.node.clone()),
+        required: Default::default(),
+        goal: String::new(),
+        depends_on: vec![],
+    };
+    panel()
+        .child(sub(a.t("任务调度", "Delegate work")))
+        .child(field(a, goal, a.t("要完成的目标", "Goal"), false))
+        .child(help(a.t(
+            "Codex 读取目标、项目背景和已确认决定，先给出方案供你核对。",
+            "Codex proposes steps using this goal, bot background and confirmed decisions.",
+        )))
+        .child(button(
+            a.t("让 Bot 拆解目标", "Ask bot to plan"),
+            true,
+            move || {
+                let text = goal.get_untracked();
+                if text.trim().is_empty() {
+                    a.alert.set(a.t("请填写目标", "Enter a goal").into());
+                    return;
+                }
+                a.send(Event::Submit(Action::Propose {
+                    session: target.clone(),
+                    goal: text,
+                }));
                 a.page.set(Page::Workspace);
-            }));
-    }
-    block.child(button(
-        if lead {
-            a.t("分派给所选项目", "Delegate to selected projects")
-        } else {
-            a.t("直接新建子任务", "Run as one task")
-        },
-        lead,
-        move || {
-            let text = goal.get_untracked();
-            let steps: Vec<_> = assignments
-                .iter()
-                .filter(|(included, _)| included.get_untracked())
-                .map(|(_, step)| Step {
-                    goal: text.clone(),
-                    ..step.clone()
-                })
-                .collect();
-            if text.trim().is_empty() || steps.is_empty() {
-                a.alert.set(
-                    a.t("请选择项目并输入目标", "Choose projects and enter a goal")
-                        .into(),
-                );
-                return;
-            }
-            a.send(Event::Submit(Action::Plan {
-                parent: parent.clone(),
-                version: melody_engine::domain::id(),
-                steps,
-            }));
-            a.page.set(Page::Workspace);
-        },
-    ))
+            },
+        ))
+        .child(button(
+            a.t("直接新建子任务", "Run as one task"),
+            false,
+            move || {
+                let text = goal.get_untracked();
+                if text.trim().is_empty() {
+                    a.alert.set(a.t("请填写目标", "Enter a goal").into());
+                    return;
+                }
+                a.send(Event::Submit(Action::Plan {
+                    parent: parent.clone(),
+                    version: melody_engine::domain::id(),
+                    steps: vec![Step {
+                        goal: text,
+                        ..step.clone()
+                    }],
+                }));
+                a.page.set(Page::Workspace);
+            },
+        ))
 }
 fn checks(a: Ui, v: &Book, s: &Session) -> View {
     let version = signal(String::new());
@@ -457,7 +427,9 @@ fn bot_controls(a: Ui, v: &Book, s: &Session, owner: bool) -> View {
                     },
                 ));
         }
-        content = content.child(config);
+        content = content
+            .child(config)
+            .child(delegation::policy(a, v, b, owner));
     }
     content
 }
@@ -471,6 +443,23 @@ pub(super) fn details(a: Ui, v: &Book, s: &Session, device: &str) -> View {
             v.name, v.projects[&s.project].name, v.nodes[&s.node].name
         )))
         .child(reports(a, &s.id));
+    let id = s.id.clone();
+    content=content.child(dynamic(move||{
+        let snapshot=a.status.get();
+        let Some(v)=&snapshot.view else{return view()};
+        let Some(s)=v.sessions.get(&id) else{return view()};
+        if !snapshot.online || snapshot.trust_failure {
+            return view().child(help(a.t("可查看已缓存的历史，执行状态待核对","Cached history available. Execution status unconfirmed.")));
+        }
+        let Some(node)=v.nodes.get(&s.node) else{return view()};
+        let Some(bot)=s.bot.as_ref().and_then(|k|v.bots.get(k)) else{return view()};
+        if !bot.execution.compatible(&s.node) {
+            let bot=bot.id.clone();
+            return view().gap_1().child(help(a.t("此会话的设备与 Bot 执行条件不符，历史仍可查看","History available. This session uses a different device from the bot settings.")))
+                .child(link(a.t("在指定设备新建","Start on the required device"),move||a.new_for(&bot)));
+        }
+        view().child(help(node.unavailable(&bot.execution.needs(),now()).unwrap_or(a.t("设备在线，Codex 可用","Online · Codex available"))))
+    }));
     let Ok(grant) = v.grant(device, now()) else {
         return content;
     };
@@ -579,34 +568,49 @@ pub(super) fn compose(a: Ui, v: &Book, device: &str) -> View {
         {
             let device = node.id.clone();
             let project = p.id.clone();
-            let ready =
-                a.status.get_untracked().online && node.ready(&["codex".into()].into(), now());
-            if !node.configured("codex") || !admin && !node.capabilities.contains("codex") {
-                continue;
-            }
-            let label = format!("{} · Codex · {}", a.t("创建", "Create"), node.name);
-            if !ready {
-                group = group.child(help(format!(
-                    "{} · {}",
-                    node.name,
-                    a.t(
-                        "可建会话，暂不能执行",
-                        "Available for history. Execution unavailable."
-                    )
-                )));
-            }
-            group = group.child(button(&label, true, move || {
-                let title = a.query.get_untracked();
-                if title.trim().is_empty() {
-                    a.alert.set(a.t("请填写会话名称", "Enter a title").into());
-                    return;
+            group = group.child(dynamic(move || {
+                let state = a.status.get();
+                let Some(v) = state.view.as_ref() else {
+                    return view();
+                };
+                let Some(node) = v.nodes.get(&device) else {
+                    return view();
+                };
+                if !node.configured("codex") || !admin && !node.capabilities.contains("codex") {
+                    return view();
                 }
-                a.send(Event::Submit(Action::Create {
-                    project: project.clone(),
-                    node: device.clone(),
-                    title,
-                    bot: bot.get_untracked(),
-                }));
+                let chosen = bot.get();
+                let config = chosen
+                    .as_ref()
+                    .and_then(|id| v.bots.get(id))
+                    .map(|b| b.execution.clone())
+                    .unwrap_or_default();
+                if !config.compatible(&device) {
+                    return view();
+                }
+                let label = format!("{} · Codex · {}", a.t("创建", "Create"), node.name);
+                let mut line = view().gap_1();
+                if !state.online || state.trust_failure || !node.ready(&config.needs(), now()) {
+                    line = line.child(help(a.t(
+                        "可建会话，暂不能执行",
+                        "Create a session now. Execution is unavailable.",
+                    )));
+                }
+                let project = project.clone();
+                let device = device.clone();
+                line.child(button(&label, true, move || {
+                    let title = a.query.get_untracked();
+                    if title.trim().is_empty() {
+                        a.alert.set(a.t("请填写会话名称", "Enter a title").into());
+                        return;
+                    }
+                    a.send(Event::Submit(Action::Create {
+                        project: project.clone(),
+                        node: device.clone(),
+                        title,
+                        bot: chosen.clone(),
+                    }))
+                }))
             }));
         }
         if admin {

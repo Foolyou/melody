@@ -3,6 +3,7 @@ mod bus;
 #[cfg(target_os = "android")]
 mod camera;
 mod controls;
+mod delegation;
 #[cfg(windows)]
 mod desktop;
 mod planning;

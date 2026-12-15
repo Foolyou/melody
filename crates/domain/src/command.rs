@@ -80,6 +80,10 @@ pub enum Action {
         session: String,
         goal: String,
     },
+    Delegate {
+        request: Delegation,
+        reviewed: String,
+    },
     Plan {
         parent: String,
         version: String,
@@ -180,6 +184,7 @@ impl Action {
             | Self::Delete { session }
             | Self::Propose { session, .. } => Some(session),
             Self::Plan { parent, .. } => Some(parent),
+            Self::Delegate { request, .. } => Some(&request.parent),
             Self::Main { session, .. } => session.as_deref(),
             _ => None,
         }
@@ -195,9 +200,11 @@ impl Action {
             Self::Create { project, node, .. } => {
                 grant.may_project(project) && grant.may_node(node) && grant.permits("codex")
             }
-            Self::Send { .. } | Self::Propose { .. } | Self::Decide { .. } | Self::Stop { .. } => {
-                grant.permits("codex")
-            }
+            Self::Send { .. }
+            | Self::Delegate { .. }
+            | Self::Propose { .. }
+            | Self::Decide { .. }
+            | Self::Stop { .. } => grant.permits("codex"),
             _ => true,
         }
     }
@@ -714,6 +721,11 @@ impl View {
                 self.id.clone()
             }
             Action::Propose { session, goal } => self.request_plan(g, session, goal, at)?,
+            Action::Delegate { request, reviewed } => {
+                let preview = request.preview(self, actor, at)?;
+                ensure!(&preview.digest == reviewed, "review changed");
+                self.plan(g, &request.parent, &id(), &preview.steps, at)?
+            }
             Action::Plan {
                 parent,
                 version,

@@ -191,3 +191,29 @@ fn pinned_lead_keeps_other_sessions_visible_and_preselects_the_right_bot() -> Re
     assert!(app.screen().selected("label:Director")?);
     Ok(())
 }
+
+#[test]
+fn review_keeps_private_notes_and_only_selected_projects() -> Result<(), String> {
+    let mut app = workspace()?;
+    app.press("Alto")?;
+    app.wait_for("Details")?;
+    app.press("Details")?;
+    app.wait_for("Delegate to projects")?;
+    let common = "label:Shared goal (optional)";
+    let note = "label:Notes for this project only";
+    app.type_text(common, "Release")?;
+    app.press("○  Rehearsal")?;
+    app.wait_for("Codex directly")?;
+    app.scroll("Delegate to projects", px(326.))?;
+    app.type_text(note, "ALTO")?;
+    app.press("Review assignments")?;
+    app.wait_for("Review each delivery")?;
+    app.wait_for("Release\n\nALTO")?;
+    app.press("Edit assignments")?;
+    app.wait_for(note)?;
+    assert_eq!(app.screen().input_text(note)?, Some("ALTO"));
+    assert_eq!(app.screen().input_text(common)?, Some("Release"));
+    app.press("✓  Rehearsal")?;
+    app.wait_for_gone(note, Duration::from_secs(1))?;
+    Ok(())
+}
