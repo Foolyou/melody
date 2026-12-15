@@ -158,17 +158,44 @@ impl Drop for Listener {
         }
     }
 }
+async fn bind_pair(bind: SocketAddr) -> Result<(TcpListener, std::net::UdpSocket)> {
+    for attempt in 0..16 {
+        let tcp = TcpListener::bind(bind).await?;
+        match std::net::UdpSocket::bind(tcp.local_addr()?) {
+            Ok(udp) => return Ok((tcp, udp)),
+            Err(e)
+                if bind.port() == 0
+                    && attempt < 15
+                    && matches!(
+                        e.kind(),
+                        std::io::ErrorKind::AddrInUse | std::io::ErrorKind::PermissionDenied
+                    ) =>
+            {
+                continue;
+            }
+            Err(e) => return Err(e.into()),
+        }
+    }
+    anyhow::bail!("no joint endpoint")
+}
+fn quic_server(socket: std::net::UdpSocket, id: &Identity) -> Result<Quic> {
+    let mut qtls = id.tls()?;
+    qtls.alpn_protocols = vec![ALPN.to_vec()];
+    let mut cfg = quinn::ServerConfig::with_crypto(Arc::new(QuicServerConfig::try_from(qtls)?));
+    cfg.transport_config(transport());
+    Ok(Quic::new(
+        Default::default(),
+        Some(cfg),
+        socket,
+        Arc::new(quinn::TokioRuntime),
+    )?)
+}
 impl Listener {
     pub async fn bind(bind: SocketAddr, id: &Identity, svc: Service) -> Result<Self> {
-        let socket = TcpListener::bind(bind).await?;
+        let (socket, udp) = bind_pair(bind).await?;
         let address = socket.local_addr()?;
         let tls = tokio_rustls::TlsAcceptor::from(Arc::new(id.tls()?));
-        let mut qtls = id.tls()?;
-        qtls.alpn_protocols = vec![ALPN.to_vec()];
-        let mut qcfg =
-            quinn::ServerConfig::with_crypto(Arc::new(QuicServerConfig::try_from(qtls)?));
-        qcfg.transport_config(transport());
-        let quic = Quic::server(qcfg, address)?;
+        let quic = quic_server(udp, id)?;
         let close = quic.clone();
         let (lifetime, done) = tokio::sync::watch::channel(false);
         let mut tasks = vec![];
@@ -383,5 +410,67 @@ impl Channel {
         );
         self.valid = true;
         Ok(answer)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::Mailbox;
+    use std::{
+        sync::atomic::{AtomicUsize, Ordering},
+        time::Instant,
+    };
+
+    #[tokio::test]
+    async fn auto_uses_wss_for_silent_udp_but_not_for_a_changed_quic_identity() -> Result<()> {
+        let (socket, silent) = bind_pair("127.0.0.1:0".parse()?).await?;
+        let addr = socket.local_addr()?;
+        let id = Identity::create()?;
+        let target = id.endpoint(addr.to_string());
+        let attempts = Arc::new(AtomicUsize::new(0));
+        let web = {
+            let attempts = attempts.clone();
+            let service = Mailbox::open(":memory:")?.service();
+            let tls = tokio_rustls::TlsAcceptor::from(Arc::new(id.tls()?));
+            let access = id.access.clone();
+            tokio::spawn(async move {
+                while let Ok((tcp, _)) = socket.accept().await {
+                    attempts.fetch_add(1, Ordering::SeqCst);
+                    tokio::spawn(handle_web(
+                        tcp,
+                        tls.clone(),
+                        service.clone(),
+                        access.clone(),
+                    ));
+                }
+            })
+        };
+
+        let started = Instant::now();
+        let mut wss = Channel::connect(&target, Mode::Auto)
+            .await
+            .context("auto connect")?;
+        assert_eq!(wss.path(), Path::Wss);
+        assert_eq!(wss.send(Frame::new(Op::Ping, "")).await?.status, 200);
+        println!("UDP silent, pinned WSS ping in {:?}", started.elapsed());
+        drop(wss);
+        let impostor = quic_server(silent, &Identity::create()?).context("test identity")?;
+        let bad = tokio::spawn(async move {
+            while let Some(incoming) = impostor.accept().await {
+                tokio::spawn(async move {
+                    let _ = incoming.await;
+                });
+            }
+        });
+        let rejected = Channel::connect(&target, Mode::Auto).await;
+        assert!(rejected.is_err_and(|e| e.to_string().contains("QUIC handshake rejected")));
+        assert_eq!(attempts.load(Ordering::SeqCst), 1);
+        let mut positive = Channel::connect(&target, Mode::Wss).await?;
+        assert_eq!(positive.send(Frame::new(Op::Ping, "")).await?.status, 200);
+        assert_eq!(attempts.load(Ordering::SeqCst), 2);
+        web.abort();
+        bad.abort();
+        Ok(())
     }
 }
