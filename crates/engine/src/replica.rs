@@ -81,6 +81,54 @@ pub(crate) fn hash<T: Serialize + ?Sized>(value: &T) -> Result<[u8; 32]> {
     serde_json::to_writer(&mut h, value)?;
     Ok(*h.finalize().as_bytes())
 }
+pub(crate) fn root_matches(view: &View, root: &str) -> Result<bool> {
+    if b64(hash(view)?) == root {
+        return Ok(true);
+    }
+    let View {
+        id,
+        name,
+        revision,
+        epoch,
+        primary_bot,
+        retention_days,
+        retention_version,
+        projects,
+        nodes,
+        verifiers,
+        bots,
+        sessions,
+        devices,
+        jobs,
+        removed,
+        protected,
+        protected_at,
+    } = view;
+    if *protected || *protected_at != 0 {
+        return Ok(false);
+    }
+    use serde::ser::SerializeMap;
+    let mut digest = blake3::Hasher::new();
+    let mut serializer = serde_json::Serializer::new(&mut digest);
+    let mut legacy = serde::Serializer::serialize_map(&mut serializer, Some(15))?;
+    legacy.serialize_entry("id", id)?;
+    legacy.serialize_entry("name", name)?;
+    legacy.serialize_entry("revision", revision)?;
+    legacy.serialize_entry("epoch", epoch)?;
+    legacy.serialize_entry("primary_bot", primary_bot)?;
+    legacy.serialize_entry("retention_days", retention_days)?;
+    legacy.serialize_entry("retention_version", retention_version)?;
+    legacy.serialize_entry("projects", projects)?;
+    legacy.serialize_entry("nodes", nodes)?;
+    legacy.serialize_entry("verifiers", verifiers)?;
+    legacy.serialize_entry("bots", bots)?;
+    legacy.serialize_entry("sessions", sessions)?;
+    legacy.serialize_entry("devices", devices)?;
+    legacy.serialize_entry("jobs", jobs)?;
+    legacy.serialize_entry("removed", removed)?;
+    legacy.end()?;
+    Ok(b64(digest.finalize().as_bytes()) == root)
+}
 fn message_hash(m: &crate::domain::Message) -> Result<[u8; 32]> {
     let mut h = blake3::Hasher::new();
     serde_json::to_writer(&mut h, &(&m.id, m.seq, m.time, &m.author, &m.device))?;
@@ -351,7 +399,7 @@ impl Statement {
             view.id == self.space
                 && view.revision == self.revision
                 && view.epoch == self.epoch
-                && b64(hash(&view)?) == self.root,
+                && root_matches(&view, &self.root)?,
             "untrusted checkpoint"
         );
         view.grant(&self.audience, at)?;
@@ -363,6 +411,31 @@ impl Statement {
     }
 }
 
+pub(crate) enum Packet {
+    Revoked,
+    Unchanged,
+    Snapshot(Box<SignedBytes>),
+}
+pub(crate) struct SignedBytes {
+    statement: Statement,
+    bytes: Zeroizing<Vec<u8>>,
+}
+impl Packet {
+    pub(crate) fn open(self, old: Option<&View>) -> Result<Update> {
+        match self {
+            Self::Revoked => Ok(Update::Revoked),
+            Self::Unchanged if old.is_some() => Ok(Update::Unchanged),
+            Self::Unchanged => anyhow::bail!("untrusted checkpoint"),
+            Self::Snapshot(data) => {
+                let verified = data
+                    .statement
+                    .restore(&data.bytes, old, now())
+                    .context("untrusted checkpoint")?;
+                Ok(Update::Received(Box::new(verified)))
+            }
+        }
+    }
+}
 impl Client {
     pub(crate) async fn fetch(
         &mut self,
@@ -370,12 +443,21 @@ impl Client {
         actor: &str,
         old: Option<&View>,
     ) -> Result<Update> {
+        let answer = self.receive(probe, actor).await.and_then(|p| p.open(old));
+        if let Err(e) = &answer
+            && crate::link::trust_error(e)
+        {
+            self.fail(e);
+        }
+        answer
+    }
+    pub(crate) async fn receive(&mut self, probe: Probe, actor: &str) -> Result<Packet> {
         let received = self.call(Request::Sync(probe.clone())).await?;
         let transfer = match received {
-            Reply::Unchanged if !probe.previous.is_empty() && old.is_some() => {
-                return Ok(Update::Unchanged);
+            Reply::Unchanged if !probe.previous.is_empty() => {
+                return Ok(Packet::Unchanged);
             }
-            Reply::Denied => return Ok(Update::Revoked),
+            Reply::Denied => return Ok(Packet::Revoked),
             Reply::Transfer(t) => t,
             _ => anyhow::bail!("untrusted checkpoint"),
         };
@@ -399,21 +481,39 @@ impl Client {
                     );
                     bytes.extend_from_slice(&fragment);
                 }
-                Reply::Denied => return Ok(Update::Revoked),
+                Reply::Denied => return Ok(Packet::Revoked),
                 Reply::Expired => anyhow::bail!("transfer expired"),
                 _ => anyhow::bail!("untrusted checkpoint"),
             }
         }
-        let verified = statement
-            .restore(&bytes, old, now())
-            .context("untrusted checkpoint")?;
-        Ok(Update::Received(Box::new(verified)))
+        Ok(Packet::Snapshot(Box::new(SignedBytes { statement, bytes })))
     }
 }
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::{domain::Grant, security::random};
+
+    #[test]
+    fn previous_schema_authenticates_only_unprotected_snapshots_with_identical_content()
+    -> Result<()> {
+        let mut view = View::empty("Sample");
+        let json = serde_json::to_string(&view)?;
+        let old = json.replacen(",\"protected\":false,\"protected_at\":0", "", 1);
+        assert_ne!(json, old);
+        let root = b64(blake3::hash(old.as_bytes()).as_bytes());
+        assert!(root_matches(&view, &root)?);
+        view.protected = true;
+        assert!(!root_matches(&view, &root)?);
+        view.protected = false;
+        view.protected_at = 1;
+        assert!(!root_matches(&view, &root)?);
+        view.protected_at = 0;
+        view.name.push('!');
+        assert!(!root_matches(&view, &root)?);
+        assert!(root_matches(&view, &b64(hash(&view)?))?);
+        Ok(())
+    }
 
     #[test]
     fn signed_state_requires_the_same_actor_challenge_scope_and_bytes() -> Result<()> {

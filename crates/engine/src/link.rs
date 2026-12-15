@@ -458,7 +458,7 @@ impl Client {
     pub fn blocked(&self) -> bool {
         self.blocked
     }
-    fn fail(&mut self, error: &anyhow::Error) {
+    pub(crate) fn fail(&mut self, error: &anyhow::Error) {
         if trust_error(error) {
             self.blocked = true;
         } else if self.path == Some(Route::Local) {
