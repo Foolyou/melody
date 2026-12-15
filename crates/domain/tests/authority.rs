@@ -170,6 +170,7 @@ fn drafts_conflict_and_main_session_switch_is_explicit() -> Result<()> {
             Action::Draft {
                 session: sid.clone(),
                 body: device.into(),
+                target: Default::default(),
                 base: 0,
             },
             100,

@@ -4,7 +4,11 @@ mod settings;
 mod workspace;
 use bus::{Bus, Event, Snapshot};
 use controls::*;
-use melody_engine::{domain::Action, transport::now};
+use melody_engine::{
+    domain::{Action, Target, checksum},
+    sdk::Edit,
+    transport::now,
+};
 use nsh_core::{element::desktop::window as app_window, platform::Lifecycle, prelude::*};
 use std::{sync::Arc, time::Duration};
 use zeroize::Zeroizing;
@@ -46,6 +50,8 @@ struct Ui {
     split: Signal<String>,
     side: Signal<f32>,
     message: Signal<String>,
+    anchor: Signal<Option<Target>>,
+    confirmation: Signal<String>,
     query: Signal<String>,
     code: Signal<String>,
     pin: Signal<String>,
@@ -61,13 +67,42 @@ impl Ui {
     }
     fn send(self, event: Event) {
         self.alert.set(String::new());
+        self.confirmation.set(String::new());
         self.bus.send(event);
+    }
+    fn edit(self, id: &str, text: String, target: Option<Target>) {
+        self.bus.touch();
+        let Some(target) = target.or_else(|| {
+            self.bus
+                .snapshot()
+                .view
+                .as_ref()
+                .and_then(|v| v.sessions.get(id))
+                .map(Target::at)
+        }) else {
+            return;
+        };
+        self.message.set(text.clone());
+        self.anchor.set(if text.is_empty() {
+            None
+        } else {
+            Some(target.clone())
+        });
+        self.send(Event::Draft(
+            id.into(),
+            Edit {
+                body: text,
+                target,
+                changed: true,
+            },
+        ));
     }
     fn open(self, id: &str) {
         self.bus.touch();
         self.selected.set(id.to_owned());
         self.page.set(Page::Workspace);
         self.message.set(String::new());
+        self.anchor.set(None);
         self.tabs.update(|items| {
             if !items.iter().any(|s| s == id) {
                 items.push(id.to_owned());
@@ -91,6 +126,10 @@ impl Ui {
     }
     fn go(self, p: Page) {
         self.bus.touch();
+        if p != self.page.get_untracked() {
+            self.query.set(String::new());
+            self.confirmation.set(String::new());
+        }
         self.page.set(p);
         self.alert.set(String::new());
         if p == Page::Workspace && narrow() {
@@ -102,6 +141,7 @@ impl Ui {
             self.pin,
             self.confirm,
             self.message,
+            self.confirmation,
             self.code,
             self.query,
             self.folder,
@@ -111,6 +151,7 @@ impl Ui {
         ] {
             s.set(String::new());
         }
+        self.anchor.set(None);
         self.tabs.set(Vec::new());
         self.page.set(Page::Workspace);
     }
@@ -121,6 +162,10 @@ impl Ui {
     }
     fn back(self) -> bool {
         if self.page.get_untracked() != Page::Workspace {
+            if self.page.get_untracked() == Page::Pair {
+                self.send(Event::Cancel);
+                self.code.set(String::new());
+            }
             self.go(Page::Workspace);
             return true;
         }
@@ -136,7 +181,9 @@ impl Ui {
         if last.revision == next.revision {
             return;
         }
-        if !next.unlocked && last.unlocked {
+        if (!next.unlocked && last.unlocked)
+            || next.view.as_ref().map(|v| &v.id) != last.view.as_ref().map(|v| &v.id)
+        {
             self.erase();
         }
         if next.unlocked && !last.unlocked {
@@ -154,24 +201,23 @@ impl Ui {
                 Page::Workspace
             });
         }
-        if next.view.as_ref().map(|v| &v.id) != last.view.as_ref().map(|v| &v.id)
-            && next.view.is_some()
-        {
-            self.erase();
-        }
         if next.sent != last.sent
-            && let Some((session, body)) = &next.sent
+            && let Some((session, hash, _)) = &next.sent
             && session == &self.selected.get_untracked()
-            && body == &self.message.get_untracked()
+            && *hash == checksum(self.message.get_untracked().as_bytes())
         {
             self.message.set(String::new());
+            self.anchor.set(None);
         }
         let id = self.selected.get_untracked();
-        if next.local.get(&id) != last.local.get(&id)
+        if next.loaded != last.loaded
+            && next.loaded.as_ref().is_some_and(|(sid, _)| sid == &id)
             && self.message.get_untracked().is_empty()
-            && let Some(body) = next.local.get(&id)
+            && let Some(edit) = next.local.get(&id)
+            && !edit.body.is_empty()
         {
-            self.message.set(body.clone())
+            self.message.set(edit.body.clone());
+            self.anchor.set(Some(edit.target.clone()));
         }
         if next.created != last.created
             && let Some(s) = &next.created
@@ -207,6 +253,8 @@ fn surface(start: Option<String>) -> impl IntoElement {
         split: signal(String::new()),
         side: signal(286.),
         message: signal(String::new()),
+        anchor: signal(None),
+        confirmation: signal(String::new()),
         query: signal(String::new()),
         code: signal(String::new()),
         pin: signal(String::new()),
@@ -217,7 +265,7 @@ fn surface(start: Option<String>) -> impl IntoElement {
         density: signal(1),
     };
     let hidden = signal(0u64);
-    let _refresh = set_interval(Duration::from_millis(60), move || {
+    let _refresh = set_interval(Duration::from_millis(16), move || {
         app.tick();
         if app.bus.snapshot().unlocked {
             let inactive = hidden.get_untracked();
@@ -341,7 +389,17 @@ fn notice(a: Ui) -> View {
         } else if s.busy {
             a.t("正在处理…", "Working…").into()
         } else {
-            s.state.into()
+            let parts = s.state.split_once(" · ");
+            parts.map_or_else(
+                || s.state.into(),
+                |(zh, en)| {
+                    if a.zh.get() {
+                        zh.to_owned()
+                    } else {
+                        en.to_owned()
+                    }
+                },
+            )
         })
     }))
 }

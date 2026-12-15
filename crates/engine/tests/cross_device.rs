@@ -112,6 +112,27 @@ async fn trusted_onboarding_is_scoped_and_revocable() -> Result<()> {
         .unwrap()
         .id
         .clone();
+    let mut edit = mobile.draft(&sid)?;
+    edit.body = "one fictional note".into();
+    edit.changed = true;
+    mobile.save_draft(&sid, &edit)?;
+    let mut other = owner.draft(&sid)?;
+    other.body = "independent note".into();
+    other.changed = true;
+    owner.save_draft(&sid, &other)?;
+    owner.publish_draft(&sid, &mut other).await?;
+    mobile.publish_draft(&sid, &mut edit).await?;
+    owner.sync(false).await?;
+    assert_eq!(owner.current()?.view.sessions[&sid].drafts.len(), 2);
+    assert_eq!(owner.draft(&sid)?.body, other.body);
+    edit.body.clear();
+    edit.changed = true;
+    mobile.publish_draft(&sid, &mut edit).await?;
+    assert_eq!(mobile.current()?.view.sessions[&sid].drafts.len(), 1);
+    assert_eq!(
+        mobile.current()?.view.sessions[&sid].drafts[0].body,
+        other.body
+    );
     mobile.connection()?.disconnect();
     mobile.connection()?.force_relay = true;
     mobile.connection()?.mode = Mode::Wss;

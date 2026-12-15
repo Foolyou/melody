@@ -533,7 +533,83 @@ fn decision(a: Ui, sid: &str) -> View {
     }
     line
 }
+fn draft_actions(a: Ui, sid: &str) -> View {
+    let snap = a.status.get();
+    let Some(s) = snap.view.as_ref().and_then(|v| v.sessions.get(sid)) else {
+        return view();
+    };
+    let mut column = view().px_3().gap_1();
+    let target = Target::at(s);
+    if a.anchor.get().is_some_and(|t| t != target) && !a.message.get().is_empty() {
+        let key = sid.to_string();
+        let caption = if s.turn.is_some() {
+            a.t("改为补充当前轮次", "Target current turn")
+        } else {
+            a.t("改为新消息", "Start a new turn")
+        };
+        column = column.child(
+            view()
+                .gap_1()
+                .p_2()
+                .bg(palette().tint)
+                .rounded(px(10.))
+                .child(body(a.t(
+                    "原轮次已变化，草稿未发送。",
+                    "The turn changed. Your draft has not been sent.",
+                )))
+                .child(button(caption, false, move || {
+                    a.edit(&key, a.message.get_untracked(), Some(target.clone()))
+                })),
+        );
+    }
+    for d in s
+        .drafts
+        .iter()
+        .filter(|d| d.device != snap.device && d.body != a.message.get())
+    {
+        let key = sid.to_string();
+        let text = d.body.clone();
+        let anchor = d.target.clone();
+        let title = snap
+            .view
+            .as_ref()
+            .and_then(|v| v.devices.get(&d.device))
+            .map(|g| g.name.as_str())
+            .unwrap_or_else(|| a.t("另一台设备", "Other device"));
+        let use_both = !a.message.get().is_empty();
+        let preview = text.chars().take(56).collect::<String>();
+        let label = if use_both {
+            a.t("追加到本机草稿", "Append to draft")
+        } else {
+            a.t("使用草稿", "Use draft")
+        };
+        column = column.child(
+            view()
+                .gap_1()
+                .p_1()
+                .child(help(format!(
+                    "{} · {}  {}",
+                    title,
+                    a.t("草稿", "Draft"),
+                    preview
+                )))
+                .child(link(label, move || {
+                    let mut local = a.message.get_untracked();
+                    let update = if local.is_empty() {
+                        Some(anchor.clone())
+                    } else {
+                        local.push('\n');
+                        a.anchor.get_untracked()
+                    };
+                    local.push_str(&text);
+                    a.edit(&key, local, update);
+                })),
+        );
+    }
+    column
+}
 fn composer(a: Ui, id: &str) -> View {
+    let pointer = id.to_string();
     let session = id.to_owned();
     let draft = session.clone();
     let p = palette();
@@ -554,11 +630,7 @@ fn composer(a: Ui, id: &str) -> View {
         .placeholder_color(p.soft)
         .value(move || a.message.get())
         .on_change(move |s: &str| {
-            a.message.set(s.into());
-            a.bus.touch();
-            if !s.is_empty() {
-                a.send(Event::Draft(draft.clone(), s.to_owned()));
-            }
+            a.edit(&draft, s.into(), a.anchor.get_untracked());
         });
     let send = move || {
         let snapshot = a.bus.snapshot();
@@ -583,6 +655,13 @@ fn composer(a: Ui, id: &str) -> View {
             );
             return;
         }
+        if a.anchor.get_untracked().is_none_or(|t| t != Target::at(s)) {
+            a.alert.set(
+                a.t("请先确认新的发送目标。", "Confirm the new turn first.")
+                    .into(),
+            );
+            return;
+        }
         a.send(Event::Submit(Action::Send {
             session: session.clone(),
             text,
@@ -590,12 +669,13 @@ fn composer(a: Ui, id: &str) -> View {
             turn: s.turn.clone(),
         }));
     };
-    row()
-        .px_3()
-        .pb_3()
-        .pt_1()
-        .child(input)
-        .child(button(a.t("发送", "Send"), true, send))
+    view()
+        .child(dynamic(move || draft_actions(a, &pointer)))
+        .child(row().px_3().pb_3().pt_1().child(input).child(button(
+            a.t("发送", "Send"),
+            true,
+            send,
+        )))
 }
 pub(super) fn edit(a: Ui, page: Page) -> View {
     let snapshot = a.status.get_untracked();

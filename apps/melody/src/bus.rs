@@ -2,7 +2,7 @@ use anyhow::{Context, Result, ensure};
 use melody_engine::{
     domain::{Action, Role, View},
     link::{Candidate, Invitation},
-    sdk::Sdk,
+    sdk::{Edit, Sdk},
     store::Store,
     transport::now,
 };
@@ -29,7 +29,7 @@ pub enum Event {
     Choose(String),
     Retry,
     Submit(Action),
-    Draft(String, String),
+    Draft(String, Edit),
     Load(String),
     #[cfg(windows)]
     Setup {
@@ -62,8 +62,9 @@ pub struct Snapshot {
     pub server: bool,
     pub manager: bool,
     pub outbox: usize,
-    pub local: BTreeMap<String, String>,
-    pub sent: Option<(String, String)>,
+    pub local: BTreeMap<String, Edit>,
+    pub loaded: Option<(String, String)>,
+    pub sent: Option<(String, String, String)>,
     pub created: Option<String>,
 }
 pub struct Bus {
@@ -90,13 +91,12 @@ impl Bus {
                         .expect("client runtime");
                     runtime.block_on(async move {
                         let mut epoch = 0;
-                        let mut interval = tokio::time::interval(Duration::from_millis(400));
-                        interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+                        let mut next_refresh=tokio::time::Instant::now();
                         loop {
                             let event = tokio::select! {
                                 biased;
                                 msg=rx.recv()=>msg,
-                                _=interval.tick()=>Some((epoch,Event::Refresh))
+                                _=tokio::time::sleep_until(next_refresh)=>Some((epoch,Event::Refresh))
                             };
                             let Some((generation, event)) = event else {
                                 break;
@@ -109,8 +109,10 @@ impl Bus {
                                 task.reset();
                                 epoch = generation;
                             }
-                            if matches!(event, Event::Refresh) && task.sdk.is_none() {
-                                continue;
+                            if matches!(event, Event::Refresh) {
+                                let running=task.ui.online && task.ui.view.as_ref().is_some_and(|v|v.sessions.values().any(|s|matches!(s.state,melody_engine::domain::State::Running | melody_engine::domain::State::Queued)));
+                                next_refresh=tokio::time::Instant::now()+Duration::from_millis(if running{22}else{300});
+                                if task.sdk.is_none(){ continue; }
                             }
                             let refresh = matches!(event, Event::Refresh);
                             let quiet = matches!(
@@ -158,6 +160,9 @@ impl Bus {
                                         }
                                         "private network unavailable" => {
                                             "未找到局域网 · LAN unavailable"
+                                        }
+                                        "server confirmation unavailable" => {
+                                            "Server 离线，敏感操作已阻止 · Server offline"
                                         }
                                         "already initialized" => {
                                             "已有同名实例 · Instance already exists"
@@ -230,6 +235,7 @@ struct Worker {
     #[cfg(windows)]
     last_check: u64,
     slow_tick: u64,
+    due: BTreeMap<String, std::time::Instant>,
 }
 impl Worker {
     fn new(base: PathBuf) -> Self {
@@ -244,6 +250,7 @@ impl Worker {
             #[cfg(windows)]
             last_check: 0,
             slow_tick: 0,
+            due: BTreeMap::new(),
         }
     }
     fn reset(&mut self) {
@@ -277,6 +284,8 @@ impl Worker {
                 self.ui.view = None;
                 self.ui.pending.clear();
                 self.ui.local.clear();
+                self.ui.loaded = None;
+                self.due.clear();
             }
         }
     }
@@ -389,33 +398,64 @@ impl Worker {
             Event::Choose(id) => {
                 sdk.select(&id)?;
                 self.ui.local.clear();
+                self.ui.loaded = None;
+                self.due.clear();
                 self.ui.online = false;
                 self.ui.created = None;
                 self.ui.sent = None;
             }
             Event::Submit(a) => {
-                if a.may_queue() && !self.ui.online {
-                    sdk.enqueue(a)?;
-                    self.ui.state = "仅在本机排队 · Queued locally";
-                    return Ok(true);
-                }
-                let result = sdk.execute(a.clone()).await?;
+                let local = a.may_queue() && !self.ui.online;
+                let (receipt, created) = if local {
+                    (sdk.enqueue(a.clone())?, None)
+                } else {
+                    let result = sdk.execute(a.clone()).await?;
+                    (result.command, Some(result.object))
+                };
+                let ack_read = matches!(a, Action::Read { .. });
                 if let Action::Send { session, text, .. } = a {
-                    sdk.save_draft(&session, "")?;
-                    self.ui.local.remove(&session);
-                    self.ui.sent = Some((session, text));
+                    let mut saved = sdk.draft(&session)?;
+                    if saved.body == text {
+                        saved.body.clear();
+                        saved.changed = true;
+                        sdk.save_draft(&session, &saved)?;
+                        self.ui.local.insert(session.clone(), saved);
+                        self.due.insert(session.clone(), std::time::Instant::now());
+                    }
+                    self.ui.sent = Some((
+                        session,
+                        melody_engine::domain::checksum(text.as_bytes()),
+                        receipt,
+                    ));
                 } else if let Action::Create { .. } = a {
-                    self.ui.created = Some(result.object);
+                    self.ui.created = created;
                 }
-                self.ui.state = "执行端已签收 · Accepted";
-                sdk.sync(false).await?;
+                if local {
+                    self.ui.state = "仅在本机排队 · Queued locally";
+                } else {
+                    self.ui.state = if ack_read {
+                        ""
+                    } else {
+                        "执行端已签收 · Accepted"
+                    };
+                    sdk.sync(false).await?;
+                }
             }
             Event::Load(id) => {
-                self.ui.local.insert(id.clone(), sdk.draft(&id)?);
+                let edit = sdk.draft(&id)?;
+                if edit.changed {
+                    self.due.insert(id.clone(), std::time::Instant::now());
+                }
+                self.ui.loaded = Some((id.clone(), melody_engine::domain::id()));
+                self.ui.local.insert(id, edit);
             }
-            Event::Draft(sid, text) => {
-                sdk.save_draft(&sid, &text)?;
-                self.ui.local.insert(sid, text);
+            Event::Draft(sid, edit) => {
+                sdk.save_draft(&sid, &edit)?;
+                self.due.insert(
+                    sid.clone(),
+                    std::time::Instant::now() + Duration::from_millis(550),
+                );
+                self.ui.local.insert(sid, edit);
                 changed = false;
             }
             Event::Retry => {
@@ -458,6 +498,24 @@ impl Worker {
                         changed = true;
                         if !sdk.current()?.outbox.is_empty() {
                             sdk.reconcile().await?;
+                        }
+                    }
+                    if let Some(sid) = self
+                        .due
+                        .iter()
+                        .find(|(_, at)| std::time::Instant::now() >= **at)
+                        .map(|(id, _)| id.clone())
+                    {
+                        self.due.remove(&sid);
+                        if let Some(edit) = self.ui.local.get_mut(&sid) {
+                            if let Err(error) = sdk.publish_draft(&sid, edit).await {
+                                self.due.insert(
+                                    sid,
+                                    std::time::Instant::now() + Duration::from_secs(5),
+                                );
+                                return Err(error);
+                            }
+                            changed = true;
                         }
                     }
                     if now() > self.slow_tick + 8 {

@@ -29,6 +29,7 @@ pub enum Action {
     },
     Draft {
         session: String,
+        target: Target,
         base: u64,
         body: String,
     },
@@ -269,6 +270,7 @@ impl View {
                     !s.archived && s.generation == *generation && s.turn == *turn,
                     "turn changed; keep draft"
                 );
+                s.drafts.retain(|d| &d.device != actor || &d.body != text);
                 if let Some(t) = turn {
                     ensure!(
                         matches!(s.state, State::Running | State::Input),
@@ -359,16 +361,30 @@ impl View {
             }
             Action::Draft {
                 session,
+                target,
                 base,
                 body,
             } => {
                 ensure!(body.len() <= 65536, "draft too large");
                 let revision = self.revision + 1;
                 let s = self.editable(g, session)?;
-                s.drafts
-                    .retain(|d| d.version != *base && &d.device != actor);
+                ensure!(
+                    s.drafts
+                        .iter()
+                        .find(|d| &d.device == actor)
+                        .map_or(0, |d| d.version)
+                        == *base,
+                    "draft changed"
+                );
+                ensure!(
+                    target.generation <= s.generation
+                        && target.turn.as_ref().is_none_or(|v| v.len() <= 128),
+                    "invalid draft target"
+                );
+                s.drafts.retain(|d| &d.device != actor);
                 if !body.is_empty() {
                     s.drafts.push(Draft {
+                        target: target.clone(),
                         device: actor.clone(),
                         body: body.clone(),
                         version: revision,

@@ -10,6 +10,20 @@ use serde::{Deserialize, Serialize};
 use std::{collections::BTreeMap, path::Path, sync::Arc};
 use zeroize::Zeroizing;
 
+#[derive(Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Edit {
+    pub body: String,
+    pub target: Target,
+    pub changed: bool,
+}
+impl Edit {
+    pub fn empty(session: &Session) -> Self {
+        Self {
+            target: Target::at(session),
+            ..Self::default()
+        }
+    }
+}
 #[derive(Clone, Serialize, Deserialize)]
 pub struct Cache {
     pub link: Link,
@@ -195,27 +209,67 @@ impl Sdk {
             Ok(())
         })
     }
-    pub fn save_draft(&self, session: &str, body: &str) -> Result<()> {
-        ensure!(
-            body.len() <= 65536 && self.current()?.view.sessions.contains_key(session),
-            "invalid draft"
-        );
-        let key = format!("draft/{}/{session}", self.book.selected);
-        if body.is_empty() {
-            self.store.clear(&key)
-        } else {
-            self.store.set(&key, &body)
-        }
-    }
-    pub fn draft(&self, session: &str) -> Result<String> {
+    fn draft_key(&self, session: &str) -> Result<String> {
         ensure!(
             self.current()?.view.sessions.contains_key(session),
-            "unknown session"
+            "invalid session"
         );
-        Ok(self
-            .store
-            .get(&format!("draft/{}/{session}", self.book.selected))?
-            .unwrap_or_default())
+        Ok(format!("draft/{}/{session}", self.book.selected))
+    }
+    pub fn save_draft(&self, session: &str, edit: &Edit) -> Result<()> {
+        ensure!(edit.body.len() <= 65536, "draft too large");
+        let key = self.draft_key(session)?;
+        self.store.set(&key, edit)
+    }
+    pub fn draft(&self, session: &str) -> Result<Edit> {
+        let key = self.draft_key(session)?;
+        let s = &self.current()?.view.sessions[session];
+        if let Some(saved) = self.store.get::<Edit>(&key)? {
+            return Ok(saved);
+        }
+        let who = self.id();
+        if let Some(d) = s.drafts.iter().find(|d| d.device == who) {
+            return Ok(Edit {
+                body: d.body.clone(),
+                target: d.target.clone(),
+                changed: false,
+            });
+        }
+        Ok(Edit::empty(s))
+    }
+    pub async fn publish_draft(&mut self, session: &str, edit: &mut Edit) -> Result<()> {
+        if !edit.changed {
+            return Ok(());
+        }
+        let who = self.id();
+        let Some(s) = self.current()?.view.sessions.get(session) else {
+            return Ok(());
+        };
+        let existing = s.drafts.iter().find(|d| d.device == who);
+        let base = existing.map_or(0, |d| d.version);
+        let same = existing.map_or_else(
+            || edit.body.is_empty(),
+            |d| d.body == edit.body && d.target == edit.target,
+        );
+        if !same {
+            self.execute(Action::Draft {
+                session: session.into(),
+                base,
+                body: edit.body.clone(),
+                target: edit.target.clone(),
+            })
+            .await?;
+            self.sync(false).await?;
+        }
+        edit.changed = false;
+        self.finish_edit(session, edit)
+    }
+    pub fn finish_edit(&self, session: &str, edit: &Edit) -> Result<()> {
+        if edit.body.is_empty() {
+            self.store.clear(&self.draft_key(session)?)
+        } else {
+            self.save_draft(session, edit)
+        }
     }
     pub async fn invite(&mut self) -> Result<Invitation> {
         let invitation = Invitation::publish(&self.current()?.link, 300).await?;

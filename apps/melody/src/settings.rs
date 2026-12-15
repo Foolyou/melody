@@ -236,8 +236,12 @@ fn devices(a: Ui, s: Arc<Snapshot>) -> View {
                     },
                     false,
                     move || {
-                        if running && a.alert.get_untracked() != kind {
-                            a.alert.set(kind.into());
+                        if running && a.confirmation.get_untracked() != kind {
+                            a.confirmation.set(kind.into());
+                            a.alert.set(
+                                a.t("再次点击停止以确认。", "Select Stop again to confirm.")
+                                    .into(),
+                            );
                             return;
                         }
                         a.send(Event::Service(kind, !running))
@@ -325,7 +329,7 @@ fn devices(a: Ui, s: Arc<Snapshot>) -> View {
                 if key != s.device {
                     line = line.child(dynamic(move || {
                         let target = key.clone();
-                        let confirm = a.alert.get() == target;
+                        let confirm = a.confirmation.get() == target;
                         link(
                             if confirm {
                                 a.t("确认撤销", "Confirm")
@@ -338,7 +342,7 @@ fn devices(a: Ui, s: Arc<Snapshot>) -> View {
                                         device: target.clone(),
                                     }))
                                 } else {
-                                    a.alert.set(target.clone())
+                                    a.confirmation.set(target.clone())
                                 }
                             },
                         )

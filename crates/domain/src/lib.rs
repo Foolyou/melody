@@ -165,8 +165,23 @@ pub struct Message {
     pub body: String,
     pub device: String,
 }
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Target {
+    pub generation: u64,
+    pub turn: Option<String>,
+}
+impl Target {
+    pub fn at(s: &Session) -> Self {
+        Self {
+            generation: s.generation,
+            turn: s.turn.clone(),
+        }
+    }
+}
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Draft {
+    #[serde(default)]
+    pub target: Target,
     pub version: u64,
     pub device: String,
     pub body: String,
