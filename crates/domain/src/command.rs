@@ -176,6 +176,20 @@ impl Action {
     }
 }
 impl Action {
+    pub fn allowed_by(&self, grant: &Grant) -> bool {
+        if grant.role == Role::Viewer {
+            return matches!(self, Self::Read { .. });
+        }
+        match self {
+            Self::Create { project, node, .. } => {
+                grant.may_project(project) && grant.may_node(node) && grant.permits("codex")
+            }
+            Self::Send { .. } | Self::Propose { .. } | Self::Decide { .. } | Self::Stop { .. } => {
+                grant.permits("codex")
+            }
+            _ => true,
+        }
+    }
     pub fn sensitive(&self) -> bool {
         !matches!(
             self,
@@ -305,10 +319,7 @@ impl Ledger {
             "authorization changed or request expired"
         );
         ensure!(live || cmd.action.may_queue(), "live confirmation required");
-        ensure!(
-            grant.role != Role::Viewer || matches!(cmd.action, Action::Read { .. }),
-            "read only"
-        );
+        ensure!(cmd.action.allowed_by(&grant), "outside grant");
         let mut next = self.view.clone();
         let (object, effect) = next.execute(&grant, &cmd.action, at)?;
         next.revision += 1;
@@ -337,10 +348,22 @@ impl Ledger {
     }
 }
 impl View {
+    fn valid_capabilities(&self, grant: &Grant) -> bool {
+        grant
+            .capabilities
+            .as_ref()
+            .is_none_or(|caps| !grant.admin() && caps.is_subset(&self.grantable(&grant.nodes)))
+    }
     fn editable(&mut self, grant: &Grant, sid: &str) -> Result<&mut Session> {
         self.sessions
             .get_mut(sid)
-            .filter(|s| grant.allows(s))
+            .filter(|s| {
+                grant.allows(s)
+                    && s.current_job
+                        .as_ref()
+                        .and_then(|k| self.jobs.get(k))
+                        .is_none_or(|j| grant.permits_all(&j.required))
+            })
             .context("session unavailable")
     }
     fn execute(&mut self, g: &Grant, action: &Action, at: u64) -> Result<(String, Option<Effect>)> {
@@ -700,7 +723,8 @@ impl View {
                 valid_text(&grant.name, 120)?;
                 ensure!(
                     grant.projects.iter().all(|p| self.projects.contains_key(p))
-                        && grant.nodes.iter().all(|n| self.nodes.contains_key(n)),
+                        && grant.nodes.iter().all(|n| self.nodes.contains_key(n))
+                        && self.valid_capabilities(grant),
                     "unknown scope"
                 );
                 self.devices.insert(grant.device.clone(), grant.clone());

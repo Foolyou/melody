@@ -83,8 +83,65 @@ async fn trusted_onboarding_is_scoped_and_revocable() -> Result<()> {
     ));
     owner.sync(false).await?;
     assert_eq!(owner.current()?.pending[0].id, mobile.id());
-    owner.authorize(&mobile.id(), Role::Operator, true).await?;
+    let candidate = owner.current()?.pending[0].clone();
+    let view = &owner.current()?.view;
+    let mut access = candidate.grant(view, Role::Operator, now() + 3600);
+    access
+        .projects
+        .retain(|key| view.projects[key].name == "Alpha");
+    let mut stale = candidate.clone();
+    stale.request = id();
+    assert!(matches!(
+        owner
+            .connection()?
+            .call(Request::Admission {
+                candidate: stale,
+                grant: Some(Box::new(access.clone()))
+            })
+            .await?,
+        Reply::Expired
+    ));
+    let mut invalid = access.clone();
+    invalid.capabilities = None;
+    assert!(owner.respond(&candidate, Some(invalid)).await.is_err());
+    let mut expired = access.clone();
+    expired.until = now() - 1;
+    assert!(owner.respond(&candidate, Some(expired)).await.is_err());
+    let mut foreign = access.clone();
+    foreign.projects.insert(id());
+    assert!(owner.respond(&candidate, Some(foreign)).await.is_err());
+    assert!(!mobile.poll_join().await?);
+    owner.respond(&candidate, Some(access)).await?;
     assert!(mobile.poll_join().await?);
+    assert_eq!(mobile.current()?.view.projects.len(), 1);
+    assert!(
+        mobile
+            .current()?
+            .view
+            .sessions
+            .values()
+            .all(|s| s.title != "Beta")
+    );
+    let unauthorized = owner
+        .current()?
+        .view
+        .sessions
+        .values()
+        .find(|s| s.title == "Beta")
+        .unwrap()
+        .id
+        .clone();
+    assert!(
+        mobile
+            .execute(Action::Send {
+                session: unauthorized,
+                text: "sample".into(),
+                generation: 0,
+                turn: None
+            })
+            .await
+            .is_err()
+    );
     assert!(!owner.sync(false).await?);
     assert!(matches!(
         mobile

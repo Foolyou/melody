@@ -1,6 +1,6 @@
 use crate::domain::{Assignment, Evidence};
 use crate::{
-    domain::{self, Command, Receipt, Role},
+    domain::{self, Command, Grant, Receipt, Role},
     replica::{Probe, Transfer},
     security::{Device, Exchange, Key, Public, derive, lock, unlock},
     transport::{
@@ -27,11 +27,26 @@ pub struct Link {
     pub lan: Option<Endpoint>,
     pub server: Option<Endpoint>,
 }
-#[derive(Serialize, Deserialize, Clone)]
+#[derive(Serialize, Deserialize, Clone, PartialEq, Eq)]
 pub struct Candidate {
+    #[serde(default)]
+    pub request: String,
     pub id: String,
     pub name: String,
     pub expires: u64,
+}
+impl Candidate {
+    pub fn grant(&self, view: &domain::View, role: Role, until: u64) -> Grant {
+        let mut grant = Grant::owner(self.id.clone(), self.name.clone());
+        grant.role = role;
+        grant.until = until;
+        if !grant.admin() {
+            grant.projects = view.projects.keys().cloned().collect();
+            grant.nodes = view.nodes.keys().cloned().collect();
+            grant.capabilities = Some(view.grantable(&grant.nodes));
+        }
+        grant
+    }
 }
 #[derive(Serialize, Deserialize, Clone)]
 pub enum WorkerRequest {
@@ -67,10 +82,9 @@ pub enum Request {
         proof: String,
         until: u64,
     },
-    Authorize {
-        id: String,
-        allow: bool,
-        role: Role,
+    Admission {
+        candidate: Candidate,
+        grant: Option<Box<Grant>>,
     },
     Sync(Probe),
     Part {

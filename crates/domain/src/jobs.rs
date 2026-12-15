@@ -68,6 +68,10 @@ impl View {
         required: &Set<String>,
         at: u64,
     ) -> Result<String> {
+        ensure!(
+            grant.may_project(project) && grant.permits_all(required),
+            "capability outside grant"
+        );
         let candidates = self.nodes.values().filter(|n| {
             grant.may_node(&n.id)
                 && desired.is_none_or(|d| d == n.id)
@@ -99,7 +103,14 @@ impl View {
         let source = self
             .sessions
             .get(parent)
-            .filter(|s| !s.archived && grant.allows(s))
+            .filter(|s| {
+                !s.archived
+                    && grant.allows(s)
+                    && s.current_job
+                        .as_ref()
+                        .and_then(|k| self.jobs.get(k))
+                        .is_none_or(|j| grant.permits_all(&j.required))
+            })
             .context("unknown origin")?;
         let bot = source.bot.as_ref().context("delegation requires a bot")?;
         let multi = self.primary_bot.as_ref() == Some(bot);
@@ -195,6 +206,7 @@ impl View {
             grant.role != Role::Viewer
                 && self.epoch == job.epoch
                 && grant.allows(session)
+                && grant.permits_all(&job.required)
                 && job.node == session.node
                 && self.permits(&job.node, &session.project, &job.required, at)
                 && job.parent.as_ref().is_none_or(|parent| self

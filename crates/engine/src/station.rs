@@ -481,6 +481,7 @@ impl Station {
             }
             valid_text(&name, 100)?;
             ticket.requested = Some(Candidate {
+                request: id(),
                 id: actor.into(),
                 name,
                 expires: ticket.expires,
@@ -518,35 +519,43 @@ impl Station {
                 );
                 Ok(Reply::Ok)
             }
-            Request::Authorize { id, allow, role } => {
-                if !g.admin() || !self.online {
+            Request::Admission { candidate, grant } => {
+                if !g.admin() || !self.online || candidate.request.is_empty() {
                     return Ok(Reply::Denied);
                 }
                 let Some((key, ticket)) = self
                     .invites
                     .iter()
-                    .find(|(_, t)| t.requested.as_ref().is_some_and(|r| r.id == id))
+                    .find(|(_, t)| t.requested.as_ref() == Some(&candidate))
                 else {
                     return Ok(Reply::Expired);
                 };
                 if !view.grant(&ticket.issuer, at).is_ok_and(|g| g.admin()) {
                     return Ok(Reply::Denied);
                 }
-                let name = ticket.requested.as_ref().unwrap().name.clone();
                 let key = key.clone();
-                let expires = ticket.expires;
-                if allow {
-                    let grant = Grant {
-                        device: id.clone(),
-                        name,
-                        role,
-                        projects: view.projects.keys().cloned().collect(),
-                        nodes: view.nodes.keys().cloned().collect(),
-                        until: at + 90 * 86400,
-                    };
-                    let cmd = Command::new(view, Action::Grant { grant }, at);
-                    self.commit(actor, &cmd)?.context("permission denied")?;
-                    self.approvals.insert(key.clone(), (id, expires));
+                if let Some(grant) = grant {
+                    if grant.device != candidate.id
+                        || grant.name != candidate.name
+                        || grant.until > at + 90 * 86400 + 30
+                        || grant.until <= at
+                        || (grant.admin()
+                            && !(grant.projects.is_empty()
+                                && grant.nodes.is_empty()
+                                && grant.capabilities.is_none()))
+                        || (!grant.admin()
+                            && (grant.projects.is_empty()
+                                || grant.nodes.is_empty()
+                                || grant.capabilities.is_none()))
+                    {
+                        return Ok(Reply::Denied);
+                    }
+                    let cmd = Command::new(view, Action::Grant { grant: *grant }, at);
+                    if self.commit(actor, &cmd)?.is_none() {
+                        return Ok(Reply::Denied);
+                    }
+                    self.approvals
+                        .insert(key.clone(), (candidate.id, candidate.expires));
                 } else {
                     self.changed()?;
                 }

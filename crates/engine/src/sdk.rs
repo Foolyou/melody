@@ -453,19 +453,33 @@ impl Sdk {
         }
     }
     pub async fn authorize(&mut self, id: &str, role: Role, allow: bool) -> Result<()> {
+        let cache = self.current()?;
+        let mut matching = cache
+            .pending
+            .iter()
+            .filter(|c| c.id == id && c.expires > now());
+        let candidate = matching.next().context("not pending")?.clone();
+        ensure!(matching.next().is_none(), "ambiguous request");
+        let until = cache
+            .view
+            .grant(&self.id(), now())?
+            .until
+            .min(now() + 90 * 86400);
+        let grant = allow.then(|| candidate.grant(&cache.view, role, until));
+        self.respond(&candidate, grant).await
+    }
+    pub async fn respond(&mut self, candidate: &Candidate, grant: Option<Grant>) -> Result<()> {
         ensure!(
-            self.current()?
-                .pending
-                .iter()
-                .any(|r| r.id == id && r.expires > now()),
+            !candidate.request.is_empty()
+                && self.current()?.pending.contains(candidate)
+                && candidate.expires > now(),
             "not pending"
         );
         let reply = self
             .connection()?
-            .call(Request::Authorize {
-                id: id.into(),
-                role,
-                allow,
+            .call(Request::Admission {
+                candidate: candidate.clone(),
+                grant: grant.map(Box::new),
             })
             .await?;
         ensure!(
@@ -680,10 +694,7 @@ impl Sdk {
         let actor = self.id();
         let cache = self.book.spaces.get_mut(&key).context("unknown space")?;
         let grant = cache.view.grant(&actor, now())?;
-        ensure!(
-            grant.role != Role::Viewer || matches!(action, Action::Read { .. }),
-            "read only"
-        );
+        ensure!(action.allowed_by(grant), "outside grant");
         ensure!(action.may_queue(), "live confirmation required");
         let cmd = Command::new(&cache.view, action, now());
         let id = cmd.id.clone();
@@ -696,7 +707,10 @@ impl Sdk {
     }
     pub async fn execute(&mut self, action: Action) -> Result<Receipt> {
         ensure!(!self.connection()?.blocked(), "trust check failed");
-        self.current()?.view.grant(&self.id(), now())?;
+        ensure!(
+            action.allowed_by(self.current()?.view.grant(&self.id(), now())?),
+            "outside grant"
+        );
         let cmd = Command::new(&self.current()?.view, action, now());
         let key = self.book.selected.clone();
         let cache = self.book.spaces.get_mut(&key).unwrap();

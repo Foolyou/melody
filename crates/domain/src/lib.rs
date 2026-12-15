@@ -84,6 +84,8 @@ pub struct Grant {
     pub role: Role,
     pub projects: Set<String>,
     pub nodes: Set<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub capabilities: Option<Set<String>>,
     pub until: u64,
 }
 impl Grant {
@@ -94,6 +96,7 @@ impl Grant {
             role: Role::Owner,
             projects: Set::new(),
             nodes: Set::new(),
+            capabilities: None,
             until: u64::MAX,
         }
     }
@@ -109,11 +112,26 @@ impl Grant {
     pub fn allows(&self, s: &Session) -> bool {
         self.may_project(&s.project) && self.may_node(&s.node)
     }
+    pub fn permits(&self, capability: &str) -> bool {
+        self.admin()
+            || self
+                .capabilities
+                .as_ref()
+                .is_none_or(|caps| caps.contains(capability))
+    }
+    pub fn permits_all(&self, required: &Set<String>) -> bool {
+        required.iter().all(|cap| self.permits(cap))
+    }
     pub fn subset_of(&self, other: &Grant) -> bool {
         self.until <= other.until
             && (other.admin()
                 || (!self.admin()
                     && (other.role == Role::Operator || self.role == Role::Viewer)
+                    && (other.capabilities.is_none()
+                        || self
+                            .capabilities
+                            .as_ref()
+                            .is_some_and(|caps| other.permits_all(caps)))
                     && self.nodes.is_subset(&other.nodes)
                     && self.projects.is_subset(&other.projects)))
     }
@@ -385,6 +403,16 @@ impl View {
         );
         Ok(id)
     }
+    pub fn grantable(&self, nodes: &Set<String>) -> Set<String> {
+        let mut caps = Set::new();
+        for node in self.nodes.values().filter(|n| nodes.contains(&n.id)) {
+            caps.extend(node.capabilities.iter().cloned());
+            if !self.verifiers.contains_key(&node.id) {
+                caps.insert("codex".into());
+            }
+        }
+        caps
+    }
     pub fn for_device(&self, device: &str, now: u64) -> Result<Self> {
         let grant = self.grant(device, now)?;
         let mut out = self.clone();
@@ -392,17 +420,33 @@ impl View {
         out.nodes.retain(|k, _| grant.may_node(k));
         out.projects.retain(|k, _| grant.may_project(k));
         out.sessions.retain(|_, s| grant.allows(s));
-        out.verifiers.retain(|id, _| grant.may_node(id));
-        for permit in out.verifiers.values_mut() {
+        out.verifiers.retain(|id, permit| {
             permit.projects.retain(|k| grant.may_project(k));
-        }
+            permit
+                .checks
+                .retain(|check| grant.permits(check.capability()));
+            grant.may_node(id) && !permit.projects.is_empty() && !permit.checks.is_empty()
+        });
+        out.nodes.retain(|id, node| {
+            node.capabilities.retain(|c| grant.permits(c));
+            !self.verifiers.contains_key(id) || out.verifiers.contains_key(id)
+        });
+        out.sessions.retain(|_, session| {
+            out.nodes.contains_key(&session.node)
+                && session
+                    .current_job
+                    .as_ref()
+                    .and_then(|id| self.jobs.get(id))
+                    .is_none_or(|j| grant.permits_all(&j.required))
+        });
         if !grant.admin() {
             for project in out.projects.values_mut() {
                 project.directory.clear();
             }
         }
-        out.jobs
-            .retain(|_, job| out.sessions.contains_key(&job.session));
+        out.jobs.retain(|_, job| {
+            out.sessions.contains_key(&job.session) && grant.permits_all(&job.required)
+        });
         let jobs: Set<_> = out.jobs.keys().cloned().collect();
         for job in out.jobs.values_mut() {
             job.dependencies.retain(|key| jobs.contains(key));

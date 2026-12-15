@@ -119,6 +119,7 @@ fn visibility_and_delegation_are_bounded_by_each_grant() -> Result<()> {
         role: Role::Viewer,
         projects: Set::from([b.clone()]),
         nodes: Set::from(["one".into()]),
+        capabilities: Some(Set::from(["codex".into()])),
         until: 130,
     };
     run(&mut l, Action::Grant { grant: viewer })?;
@@ -153,6 +154,72 @@ fn visibility_and_delegation_are_bounded_by_each_grant() -> Result<()> {
     assert!(l.apply("desktop", &send, 101, true).is_err());
     Ok(())
 }
+#[test]
+fn capability_grants_limit_discovery_delegation_and_final_execution() -> Result<()> {
+    let (mut ledger, sid, project, other) = workspace();
+    let bot = ledger.view.bot("Lead", &project)?;
+    ledger.view.sessions.get_mut(&sid).unwrap().bot = Some(bot);
+    let grant = Grant {
+        device: "limited".into(),
+        name: "Test".into(),
+        role: Role::Operator,
+        projects: Set::from([project.clone()]),
+        nodes: Set::from(["one".into()]),
+        capabilities: Some(Set::from(["codex".into()])),
+        until: 160,
+    };
+    run(
+        &mut ledger,
+        Action::Grant {
+            grant: grant.clone(),
+        },
+    )?;
+    let filtered = ledger.view.for_device("limited", 101)?;
+    assert_eq!(
+        filtered.nodes["one"].capabilities,
+        Set::from(["codex".into()])
+    );
+    assert!(
+        ledger
+            .view
+            .select_node(&grant, &other, None, &Set::new(), 101)
+            .is_err()
+    );
+    assert!(
+        ledger
+            .view
+            .select_node(&grant, &project, Some("two"), &Set::new(), 101)
+            .is_err()
+    );
+    let mut step = Step {
+        project,
+        goal: "Test".into(),
+        required: Set::from(["lint".into()]),
+        bot: None,
+        node: Some("one".into()),
+        depends_on: vec![],
+    };
+    let plan = |step| Action::Plan {
+        parent: sid.clone(),
+        version: "sample".into(),
+        steps: vec![step],
+    };
+    let disallowed = Command::new(&filtered, plan(step.clone()), 101);
+    assert!(ledger.apply("limited", &disallowed, 101, true).is_err());
+    assert_eq!(ledger.view.sessions.len(), 1);
+    step.required.clear();
+    let allowed = Command::new(&filtered, plan(step), 101);
+    ledger.apply("limited", &allowed, 101, true)?;
+    let key = ledger.view.runnable("one", 101)[0].clone();
+    assert!(ledger.view.check_job(&ledger.view.jobs[&key], 101).is_ok());
+    assert!(ledger.view.check_job(&ledger.view.jobs[&key], 160).is_err());
+    ledger.view.devices.get_mut("limited").unwrap().capabilities = Some(Set::new());
+    assert!(ledger.view.check_job(&ledger.view.jobs[&key], 102).is_err());
+    assert!(ledger.view.runnable("one", 102).is_empty());
+    assert!(ledger.view.for_device("limited", 102)?.jobs.is_empty());
+    Ok(())
+}
+
 #[test]
 fn drafts_conflict_and_main_session_switch_is_explicit() -> Result<()> {
     let (mut l, sid, a, b) = workspace();
