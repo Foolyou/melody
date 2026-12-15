@@ -1,1 +1,2 @@
 packaging/android/runner.lock text eol=lf
+scripts/*.sh text eol=lf

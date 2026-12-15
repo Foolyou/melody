@@ -30,6 +30,7 @@ $env:CARGO_PROFILE_RUNNER_OPT_LEVEL = '1'
 $env:CARGO_PROFILE_RUNNER_CODEGEN_UNITS = '16'
 $env:CARGO_PROFILE_RUNNER_LTO = 'off'
 if ($Offline) { $env:CARGO_NET_OFFLINE = 'true' }
+& (Join-Path $PSScriptRoot 'build-crypto-android.ps1') -Target $target -Offline:$Offline
 $runner = Join-Path $root 'packaging/android/runner.lock'
 $dir = Join-Path $root 'apps/melody'
 $workspace = Join-Path $dir '.nsh/rust-describe'
