@@ -9,7 +9,7 @@ const patterns = [
   /(?:https?|wss?|ssh):\/\/[^\s/@]+:[^\s/@]+@/i,
   /[A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,}/i,
   /\b(?:10\.\d{1,3}|192\.168|172\.(?:1[6-9]|2\d|3[01]))\.\d{1,3}\.\d{1,3}\b(?!\.\d+)/,
-  /\bM1\s+\S{1,260}\s+[A-Za-z0-9_-]{80,}/,
+  /\bM[1-9]\d*\s+\S{1,260}\s+[A-Za-z0-9_-]{80,}/,
   /\bMR1-(?:[0-9A-F]-*){64}/i,
   /\b(?:authorization|proxy-authorization)(?:\s*:\s*|\s+)(?:bearer|basic)\s+\S{8,}/i,
   /(?:authorization|cookie|api[_-]?key|password)\s*[:=]\s*["'](?:bearer\s+)?[a-z0-9_.+=/-]{20,}["']/i

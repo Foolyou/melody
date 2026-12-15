@@ -68,7 +68,9 @@ test('gate rejects skipped, cancelled or missing required jobs', () => {
 
 test('pairing, recovery and authorization examples are withheld', () => {
   for (const host of ['sample.invalid:443','[::1]:443','localhost:443']) {
-    assert.equal(risky(['M1', host, 'z'.repeat(86)].join(' ')),true)
+    for (const marker of ['M1', 'M2', 'M12']) {
+      assert.equal(risky([marker, host, 'z'.repeat(86)].join(' ')),true)
+    }
   }
   for (const code of ['D'.repeat(64),Array(8).fill('BAD0C0DE').join('-')]) {
     assert.equal(risky('MR1-' + code),true)
