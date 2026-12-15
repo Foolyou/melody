@@ -164,6 +164,8 @@ struct Record {
 pub struct Ledger {
     pub view: View,
     history: Map<String, Record>,
+    #[serde(default)]
+    refusals: Map<String, u64>,
     pub pending: Map<String, Effect>,
 }
 impl Ledger {
@@ -171,7 +173,22 @@ impl Ledger {
         Self {
             view,
             history: Map::new(),
+            refusals: Map::new(),
             pending: Map::new(),
+        }
+    }
+    fn refusal_id(actor: &str, cmd: &str) -> String {
+        checksum(format!("{actor}/{cmd}").as_bytes())
+    }
+    pub fn refused(&self, actor: &str, cmd: &str) -> bool {
+        self.refusals.contains_key(&Self::refusal_id(actor, cmd))
+    }
+    pub fn refuse(&mut self, actor: &str, cmd: &str, at: u64) {
+        self.refusals.retain(|_, expires| *expires > at);
+        if cmd.len() == 22 && !self.history.contains_key(cmd) {
+            self.refusals
+                .entry(Self::refusal_id(actor, cmd))
+                .or_insert(at + 8 * 86400);
         }
     }
     pub fn receipt(&self, actor: &str, cmd: &str, at: u64) -> Result<Option<Receipt>> {
@@ -188,6 +205,7 @@ impl Ledger {
             "wrong space or request"
         );
         let grant = self.view.grant(actor, at)?.clone();
+        ensure!(!self.refused(actor, &cmd.id), "request previously rejected");
         let digest = checksum(&serde_json::to_vec(cmd)?);
         if let Some(prior) = self.history.get(&cmd.id) {
             ensure!(

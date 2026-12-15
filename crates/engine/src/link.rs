@@ -74,6 +74,11 @@ pub enum Request {
     },
     Execute(Command),
     Lookup(String),
+    Inspect {
+        command: String,
+        epoch: u64,
+        expires: u64,
+    },
     Checkpoint,
 }
 impl Request {
@@ -81,6 +86,7 @@ impl Request {
         match self {
             Self::Sync { .. }
             | Self::Lookup(_)
+            | Self::Inspect { .. }
             | Self::Worker(
                 WorkerRequest::Poll { .. }
                 | WorkerRequest::Report(_)
@@ -309,7 +315,25 @@ where
                     "invalid packet"
                 );
                 let mut reply = frame.response();
-                if packet.channel.is_empty() {
+                if packet.channel == "offline" {
+                    ensure!(
+                        packet.seq == 0 && packet.data.len() <= 512 * 1024,
+                        "bad offline envelope"
+                    );
+                    let (peer, bytes) = manager.open("offline/1", &packet.data)?;
+                    let command: Command = serde_json::from_slice(&bytes)?;
+                    ensure!(
+                        command.space == space && command.action.may_queue(),
+                        "invalid offline command"
+                    );
+                    reply.status = match handle(&peer.id(), Request::Execute(command)) {
+                        Ok(
+                            Reply::Recorded(_) | Reply::Denied | Reply::Conflict | Reply::Expired,
+                        ) => 204,
+                        _ => 503,
+                    };
+                    return Ok(reply);
+                } else if packet.channel.is_empty() {
                     ensure!(
                         packet.seq == 0 && packet.data.len() < 32768,
                         "invalid hello"
@@ -511,6 +535,38 @@ impl Client {
         self.switch(Route::Server, socket);
         Ok(())
     }
+    pub(crate) async fn mailbox(&mut self) -> Result<Channel> {
+        ensure!(!self.blocked, "trust check failed");
+        let endpoint = self.link.server.as_ref().context("no Server configured")?;
+        let connection = Channel::connect(endpoint, self.mode).await;
+        if let Err(e) = &connection
+            && trust_error(e)
+        {
+            self.fail(e);
+        }
+        connection
+    }
+    pub(crate) fn mail(&self, command: &Command) -> Result<Frame> {
+        ensure!(
+            !self.blocked && command.space == self.link.space && command.action.may_queue(),
+            "live confirmation required"
+        );
+        let raw = Zeroizing::new(serde_json::to_vec(command)?);
+        let packet = Packet {
+            version: VERSION,
+            channel: "offline".into(),
+            seq: 0,
+            data: self
+                .device
+                .seal(self.link.peer.encryption_key(), "offline/1", &raw)?,
+        };
+        ensure!(packet.data.len() <= 512 * 1024, "offline request too large");
+        Ok(Frame::post(
+            &self.link.mailbox,
+            packet.encode_to_vec(),
+            command.expires,
+        ))
+    }
     async fn transmit(&mut self, packet: Packet) -> Result<Vec<u8>> {
         let data = packet.encode_to_vec();
         let mut frame = Frame::new(Op::Direct, "");
@@ -602,7 +658,10 @@ impl Client {
         Ok(())
     }
     pub async fn call(&mut self, request: Request) -> Result<Reply> {
-        let read = matches!(request, Request::Sync { .. } | Request::Lookup(_));
+        let read = matches!(
+            request,
+            Request::Sync { .. } | Request::Lookup(_) | Request::Inspect { .. }
+        );
         let mut attempted = false;
         loop {
             if let Err(error) = self.prepare().await {
@@ -671,11 +730,12 @@ pub async fn relay_service(endpoint: &Endpoint, route: &str, svc: Service) -> Re
         if frame.id == digest(&frame.data) {
             let mut direct = Frame::new(Op::Direct, "");
             direct.data.clone_from(&frame.data);
-            if let Ok(reply) = svc.dispatch(direct).await
-                && reply.status == 200
-            {
-                conn.send(Frame::post(&frame.id, reply.data, now() + 60))
-                    .await?;
+            if let Ok(reply) = svc.dispatch(direct).await {
+                ensure!(reply.status != 503, "delivery not persisted");
+                if reply.status == 200 {
+                    conn.send(Frame::post(&frame.id, reply.data, now() + 60))
+                        .await?;
+                }
             }
         }
         conn.send(frame.ack()).await?;

@@ -41,6 +41,7 @@ pub struct Queued {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Delivery {
     Local,
+    Staged,
     Unconfirmed,
     Rejected,
 }
@@ -442,7 +443,11 @@ impl Sdk {
         let key = self.book.selected.clone();
         let actor = self.id();
         let cache = self.book.spaces.get_mut(&key).context("unknown space")?;
-        cache.view.grant(&actor, now())?;
+        let grant = cache.view.grant(&actor, now())?;
+        ensure!(
+            grant.role != Role::Viewer || matches!(action, Action::Read { .. }),
+            "read only"
+        );
         ensure!(action.may_queue(), "live confirmation required");
         let cmd = Command::new(&cache.view, action, now());
         let id = cmd.id.clone();
@@ -454,6 +459,8 @@ impl Sdk {
         Ok(id)
     }
     pub async fn execute(&mut self, action: Action) -> Result<Receipt> {
+        ensure!(!self.connection()?.blocked(), "trust check failed");
+        self.current()?.view.grant(&self.id(), now())?;
         let cmd = Command::new(&self.current()?.view, action, now());
         let key = self.book.selected.clone();
         let cache = self.book.spaces.get_mut(&key).unwrap();
@@ -495,47 +502,110 @@ impl Sdk {
             anyhow::bail!("operation rejected; refresh before retry")
         }
     }
+    pub fn dismiss_rejections(&mut self) -> Result<()> {
+        let key = self.book.selected.clone();
+        let cache = self.book.spaces.get_mut(&key).context("unknown space")?;
+        cache.outbox.retain(|q| q.status != Delivery::Rejected);
+        self.store.set(&cached(&key), cache)
+    }
+    pub async fn stage_pending(&mut self) -> Result<usize> {
+        let key = self.book.selected.clone();
+        let actor = self.id();
+        let client = self.clients.get_mut(&key).context("unavailable")?;
+        let cache = self.book.spaces.get_mut(&key).context("unknown space")?;
+        cache.view.grant(&actor, now())?;
+        let mut channel = None;
+        let mut count = 0;
+        for index in 0..cache.outbox.len() {
+            let item = &cache.outbox[index];
+            if item.status != Delivery::Local {
+                continue;
+            }
+            if item.cmd.expires <= now() || item.cmd.epoch != cache.view.epoch {
+                cache.outbox[index].status = Delivery::Rejected;
+                self.store.set(&cached(&key), cache)?;
+                continue;
+            }
+            if client.link.server.is_none() {
+                break;
+            }
+            if channel.is_none() {
+                channel = Some(client.mailbox().await?);
+            }
+            let message = client.mail(&item.cmd)?;
+            let expected = message.id.clone();
+            cache.outbox[index].status = Delivery::Unconfirmed;
+            self.store.set(&cached(&key), cache)?;
+            let result = channel.as_mut().context("offline")?.send(message).await?;
+            ensure!(
+                result.status == 202 && result.id == expected,
+                "unconfirmed or rejected response"
+            );
+            cache.outbox[index].status = Delivery::Staged;
+            self.store.set(&cached(&key), cache)?;
+            count += 1;
+        }
+        Ok(count)
+    }
     pub async fn reconcile(&mut self) -> Result<usize> {
         let key = self.book.selected.clone();
         let pending = self.current()?.outbox.clone();
         let mut count = 0;
         for item in pending {
             let id = item.cmd.id.clone();
+            let expired = item.cmd.expires <= now() || item.cmd.epoch != self.current()?.view.epoch;
             match item.status {
                 Delivery::Rejected => continue,
-                Delivery::Unconfirmed => {
-                    if let Reply::Recorded(r) =
-                        self.connection()?.call(Request::Lookup(id.clone())).await?
-                        && r.command == id
-                    {
-                        self.book
-                            .spaces
-                            .get_mut(&key)
-                            .unwrap()
-                            .outbox
-                            .retain(|q| q.cmd.id != id);
-                        count += 1;
+                Delivery::Unconfirmed | Delivery::Staged => {
+                    let answer = self
+                        .connection()?
+                        .call(Request::Inspect {
+                            command: id.clone(),
+                            epoch: item.cmd.epoch,
+                            expires: item.cmd.expires,
+                        })
+                        .await?;
+                    match answer {
+                        Reply::Recorded(r) if r.command == id => {
+                            let cache = self.book.spaces.get_mut(&key).unwrap();
+                            cache.outbox.retain(|q| q.cmd.id != id);
+                            self.store.set(&cached(&key), cache)?;
+                            count += 1;
+                            continue;
+                        }
+                        Reply::Conflict | Reply::Expired => {}
+                        Reply::Missing => continue,
+                        Reply::Denied => anyhow::bail!("device authorization unavailable"),
+                        _ => anyhow::bail!("wrong receipt"),
                     }
                 }
-                Delivery::Local => {
-                    if item.cmd.expires <= now() || item.cmd.epoch != self.current()?.view.epoch {
-                        self.book
-                            .spaces
-                            .get_mut(&key)
-                            .unwrap()
+                Delivery::Local if !expired => {
+                    let result = self.dispatch(&key, item.cmd).await;
+                    if let Err(err) = result {
+                        if !self
+                            .current()?
                             .outbox
-                            .iter_mut()
-                            .find(|q| q.cmd.id == id)
-                            .unwrap()
-                            .status = Delivery::Rejected;
+                            .iter()
+                            .any(|q| q.cmd.id == id && q.status == Delivery::Rejected)
+                        {
+                            return Err(err);
+                        }
                     } else {
-                        self.dispatch(&key, item.cmd).await?;
                         count += 1;
                     }
+                    continue;
                 }
+                Delivery::Local => {}
             }
+            let cache = self.book.spaces.get_mut(&key).unwrap();
+            cache
+                .outbox
+                .iter_mut()
+                .find(|q| q.cmd.id == id)
+                .context("missing command")?
+                .status = Delivery::Rejected;
+            self.store.set(&cached(&key), cache)?;
         }
-        self.persist()?;
         Ok(count)
     }
     pub async fn configure_backup(&mut self, recovery: &Recovery) -> Result<String> {

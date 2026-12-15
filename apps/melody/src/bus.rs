@@ -2,7 +2,7 @@ use anyhow::{Context, Result, ensure};
 use melody_engine::{
     domain::{Action, Role, View},
     link::{Candidate, Invitation},
-    sdk::{Edit, Sdk},
+    sdk::{Delivery, Edit, Sdk},
     store::Store,
     transport::now,
 };
@@ -32,6 +32,7 @@ pub enum Event {
     ClearInvite,
     Choose(String),
     Retry,
+    DismissRejected,
     Submit(Action),
     Draft(String, Edit),
     Load(String),
@@ -69,7 +70,11 @@ pub struct Snapshot {
     pub server: bool,
     #[cfg(windows)]
     pub manager: bool,
-    pub outbox: usize,
+    pub local_pending: usize,
+    pub staged: usize,
+    pub uncertain: usize,
+    pub rejected: usize,
+    pub trust_failure: bool,
     pub local: BTreeMap<String, Edit>,
     pub loaded: Option<(String, String)>,
     pub sent: Option<(String, String, String)>,
@@ -154,7 +159,9 @@ impl Bus {
                             let changed = match result {
                                 Ok(v) => v,
                                 Err(err) => {
+                                    let invalid = melody_engine::link::trust_error(&err);
                                     let status = match err.to_string().as_str() {
+                                        _ if invalid => "身份或记录异常，已阻断 · Trust check failed",
                                         "incorrect password or damaged database"
                                         | "unlock required" => {
                                             "请检查主密码和本机数据 · Check password"
@@ -195,7 +202,8 @@ impl Bus {
                                     };
                                     let changed = task.ui.state != status || task.ui.online;
                                     task.ui.state = status;
-                                    if refresh {
+                                    if invalid { task.ui.trust_failure = true; }
+                                    if refresh || invalid {
                                         task.ui.online = false;
                                     }
                                     changed
@@ -260,6 +268,7 @@ struct Worker {
     #[cfg(windows)]
     last_check: u64,
     slow_tick: u64,
+    last_delivery: u64,
     due: BTreeMap<String, std::time::Instant>,
 }
 impl Worker {
@@ -275,6 +284,7 @@ impl Worker {
             #[cfg(windows)]
             last_check: 0,
             slow_tick: 0,
+            last_delivery: 0,
             due: BTreeMap::new(),
         }
     }
@@ -304,7 +314,15 @@ impl Worker {
                 self.ui.view = Some(Arc::new(c.view.clone()));
                 self.ui.pending = c.pending.clone();
                 self.ui.synced = c.last_verified;
-                self.ui.outbox = c.outbox.len();
+                let count = |kind| c.outbox.iter().filter(|q| q.status == kind).count();
+                self.ui.local_pending = count(Delivery::Local);
+                self.ui.staged = count(Delivery::Staged);
+                self.ui.uncertain = count(Delivery::Unconfirmed);
+                self.ui.rejected = count(Delivery::Rejected);
+                self.ui
+                    .local
+                    .retain(|id, _| c.view.sessions.contains_key(id));
+                self.due.retain(|id, _| c.view.sessions.contains_key(id));
             } else {
                 self.ui.view = None;
                 self.ui.pending.clear();
@@ -445,6 +463,8 @@ impl Worker {
                 self.ui.loaded = None;
                 self.due.clear();
                 self.ui.online = false;
+                self.ui.trust_failure = false;
+                self.last_delivery = 0;
                 self.ui.created = None;
                 self.ui.sent = None;
             }
@@ -475,6 +495,7 @@ impl Worker {
                     self.ui.created = created;
                 }
                 if local {
+                    self.last_delivery = 0;
                     self.ui.state = "仅在本机排队 · Queued locally";
                 } else {
                     self.ui.state = if ack_read {
@@ -502,7 +523,12 @@ impl Worker {
                 self.ui.local.insert(sid, edit);
                 changed = false;
             }
+            Event::DismissRejected => {
+                sdk.dismiss_rejections()?;
+                self.ui.state = "";
+            }
             Event::Retry => {
+                self.ui.trust_failure = false;
                 sdk.connection()?.disconnect();
                 sdk.sync(true).await?;
                 sdk.reconcile().await?;
@@ -534,15 +560,48 @@ impl Worker {
                     changed = true;
                 }
                 if sdk.current().is_ok() {
+                    if self.ui.trust_failure {
+                        return Ok(changed);
+                    }
                     let live_before = self.ui.online;
+                    let before = sdk.route();
+                    let review = now() >= self.last_delivery.saturating_add(4);
+                    let ready = |sdk: &Sdk, status: Delivery| {
+                        sdk.current()
+                            .is_ok_and(|c| c.outbox.iter().any(|q| q.status == status))
+                    };
+                    if !live_before && review && ready(sdk, Delivery::Local) {
+                        self.last_delivery = now();
+                        match sdk.stage_pending().await {
+                            Ok(n) if n > 0 => {
+                                self.ui.state = "Server 已暂存，等待执行端确认 · Staged";
+                                return Ok(true);
+                            }
+                            Err(err) if melody_engine::link::trust_error(&err) => return Err(err),
+                            _ => {}
+                        }
+                    }
                     changed |= sdk.sync(false).await?;
+                    changed |= before != sdk.route();
                     if !live_before {
                         self.ui.online = true;
                         self.ui.state = "";
                         changed = true;
-                        if !sdk.current()?.outbox.is_empty() {
-                            sdk.reconcile().await?;
+                    }
+                    if (!live_before || review)
+                        && sdk
+                            .current()?
+                            .outbox
+                            .iter()
+                            .any(|q| q.status != Delivery::Rejected)
+                    {
+                        self.last_delivery = now();
+                        let reconciled = sdk.reconcile().await?;
+                        if reconciled > 0 {
+                            self.ui.state = "执行端已签收 · Accepted";
+                            sdk.sync(false).await?;
                         }
+                        changed = true;
                     }
                     if let Some(sid) = self
                         .due

@@ -229,7 +229,13 @@ fn tabs(a: Ui) -> View {
         .child(link(a.t("搜索", "Find"), move || a.go(Page::Find)))
 }
 fn connection(a: Ui, s: &Snapshot) -> View {
-    let line = if s.online {
+    let line = if s.trust_failure {
+        a.t(
+            "身份校验未通过。请核对可信设备后再连接。",
+            "Identity check failed. Verify the trusted device before retrying.",
+        )
+        .into()
+    } else if s.online {
         format!("{}  ·  {}", a.t("已连接", "Connected"), s.route)
     } else if s.synced == 0 {
         a.t("正在核对连接与待办…", "Checking for updates…").into()
@@ -241,17 +247,35 @@ fn connection(a: Ui, s: &Snapshot) -> View {
         )
     };
     let mut v = view().gap_1().child(help(line));
-    if !s.online && s.synced != 0 {
+    if !s.online && (s.synced != 0 || s.trust_failure) {
         v = v.child(button(a.t("重新连接", "Reconnect"), false, move || {
             a.send(Event::Retry)
         }))
     }
-    if s.outbox > 0 {
-        v = v.child(sub(format!(
-            "{}  ·  {}",
-            a.t("待核对操作", "Unresolved"),
-            s.outbox
-        )));
+    for (count, label) in [
+        (s.local_pending, a.t("仅本机排队", "Queued locally")),
+        (
+            s.staged,
+            a.t("Server 已暂存，等待执行端签收", "Staged · awaiting Manager"),
+        ),
+        (
+            s.uncertain,
+            a.t(
+                "结果待核对，不会自动重发",
+                "Awaiting confirmation · no automatic resend",
+            ),
+        ),
+        (s.rejected, a.t("已拒绝或过期", "Rejected or expired")),
+    ] {
+        if count > 0 {
+            v = v.child(sub(format!("{label}  ·  {count}")));
+        }
+    }
+    if s.rejected > 0 {
+        v = v.child(link(
+            a.t("清除拒绝记录", "Dismiss rejected"),
+            move || a.send(Event::DismissRejected),
+        ));
     }
     v
 }
@@ -278,7 +302,11 @@ fn inbox(a: Ui, s: Arc<Snapshot>) -> View {
                 move || a.go(Page::Manage),
             ));
         }
-        if waiting.is_empty() && s.pending.is_empty() && s.online {
+        if waiting.is_empty()
+            && s.pending.is_empty()
+            && s.online
+            && s.uncertain + s.local_pending + s.rejected + s.staged == 0
+        {
             content = content.child(
                 panel()
                     .child(sub(a.t("当前工作区没有待办", "Nothing pending here")))

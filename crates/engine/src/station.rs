@@ -272,11 +272,18 @@ impl Station {
             }
         }))
     }
-    fn commit(&mut self, actor: &str, cmd: &Command) -> Result<Receipt> {
+    fn commit(&mut self, actor: &str, cmd: &Command) -> Result<Option<Receipt>> {
         let mut next = self.ledger.clone();
-        let receipt = next.apply(actor, cmd, now(), self.online)?;
+        let at = now();
+        let Ok(receipt) = next.apply(actor, cmd, at, self.online) else {
+            if !self.ledger.refused(actor, &cmd.id) {
+                self.ledger.refuse(actor, &cmd.id, at);
+                self.save()?;
+            }
+            return Ok(None);
+        };
         if next.view.revision == self.ledger.view.revision {
-            return Ok(receipt);
+            return Ok(Some(receipt));
         }
         let event = Event {
             revision: receipt.version,
@@ -295,7 +302,7 @@ impl Station {
             self.invites.clear();
             self.approvals.clear();
         }
-        Ok(receipt)
+        Ok(Some(receipt))
     }
     fn worker(&mut self, actor: &str, request: WorkerRequest, at: u64) -> Result<Reply> {
         let Some(_) = self
@@ -482,7 +489,7 @@ impl Station {
                         until: at + 90 * 86400,
                     };
                     let cmd = Command::new(view, Action::Grant { grant }, at);
-                    self.commit(actor, &cmd)?;
+                    self.commit(actor, &cmd)?.context("permission denied")?;
                     self.approvals.insert(key.clone(), (id, expires));
                 } else {
                     self.changed()?;
@@ -510,19 +517,38 @@ impl Station {
                     pending,
                 })
             }
-            Request::Lookup(key) => Ok(self
-                .ledger
-                .receipt(actor, &key, at)?
-                .map(Reply::Recorded)
-                .unwrap_or(Reply::Missing)),
+            Request::Inspect {
+                command,
+                epoch,
+                expires,
+            } => {
+                if let Some(receipt) = self.ledger.receipt(actor, &command, at)? {
+                    return Ok(Reply::Recorded(receipt));
+                }
+                if self.ledger.refused(actor, &command) {
+                    return Ok(Reply::Conflict);
+                }
+                if (expires <= at || view.epoch != epoch) && at < expires.saturating_add(604800) {
+                    return Ok(Reply::Expired);
+                }
+                Ok(Reply::Missing)
+            }
+            Request::Lookup(key) => Ok(if self.ledger.refused(actor, &key) {
+                Reply::Conflict
+            } else {
+                self.ledger
+                    .receipt(actor, &key, at)?
+                    .map(Reply::Recorded)
+                    .unwrap_or(Reply::Missing)
+            }),
             Request::Execute(cmd) => {
                 if matches!(cmd.action, Action::Grant { .. }) {
                     return Ok(Reply::Denied);
                 }
-                Ok(match self.commit(actor, &cmd) {
-                    Ok(r) => Reply::Recorded(r),
-                    Err(_) => Reply::Conflict,
-                })
+                Ok(self
+                    .commit(actor, &cmd)?
+                    .map(Reply::Recorded)
+                    .unwrap_or(Reply::Conflict))
             }
             Request::Checkpoint => {
                 if !g.admin() || !self.online {
