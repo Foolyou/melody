@@ -450,7 +450,11 @@ async fn real(shared: Shared, j: &Job, mut commands: Controls) -> Result<()> {
                 "原线程仍由其他客户端持有，消息未发出。请在原客户端继续，或释放后重试。 · Original thread in use. Message not sent.", None, now())
             });
         }
-        Err(error) => return Err(error),
+        Err(_) => {
+            return update(&shared, |v| {
+                v.transition(&j.id, State::Blocked, "无法核对原线程或项目隔离，消息未发送。请检查 Codex 和 Windows MXC。 · Thread or project sandbox unverified. Message not sent.", None, now())
+            });
+        }
     };
     update(&shared, |view| start_job(view, j, thread.clone(), None))?;
     let turn = c.run(&thread, &prompt).await?;
@@ -546,8 +550,7 @@ async fn real(shared: Shared, j: &Job, mut commands: Controls) -> Result<()> {
                             continue;
                         }
                         let key=p["itemId"].as_str().context("missing runtime item")?;
-                        let in_scope=p["cwd"].as_str().is_some_and(|value|std::fs::canonicalize(value).is_ok_and(|path|path.starts_with(&dir)));
-                        if !in_scope || p["networkApprovalContext"].is_object(){
+                        if !crate::codex::command_in_scope(p,&dir){
                             c.reply(request,json!({"decision":"decline"})).await?;
                             update(&shared,|v|{v.sessions.get_mut(&j.session).unwrap().add(Author::System,"超出项目范围，已拒绝 · Outside project".into(),"manager",now());Ok(())})?;
                             continue;
