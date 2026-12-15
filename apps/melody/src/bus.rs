@@ -215,6 +215,13 @@ impl Bus {
             cancel,
         }))
     }
+    #[cfg(all(test, windows))]
+    pub fn preview_update(&self, f: impl FnOnce(&mut Snapshot)) {
+        let mut frames = self.view.lock().unwrap();
+        let frame = Arc::make_mut(frames.get_mut(&0).unwrap());
+        f(frame);
+        frame.revision += 1;
+    }
     pub fn init(base: PathBuf) -> &'static Self {
         static INSTANCE: OnceLock<Bus> = OnceLock::new();
         INSTANCE.get_or_init(|| {

@@ -208,11 +208,12 @@ fn restore(a: Ui, mut pane: Pane) {
     a.timeline.set(pane.timeline);
     a.tabs.set(pane.tabs);
     a.positions.set(pane.positions.into_iter().collect());
-    if let Some(item) = pane.active {
-        if let Some(other) = pane.split.as_ref().and_then(Destination::session_id) {
-            a.split.set(other.to_owned());
-        }
-        a.navigate(item, false);
+    if let Some(target) = pane.active {
+        a.apply_navigation(Navigation {
+            target,
+            read: false,
+            split: pane.split,
+        });
     }
 }
 

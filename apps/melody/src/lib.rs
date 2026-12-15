@@ -63,6 +63,12 @@ fn permitted(state: &Snapshot, target: &Destination) -> bool {
             }
     })
 }
+#[derive(Clone, PartialEq, Eq)]
+struct Navigation {
+    target: Destination,
+    read: bool,
+    split: Option<Destination>,
+}
 #[derive(Clone, Copy)]
 struct Ui {
     bus: &'static Bus,
@@ -79,7 +85,7 @@ struct Ui {
     zh: Signal<bool>,
     selected: Signal<String>,
     tabs: Signal<Vec<Destination>>,
-    pending: Signal<Option<(Destination, bool)>>,
+    pending: Signal<Option<Navigation>>,
     timeline: Signal<bool>,
     split: Signal<String>,
     side: Signal<f32>,
@@ -145,26 +151,59 @@ impl Ui {
         self.navigate(target, true);
     }
     fn navigate(self, target: Destination, read: bool) {
+        self.apply_navigation(Navigation {
+            target,
+            read,
+            split: None,
+        });
+    }
+    fn apply_navigation(self, navigation: Navigation) {
+        let Navigation {
+            target,
+            read,
+            split,
+        } = navigation;
         if !self.status.with_untracked(|s| permitted(s, &target)) {
             return;
         }
-        if self
+        if !self
             .status
             .with_untracked(|s| s.view.as_ref().is_some_and(|v| v.id == target.space))
         {
-            self.pending.set(None);
-            match target.focus {
-                TabFocus::Manage => self.go(Page::Manage),
-                TabFocus::Project(ref id) => {
-                    self.go(Page::Project);
-                    self.project.set(id.clone());
-                    self.remember(target);
-                }
-                TabFocus::Session(id) => self.show_session(&id, read),
+            let space = target.space.clone();
+            self.pending.set(Some(Navigation {
+                target,
+                read,
+                split,
+            }));
+            self.send(Event::Choose(space));
+            return;
+        }
+        self.pending.set(None);
+        match target.focus {
+            TabFocus::Manage => self.go(Page::Manage),
+            TabFocus::Project(ref id) => {
+                self.go(Page::Project);
+                self.project.set(id.clone());
+                self.remember(target);
             }
-        } else {
-            self.pending.set(Some((target.clone(), read)));
-            self.send(Event::Choose(target.space));
+            TabFocus::Session(id) => {
+                self.show_session(&id, read);
+                if let Some(other) = split
+                    && other.space == target.space
+                    && let Some(right) = other.session_id()
+                    && right != id
+                    && self.selected.get_untracked() == id
+                    && self.status.with_untracked(|s| {
+                        permitted(s, &other)
+                            && s.view
+                                .as_ref()
+                                .is_some_and(|v| v.sessions.contains_key(right))
+                    })
+                {
+                    self.split.set(right.to_owned());
+                }
+            }
         }
     }
     fn remember(self, key: Destination) {
@@ -331,11 +370,15 @@ impl Ui {
         if (!next.unlocked && last.unlocked) || switched {
             self.erase();
         }
-        if switched && let Some((target, read)) = self.pending.get_untracked() {
+        if switched && let Some(navigation) = self.pending.get_untracked() {
             self.pending.set(None);
-            if next.view.as_ref().is_some_and(|v| v.id == target.space) {
+            if next
+                .view
+                .as_ref()
+                .is_some_and(|v| v.id == navigation.target.space)
+            {
                 self.status.set(next);
-                self.navigate(target, read);
+                self.apply_navigation(navigation);
                 return;
             }
         }

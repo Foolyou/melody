@@ -217,3 +217,82 @@ fn review_keeps_private_notes_and_only_selected_projects() -> Result<(), String>
     app.wait_for_gone(note, Duration::from_secs(1))?;
     Ok(())
 }
+
+#[component]
+fn RestoreAcrossSpaces() -> impl IntoElement {
+    let mut start = screen_data();
+    let mut next = screen_data();
+    let other = next.view.take().unwrap();
+    next.spaces[0].label = "Second".into();
+    start.spaces.extend(next.spaces);
+    let bus = Bus::preview(start);
+    managed(
+        app_window()
+            .id("main")
+            .title("Melody")
+            .default_size(size(px(1260.), px(800.)))
+            .content(move || {
+                for (shortcut, revoke) in [("ctrl+r", false), ("ctrl+t", true)] {
+                    let other = other.clone();
+                    on_key(shortcut, move |_| {
+                        let key = |title: &str| {
+                            let session =
+                                other.sessions.values().find(|s| s.title == title).unwrap();
+                            Destination::session(&other.id, &session.id)
+                        };
+                        let mut pane = Pane::new(0);
+                        pane.tabs = vec![key("Alto"), key("Bass")];
+                        pane.active = Some(key("Alto"));
+                        pane.split = Some(key("Bass"));
+                        restore(member(0).unwrap().ui, pane);
+                        bus.preview_update(|state| {
+                            let mut current = other.clone();
+                            if revoke {
+                                let right = key("Bass").session_id().unwrap().to_owned();
+                                state
+                                    .spaces
+                                    .iter_mut()
+                                    .find(|s| s.id == other.id)
+                                    .unwrap()
+                                    .titles
+                                    .remove(&right);
+                                Arc::make_mut(&mut current).sessions.remove(&right);
+                            }
+                            state.view = Some(current);
+                        });
+                    });
+                }
+                surface_on(bus, 0)
+            }),
+    )
+}
+
+fn delayed_workspace() -> Result<Headless, String> {
+    let mut config = EngineConfig::new(Root::of::<RestoreAcrossSpaces>());
+    config.viewport = size(px(1260.), px(800.));
+    config.environment.os = Os::Windows;
+    config.environment.idiom = Idiom::Desktop;
+    let mut app = Headless::start(config).map_err(|e| e.to_string())?;
+    app.wait_for("Rehearsal")?;
+    Ok(app)
+}
+
+#[test]
+fn revoked_secondary_session_stays_closed_after_changing_space() -> Result<(), String> {
+    let mut app = delayed_workspace()?;
+    app.press_key("ctrl+t")?;
+    app.wait_for("Alto 第 199 段")?;
+    app.wait_for_gone("Open in main pane", Duration::from_millis(200))?;
+    app.wait_for_gone("Bass 第 199 段", Duration::from_millis(200))?;
+    Ok(())
+}
+
+#[test]
+fn restore_split_after_changing_space() -> Result<(), String> {
+    let mut app = delayed_workspace()?;
+    app.press_key("ctrl+r")?;
+    app.wait_for("Alto 第 199 段")?;
+    app.wait_for("Open in main pane")?;
+    app.wait_for("Bass 第 199 段")?;
+    Ok(())
+}
