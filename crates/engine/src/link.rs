@@ -135,6 +135,7 @@ pub enum Reply {
     Ok,
     Unchanged,
     Transfer(Transfer),
+    Live(Box<crate::replica::live::Signed>),
     Page(String),
     Recorded(Receipt),
     Missing,

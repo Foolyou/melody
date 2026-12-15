@@ -10,6 +10,8 @@ use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap as Map, BTreeSet as Set};
 use zeroize::Zeroizing;
 
+pub mod live;
+
 const PAGE: usize = 384 * 1024;
 const MAX_BYTES: usize = 128 * 1024 * 1024;
 const VALIDITY: u64 = 180;
@@ -22,6 +24,8 @@ pub struct Probe {
     pub from: u64,
     pub previous: String,
     pub challenge: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub live: Option<Vec<live::Cursor>>,
 }
 impl Probe {
     pub fn start(from: u64) -> Self {
@@ -31,6 +35,7 @@ impl Probe {
             from,
             previous: String::new(),
             challenge: id(),
+            live: None,
         }
     }
 }
@@ -216,6 +221,7 @@ struct Pages {
 }
 #[derive(Default)]
 pub(crate) struct Publisher {
+    pub(crate) streams: live::Streams,
     indexes: Map<String, Index>,
     pages: Map<String, Pages>,
 }
@@ -241,8 +247,10 @@ impl Publisher {
             .retain(|_, p| p.epoch == view.epoch && p.expires > at);
         self.indexes.retain(|_, i| i.epoch == view.epoch);
         let old = self.indexes.get(actor).filter(|i| i.matches(&probe));
-        if probe.since == view.revision && old.is_some() {
-            return Ok(Reply::Unchanged);
+        if probe.since == view.revision
+            && let Some(current) = old
+        {
+            return self.preview(view, actor, &probe, current, signer, at);
         }
         let mut projection = view.for_device(actor, at)?;
         projection.trim_cache(probe.from);
@@ -316,6 +324,7 @@ pub(crate) struct Verified {
     pub root: String,
 }
 pub(crate) enum Update {
+    Live(Box<live::Batch>),
     Revoked,
     Unchanged,
     Received(Box<Verified>),
@@ -412,6 +421,7 @@ impl Statement {
 }
 
 pub(crate) enum Packet {
+    Live(Box<live::Batch>),
     Revoked,
     Unchanged,
     Snapshot(Box<SignedBytes>),
@@ -424,6 +434,7 @@ impl Packet {
     pub(crate) fn open(self, old: Option<&View>) -> Result<Update> {
         match self {
             Self::Revoked => Ok(Update::Revoked),
+            Self::Live(data) => Ok(Update::Live(data)),
             Self::Unchanged if old.is_some() => Ok(Update::Unchanged),
             Self::Unchanged => anyhow::bail!("untrusted checkpoint"),
             Self::Snapshot(data) => {
@@ -458,6 +469,13 @@ impl Client {
                 return Ok(Packet::Unchanged);
             }
             Reply::Denied => return Ok(Packet::Revoked),
+            Reply::Live(signed) => {
+                return Ok(Packet::Live(
+                    signed
+                        .verify(&probe, &self.link.peer, &self.link.space, actor, now())
+                        .context("untrusted checkpoint")?,
+                ));
+            }
             Reply::Transfer(t) => t,
             _ => anyhow::bail!("untrusted checkpoint"),
         };

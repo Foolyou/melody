@@ -93,6 +93,8 @@ pub struct Snapshot {
     pub state: &'static str,
     pub route: String,
     pub view: Option<Arc<View>>,
+    rendered_from: u64,
+    pub previews: Arc<BTreeMap<String, melody_engine::domain::Message>>,
     pub spaces: Vec<Space>,
     pub device: String,
     pub invite: Option<(Zeroizing<String>, u64)>,
@@ -126,6 +128,22 @@ fn checksum_label(id: &str) -> String {
         .collect()
 }
 impl Snapshot {
+    pub fn message_count(&self, sid: &str) -> usize {
+        self.view
+            .as_ref()
+            .and_then(|v| v.sessions.get(sid))
+            .map_or(0, |s| {
+                s.messages.len() + usize::from(self.previews.contains_key(sid))
+            })
+    }
+    pub fn message(&self, sid: &str, index: usize) -> Option<&melody_engine::domain::Message> {
+        let session = self.view.as_ref()?.sessions.get(sid)?;
+        if index == session.messages.len() {
+            self.previews.get(sid)
+        } else {
+            session.messages.get(index)
+        }
+    }
     pub fn label(&self, id: &str) -> String {
         self.spaces
             .iter()
@@ -755,32 +773,47 @@ impl Worker {
                 })
                 .collect();
             if let Ok(c) = sdk.current() {
-                let mut display = c.view.clone();
-                self.ui.partial = c.history_from > 0;
-                self.earlier = self
-                    .earlier
-                    .take()
-                    .filter(|v| v.id == display.id && v.epoch == display.epoch && self.ui.partial);
-                if let Some(history) = &mut self.earlier {
-                    history
-                        .sessions
-                        .retain(|id, _| display.sessions.contains_key(id));
-                    for (key, s) in &mut display.sessions {
-                        if let Some(older) = history.sessions.get(key) {
-                            let first = s.messages.first().map_or(u64::MAX, |m| m.seq);
-                            let mut stored: Vec<_> = older
-                                .messages
-                                .iter()
-                                .filter(|m| m.time < c.history_from && m.seq < first)
-                                .cloned()
-                                .collect();
-                            stored.append(&mut s.messages);
-                            s.messages = stored;
+                self.ui.previews = if self.ui.online && !self.ui.trust_failure {
+                    Arc::new(c.previews())
+                } else {
+                    Default::default()
+                };
+                let partial = c.history_from > 0 && self.earlier.is_none();
+                if self.ui.rendered_from != c.history_from
+                    || self.ui.partial != partial
+                    || self.ui.view.as_ref().is_none_or(|v| {
+                        v.id != c.view.id
+                            || v.epoch != c.view.epoch
+                            || v.revision != c.view.revision
+                    })
+                {
+                    self.ui.rendered_from = c.history_from;
+                    let mut display = c.view.clone();
+                    self.ui.partial = c.history_from > 0;
+                    self.earlier = self.earlier.take().filter(|v| {
+                        v.id == display.id && v.epoch == display.epoch && self.ui.partial
+                    });
+                    if let Some(history) = &mut self.earlier {
+                        history
+                            .sessions
+                            .retain(|id, _| display.sessions.contains_key(id));
+                        for (key, s) in &mut display.sessions {
+                            if let Some(older) = history.sessions.get(key) {
+                                let first = s.messages.first().map_or(u64::MAX, |m| m.seq);
+                                let mut stored: Vec<_> = older
+                                    .messages
+                                    .iter()
+                                    .filter(|m| m.time < c.history_from && m.seq < first)
+                                    .cloned()
+                                    .collect();
+                                stored.append(&mut s.messages);
+                                s.messages = stored;
+                            }
                         }
+                        self.ui.partial = false;
                     }
-                    self.ui.partial = false;
+                    self.ui.view = Some(Arc::new(display));
                 }
-                self.ui.view = Some(Arc::new(display));
                 self.ui.pending = c.pending.clone();
                 self.ui.synced = c.last_verified;
                 let count = |kind| c.outbox.iter().filter(|q| q.status == kind).count();
@@ -795,6 +828,7 @@ impl Worker {
             } else {
                 self.earlier = None;
                 self.ui.view = None;
+                self.ui.previews = Default::default();
                 self.ui.pending.clear();
                 self.ui.local.clear();
                 self.ui.loaded = None;

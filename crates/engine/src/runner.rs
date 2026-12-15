@@ -515,9 +515,7 @@ async fn real(shared: Shared, j: &Job, mut commands: Controls) -> Result<()> {
                 match method{
                     "item/agentMessage/delta"=>{
                         if let (Some(item),Some(delta))=(p["itemId"].as_str(),p["delta"].as_str()){
-                            let mut station=guard(&shared)?;
-                            let v=&mut station.ledger.view;
-                            v.sessions.get_mut(&j.session).unwrap().append_stream(item,delta,now());v.revision+=1;
+                            let _=guard(&shared)?.preview(&j.session,&turn,item,delta);
                         }
                     },
                     "item/completed" if p["item"]["type"]=="agentMessage"=>{

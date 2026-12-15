@@ -35,6 +35,13 @@ pub struct Cache {
     checkpoint: String,
     pub pending: Vec<Candidate>,
     pub outbox: Vec<Queued>,
+    #[serde(skip)]
+    streams: crate::replica::live::Streams,
+}
+impl Cache {
+    pub fn previews(&self) -> BTreeMap<String, Message> {
+        self.streams.rows(&self.view)
+    }
 }
 #[derive(Clone, Serialize, Deserialize)]
 pub struct Queued {
@@ -293,6 +300,7 @@ impl Sdk {
             history_from: self.cutoff(),
             checkpoint,
             outbox: vec![],
+            streams: Default::default(),
         };
         cache.view.trim_cache(cache.history_from);
         self.book.spaces.insert(key.clone(), cache);
@@ -619,6 +627,7 @@ impl Sdk {
         probe.epoch = cache.view.epoch;
         if !full && cache.history_from == cutoff {
             probe.previous.clone_from(&cache.checkpoint);
+            probe.live = Some(cache.streams.cursors());
         }
         let answer = Box::pin(peer.fetch(probe, &actor, Some(&cache.view))).await?;
         let result = self.apply_update(key, cutoff, answer);
@@ -634,6 +643,15 @@ impl Sdk {
         let actor = self.id();
         let cache = self.book.spaces.get(key).context("unknown space")?;
         match answer {
+            Update::Live(batch) => {
+                let target = self.book.spaces.get_mut(key).context("unknown space")?;
+                target
+                    .streams
+                    .apply(&target.view, &target.checkpoint, &batch, &actor, now())
+                    .context("untrusted checkpoint")?;
+                target.last_verified = now();
+                Ok(true)
+            }
             Update::Received(state) => {
                 let crate::replica::Verified {
                     view,
@@ -664,6 +682,11 @@ impl Sdk {
                         .subject()
                         .is_none_or(|sid| view.sessions.contains_key(sid))
                 });
+                if target.view.epoch != view.epoch {
+                    target.streams = Default::default();
+                } else {
+                    target.streams.retain(&view);
+                }
                 target.view = view;
                 target.history_from = cutoff;
                 target.checkpoint = root;

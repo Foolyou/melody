@@ -97,6 +97,7 @@ async fn active_refresh() -> Result<()> {
     let sid = session.id.clone();
     session.title = "Overture".into();
     session.state = State::Running;
+    session.turn = Some("measure".into());
     station.changed()?;
     let mut link = station.route();
     link.ipc = None;
@@ -133,13 +134,8 @@ async fn active_refresh() -> Result<()> {
         for _ in 0..COUNT {
             timer.tick().await;
             let mut station = actor.lock().unwrap();
-            let v = &mut station.ledger.view;
             samples.push(origin.elapsed());
-            v.sessions
-                .get_mut(&sid)
-                .unwrap()
-                .append_stream(&item, "♪", now());
-            v.revision += 1;
+            station.preview(&sid, "measure", &item, "♪").unwrap();
         }
         samples
     });

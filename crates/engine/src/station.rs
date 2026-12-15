@@ -259,7 +259,17 @@ impl Station {
         }
         Ok(())
     }
+    pub fn preview(&mut self, sid: &str, turn: &str, item: &str, text: &str) -> Result<()> {
+        let session = self
+            .ledger
+            .view
+            .sessions
+            .get(sid)
+            .context("missing session")?;
+        self.publisher.streams.append(session, turn, item, text)
+    }
     pub fn changed(&mut self) -> Result<()> {
+        self.publisher.streams.retain(&self.ledger.view);
         self.ledger.view.revision += 1;
         self.save()
     }
@@ -363,6 +373,7 @@ impl Station {
             tx.compact(&next.view.id, next.view.revision.saturating_sub(1000))
         })?;
         self.ledger = next;
+        self.publisher.streams.retain(&self.ledger.view);
         if matches!(cmd.action, Action::Revoke { .. }) {
             self.invalidate();
         }

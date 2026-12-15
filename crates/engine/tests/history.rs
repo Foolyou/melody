@@ -159,3 +159,86 @@ async fn paged_projection_keeps_history_catches_up_and_purges_removed_sessions()
     assert!(!opened.current()?.view.sessions.contains_key(&sid));
     Ok(())
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 3)]
+async fn live_text_is_scoped_and_not_durable_until_the_completed_item() -> Result<()> {
+    use melody_engine::domain::State;
+    let dir = tempfile::tempdir()?;
+    let password = id();
+    let path = dir.path().join("client");
+    let mut client = Sdk::create(&path, &password)?;
+    let mut station = Station::create(
+        Store::create(&dir.path().join("manager"), &id())?,
+        Setup {
+            root: dir.path().into(),
+            instance: "test".into(),
+            label: "Test".into(),
+            projects: vec![("Rehearsal".into(), "demo".into())],
+            synthetic: true,
+            lan: None,
+            relay: None,
+        },
+        &client.id(),
+    )?;
+    let session = station
+        .ledger
+        .view
+        .sessions
+        .values_mut()
+        .find(|s| s.title == "Rehearsal")
+        .unwrap();
+    let sid = session.id.clone();
+    session.state = State::Running;
+    session.turn = Some("one".into());
+    station.changed()?;
+    let version = station.ledger.view.revision;
+    let identity = station.identity().clone();
+    let mut link = station.route();
+    link.ipc = None;
+    let actor = Arc::new(Mutex::new(station));
+    let direct =
+        Listener::bind("127.0.0.1:0".parse()?, &identity, Station::service(&actor)?).await?;
+    link.lan = Some(identity.endpoint(direct.address.to_string()));
+    client.trust_local(link, actor.lock().unwrap().ledger.view.clone())?;
+    client.sync(true).await?;
+    actor.lock().unwrap().preview(&sid, "one", "item", "Pre")?;
+    assert!(client.sync(false).await?);
+    assert!(!client.sync(false).await?);
+    assert_eq!(client.current()?.previews()[&sid].body, "Pre");
+    client.connection()?.disconnect();
+    actor.lock().unwrap().preview(&sid, "one", "item", "view")?;
+    assert!(client.sync(false).await?);
+    assert_eq!(client.current()?.previews()[&sid].body, "Preview");
+    assert_eq!(client.current()?.view.revision, version);
+    assert!(client.current()?.view.sessions[&sid].messages.is_empty());
+    let space = client.current()?.view.id.clone();
+    client.select(&space)?;
+    drop(client);
+    let mut client = Sdk::open(&path, &password)?;
+    assert!(client.current()?.previews().is_empty());
+    assert!(client.current()?.view.sessions[&sid].messages.is_empty());
+    client.sync(false).await?;
+    assert_eq!(client.current()?.previews()[&sid].body, "Preview");
+    {
+        let mut locked = actor.lock().unwrap();
+        let session = locked.ledger.view.sessions.get_mut(&sid).unwrap();
+        assert_eq!(session.messages.len(), 0);
+        session.append_stream("item", "Complete", now());
+        session.state = State::Complete;
+        session.turn = None;
+        locked.changed()?;
+        assert!(locked.preview(&sid, "one", "item", "late").is_err());
+    }
+    assert!(client.sync(false).await?);
+    assert!(client.current()?.previews().is_empty());
+    assert!(!client.sync(false).await?);
+    drop(client);
+    let restored = Sdk::open(&path, &password)?;
+    let messages = &restored.current()?.view.sessions[&sid].messages;
+    assert_eq!(messages.len(), 1);
+    assert_eq!(
+        (&messages[0].id[..], &messages[0].body[..]),
+        ("item", "Complete")
+    );
+    Ok(())
+}

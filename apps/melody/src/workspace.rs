@@ -470,9 +470,10 @@ fn inbox(a: Ui, s: Arc<Snapshot>) -> View {
     }
     view().w_full().items_center().child(content)
 }
-fn bubble(a: Ui, author: Author, contents: impl Fn() -> String + 'static) -> View {
+fn bubble(a: Ui, author: Author, live: bool, contents: impl Fn() -> String + 'static) -> View {
     let p = palette();
     let who = match author {
+        Author::Agent if live => a.t("Codex · 生成中", "Codex · Live"),
         Author::Agent => "Codex",
         Author::User => a.t("你", "You"),
         Author::System => a.t("执行记录", "Activity"),
@@ -494,14 +495,7 @@ fn conversation(a: Ui, id: &str, secondary: bool) -> View {
     let sid = id.to_string();
     let key = id.to_string();
     let k = id.to_string();
-    let count = move || {
-        a.status.with(|st| {
-            st.view
-                .as_ref()
-                .and_then(|v| v.sessions.get(&sid))
-                .map_or(0, |s| s.messages.len())
-        })
-    };
+    let count = move || a.status.with(|st| st.message_count(&sid));
     #[cfg(windows)]
     let current = nsh_core::element::untracked(&count);
     let feed_id = key.clone();
@@ -511,28 +505,22 @@ fn conversation(a: Ui, id: &str, secondary: bool) -> View {
             let index = at.index();
             a.status.with(|state| {
                 state
-                    .view
-                    .as_ref()
-                    .and_then(|v| v.sessions.get(&session))
-                    .and_then(|s| s.messages.get(index))
-                    .map(|m| (m.id.clone(), m.author.clone()))
+                    .message(&session, index)
+                    .map(|m| (m.id.clone(), m.author.clone(), m.seq == 0))
             })
         });
         let session = key.clone();
         view().child(dynamic(move || {
-            let Some((message, author)) = marker.get() else {
+            let Some((message, author, live)) = marker.get() else {
                 return view();
             };
             let id = session.clone();
             #[cfg(windows)]
             let copy_id = message.clone();
-            let row = bubble(a, author, move || {
+            let row = bubble(a, author, live, move || {
                 let index = at.index();
                 a.status.with(|st| {
-                    st.view
-                        .as_ref()
-                        .and_then(|v| v.sessions.get(&id))
-                        .and_then(|s| s.messages.get(index))
+                    st.message(&id, index)
                         .filter(|m| m.id == message)
                         .map(|m| m.body.clone())
                         .unwrap_or_default()
@@ -544,13 +532,8 @@ fn conversation(a: Ui, id: &str, secondary: bool) -> View {
         }))
     })
     .key_at(move |i| {
-        a.status.with(|st| {
-            st.view
-                .as_ref()
-                .and_then(|v| v.sessions.get(&feed_id))
-                .and_then(|s| s.messages.get(i))
-                .map(|m| m.id.clone())
-        })
+        a.status
+            .with(|st| st.message(&feed_id, i).map(|m| m.id.clone()))
     })
     .flex_1();
     #[cfg(not(windows))]
@@ -577,13 +560,9 @@ fn conversation(a: Ui, id: &str, secondary: bool) -> View {
             if !a.status.with_untracked(|s| s.unlocked && permitted(s, key)) {
                 return;
             }
-            let count = a.status.with_untracked(|s| {
-                s.view
-                    .as_ref()
-                    .filter(|v| v.id == key.space)
-                    .and_then(|v| v.sessions.get(key.session_id()?))
-                    .map_or(0, |s| s.messages.len())
-            });
+            let count = a
+                .status
+                .with_untracked(|s| key.session_id().map_or(0, |id| s.message_count(id)));
             if count == 0 {
                 return;
             }

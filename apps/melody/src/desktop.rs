@@ -615,7 +615,11 @@ pub(super) fn message_menu(a: Ui, row: View, session: String, message: String) -
                 && let Some(view) = current.view.as_ref().filter(|v| v.id == space)
                 && let Ok(permission) = view.grant(&current.device, now())
                 && let Some(s) = view.sessions.get(&key).filter(|s| permission.allows(s))
-                && let Some(m) = s.messages.iter().find(|m| m.id == id)
+                && let Some(m) = s
+                    .messages
+                    .iter()
+                    .chain(current.previews.get(&key))
+                    .find(|m| m.id == id)
             {
                 drop(nsh_core::element::set_clipboard_text(m.body.clone()));
                 a.bus.touch();
