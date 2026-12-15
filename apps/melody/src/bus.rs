@@ -48,6 +48,10 @@ pub enum Event {
     Service(&'static str, bool),
     #[cfg(windows)]
     Startup(&'static str, bool),
+    #[cfg(windows)]
+    Arrange(melody_engine::layout::Layout),
+    #[cfg(windows)]
+    CloseWindow,
     Refresh,
 }
 #[derive(Clone)]
@@ -66,6 +70,7 @@ pub struct Space {
     pub verified: bool,
     pub waiting: Vec<Waiting>,
     pub requests: usize,
+    pub projects: BTreeMap<String, String>,
     pub titles: BTreeMap<String, String>,
 }
 impl Space {
@@ -75,8 +80,10 @@ impl Space {
 }
 #[derive(Default, Clone)]
 pub struct Snapshot {
+    #[cfg(windows)]
+    pub layout: Arc<melody_engine::layout::Layout>,
     pub revision: u64,
-    generation: u64,
+    pub(super) generation: u64,
     pub exists: bool,
     pub unlocked: bool,
     access_until: Option<u64>,
@@ -158,6 +165,7 @@ fn trust_problem(err: &anyhow::Error) -> &'static str {
     "Channel"
 }
 struct QueuedEvent {
+    window: u64,
     generation: u64,
     space: Option<String>,
     event: Event,
@@ -165,6 +173,7 @@ struct QueuedEvent {
 impl QueuedEvent {
     fn system(generation: u64, event: Event) -> Self {
         Self {
+            window: 0,
             generation,
             event,
             space: None,
@@ -172,6 +181,7 @@ impl QueuedEvent {
     }
     fn for_view(snapshot: &Snapshot, event: Event) -> Self {
         Self {
+            window: 0,
             generation: snapshot.generation,
             space: snapshot.view.as_ref().map(|v| v.id.clone()),
             event,
@@ -184,13 +194,27 @@ impl QueuedEvent {
     }
 }
 pub struct Bus {
-    view: Mutex<Arc<Snapshot>>,
+    view: Mutex<BTreeMap<u64, Arc<Snapshot>>>,
     queue: UnboundedSender<QueuedEvent>,
     epoch: AtomicU64,
     active: AtomicU64,
     cancel: tokio::sync::watch::Sender<u64>,
 }
 impl Bus {
+    #[cfg(all(test, windows))]
+    pub fn preview(mut state: Snapshot) -> &'static Bus {
+        let (queue, _) = unbounded_channel();
+        let (cancel, _) = tokio::sync::watch::channel(0u64);
+        state.unlocked = true;
+        state.exists = true;
+        Box::leak(Box::new(Self {
+            view: Mutex::new(BTreeMap::from([(0, Arc::new(state))])),
+            queue,
+            epoch: AtomicU64::new(0),
+            active: AtomicU64::new(now()),
+            cancel,
+        }))
+    }
     pub fn init(base: PathBuf) -> &'static Self {
         static INSTANCE: OnceLock<Bus> = OnceLock::new();
         INSTANCE.get_or_init(|| {
@@ -232,11 +256,21 @@ impl Bus {
                                 break;
                             };
                             let Some(bus) = INSTANCE.get() else { continue };
-                            if !queued.current(bus.epoch.load(Ordering::Acquire),task.sdk.as_ref().map(|s|s.book.selected.as_str()).filter(|s|!s.is_empty())) {
+                            let current = bus.epoch.load(Ordering::Acquire);
+                            if current != queued.generation {continue;}
+                            #[cfg(windows)]
+                            if matches!(queued.event, Event::CloseWindow) {
+                                task.remove_window(queued.window);
+                                bus.publish(epoch,&task);
+                                continue;
+                            }
+                            let slot = if matches!(queued.event, Event::Refresh) {task.refresh_window()} else {queued.window};
+                            task.activate(slot);
+                            if !queued.current(current, task.sdk.as_ref().map(|s|s.book.selected.as_str()).filter(|s|!s.is_empty())) {
                                 continue;
                             }
                             let QueuedEvent { generation, event, .. } = queued;
-                            if generation != epoch {
+                                                        if generation != epoch {
                                 task.reset();
                                 epoch = generation;
                             }
@@ -251,9 +285,11 @@ impl Bus {
                                 event,
                                 Event::Refresh | Event::Draft(..) | Event::Load(..)
                             );
+                            #[cfg(windows)]
+                            let quiet = quiet || matches!(event,Event::Arrange(_));
                             if !quiet {
                                 task.ui.busy = true;
-                                bus.publish(epoch, &mut task.ui);
+                                bus.publish(epoch, &task);
                             }
                             if *cancelled.borrow_and_update()!=epoch {task.reset();continue;}
                             let result=tokio::select!{
@@ -325,15 +361,15 @@ impl Bus {
                             };
                             if task.sdk.as_ref().and_then(|sdk|sdk.access_until()).is_some_and(|deadline|deadline<=now()) {bus.lock();continue;}
                             if changed || !quiet {
-                                task.project();
-                                bus.publish(epoch, &mut task.ui);
+                                task.project_all();
+                                bus.publish(epoch, &task);
                             }
                         }
                     });
                 })
                 .expect("SDK worker");
             Self {
-                view: Mutex::new(Arc::new(initial)),
+                view: Mutex::new(BTreeMap::from([(0,Arc::new(initial))])),
                 queue: tx,
                 epoch: AtomicU64::new(0),
                 active: AtomicU64::new(now()),
@@ -342,30 +378,62 @@ impl Bus {
         })
     }
     pub fn snapshot(&self) -> Arc<Snapshot> {
-        self.view.lock().unwrap().clone()
+        self.frame(0)
     }
-    fn publish(&self, epoch: u64, model: &mut Snapshot) {
+    pub fn frame(&self, window: u64) -> Arc<Snapshot> {
+        let frames = self.view.lock().unwrap();
+        frames.get(&window).unwrap_or(&frames[&0]).clone()
+    }
+    fn publish(&self, epoch: u64, task: &Worker) {
         let mut old = self.view.lock().unwrap();
-        if self.epoch.load(Ordering::Acquire) == epoch {
-            model.revision = old.revision + 1;
+        if self.epoch.load(Ordering::Acquire) != epoch {
+            return;
+        }
+        let revision = old[&0].revision + 1;
+        old.clear();
+        let mut update = |slot: u64, ui: &Snapshot| {
+            let mut model = ui.clone();
+            model.revision = revision;
             model.generation = epoch;
-            *old = Arc::new(model.clone());
+            model.busy = task.ui.busy;
+            old.insert(slot, Arc::new(model));
+        };
+        update(task.front, &task.ui);
+        for (slot, peer) in &task.others {
+            update(*slot, &peer.ui);
         }
     }
-    pub fn send(&self, snapshot: &Snapshot, event: Event) {
-        self.touch();
-        let _ = self.queue.send(QueuedEvent::for_view(snapshot, event));
+    pub fn send(&self, slot: u64, snapshot: &Snapshot, event: Event) {
+        #[cfg(windows)]
+        let passive = matches!(event, Event::Arrange(_) | Event::CloseWindow);
+        #[cfg(not(windows))]
+        let passive = false;
+        if !passive {
+            self.touch();
+        }
+        let mut job = QueuedEvent::for_view(snapshot, event);
+        job.window = slot;
+        let _ = self.queue.send(job);
     }
     pub fn lock(&self) {
         let epoch = self.epoch.fetch_add(1, Ordering::AcqRel) + 1;
         self.cancel.send_replace(epoch);
-        self.publish(
-            epoch,
-            &mut Snapshot {
+        let mut frames = self.view.lock().unwrap();
+        if self.epoch.load(Ordering::Acquire) != epoch {
+            return;
+        }
+        let revision = frames[&0].revision + 1;
+        frames.clear();
+        frames.insert(
+            0,
+            Arc::new(Snapshot {
+                revision,
+                generation: epoch,
                 exists: true,
                 ..Default::default()
-            },
+            }),
         );
+        drop(frames);
         let _ = self.queue.send(QueuedEvent::system(epoch, Event::Lock));
     }
     pub fn touch(&self) {
@@ -376,7 +444,18 @@ impl Bus {
     }
 }
 
+#[derive(Default)]
+struct Peer {
+    ui: Snapshot,
+    last_delivery: u64,
+    earlier: Option<View>,
+    due: BTreeMap<String, std::time::Instant>,
+}
+
 struct Worker {
+    front: u64,
+    others: BTreeMap<u64, Peer>,
+    cursor: u64,
     sdk: Option<Sdk>,
     ui: Snapshot,
     base: PathBuf,
@@ -393,6 +472,9 @@ impl Worker {
             ..Default::default()
         };
         Self {
+            front: 0,
+            others: BTreeMap::new(),
+            cursor: 0,
             sdk: None,
             ui,
             base,
@@ -405,6 +487,87 @@ impl Worker {
     }
     fn reset(&mut self) {
         *self = Self::new(self.base.clone());
+    }
+    fn refresh_window(&mut self) -> u64 {
+        let slots = || {
+            self.others
+                .keys()
+                .copied()
+                .chain(std::iter::once(self.front))
+        };
+        self.cursor = slots()
+            .filter(|id| *id > self.cursor)
+            .min()
+            .unwrap_or_default();
+        self.cursor
+    }
+    #[cfg(windows)]
+    fn remove_window(&mut self, id: u64) {
+        if id == 0 {
+            return;
+        }
+        if self.front == id {
+            self.activate(0);
+        }
+        self.others.remove(&id);
+    }
+    fn activate(&mut self, slot: u64) {
+        if self.front == slot {
+            return;
+        }
+        let mut next = self.others.remove(&slot).unwrap_or_else(|| {
+            let initial = self.others.get(&0).map_or(&self.ui, |peer| &peer.ui);
+            let ui = Snapshot {
+                invite: None,
+                created: None,
+                sent: None,
+                loaded: None,
+                local: BTreeMap::new(),
+                #[cfg(windows)]
+                discovered: None,
+                ..initial.clone()
+            };
+            Peer {
+                ui,
+                ..Peer::default()
+            }
+        });
+        #[cfg(windows)]
+        {
+            next.ui.layout = self.ui.layout.clone();
+            next.ui.startup = self.ui.startup;
+            next.ui.server = self.ui.server;
+            next.ui.manager = self.ui.manager;
+        }
+        if let (Some(sdk), Some(view)) = (&mut self.sdk, &next.ui.view)
+            && view.id != sdk.book.selected
+            && sdk.focus(&view.id).is_err()
+        {
+            next.ui = Snapshot {
+                exists: true,
+                #[cfg(windows)]
+                layout: self.ui.layout.clone(),
+                ..Default::default()
+            };
+            next.earlier = None;
+            next.due.clear();
+        }
+        std::mem::swap(&mut self.ui, &mut next.ui);
+        std::mem::swap(&mut self.last_delivery, &mut next.last_delivery);
+        std::mem::swap(&mut self.earlier, &mut next.earlier);
+        std::mem::swap(&mut self.due, &mut next.due);
+        self.others.insert(self.front, next);
+        self.front = slot;
+    }
+    fn project_all(&mut self) {
+        self.project();
+        let front = self.front;
+        let peers: Vec<u64> = self.others.keys().copied().collect();
+        for key in peers {
+            self.activate(key);
+            self.project();
+        }
+        self.activate(front);
     }
     fn project(&mut self) {
         if let Some(sdk) = self.sdk.as_ref() {
@@ -483,7 +646,14 @@ impl Worker {
                         .filter(|s| permission.allows(s))
                         .map(|s| (s.id.clone(), s.title.clone()))
                         .collect();
+                    let projects = v
+                        .projects
+                        .values()
+                        .filter(|p| permission.may_project(&p.id))
+                        .map(|p| (p.id.clone(), p.name.clone()))
+                        .collect();
                     Some(Space {
+                        projects,
                         id: v.id.clone(),
                         label,
                         trusted,
@@ -554,11 +724,16 @@ impl Worker {
         if let Event::Unlock(pass) = event {
             let dir = self.base.join("client/default");
             ensure!(self.sdk.is_none(), "unlocked");
-            self.sdk = Some(if Store::exists(&dir) {
+            let unlocked = if Store::exists(&dir) {
                 Sdk::open(&dir, &pass)?
             } else {
                 Sdk::create(&dir, &pass)?
-            });
+            };
+            #[cfg(windows)]
+            {
+                self.ui.layout = Arc::new(unlocked.desktop_layout()?);
+            }
+            self.sdk = Some(unlocked);
             self.ui.state = "";
             self.ui.exists = true;
             return Ok(true);
@@ -569,6 +744,14 @@ impl Worker {
         let mut changed = true;
         match event {
             Event::Unlock(_) | Event::Lock => unreachable!(),
+            #[cfg(windows)]
+            Event::CloseWindow => unreachable!(),
+            #[cfg(windows)]
+            Event::Arrange(layout) => {
+                sdk.save_desktop_layout(layout.clone())?;
+                self.ui.layout = Arc::new(layout);
+                changed = false;
+            }
             #[cfg(windows)]
             Event::Setup {
                 projects,
@@ -784,7 +967,12 @@ impl Worker {
                     self.ui.server = server;
                     self.last_check = now();
                 }
-                changed |= sdk.follow_others().await?;
+                let visible: Vec<_> = self
+                    .others
+                    .values()
+                    .filter_map(|p| p.ui.view.as_ref().map(|v| v.id.clone()))
+                    .collect();
+                changed |= sdk.follow_hidden(&visible).await?;
                 if sdk.joining() {
                     match sdk.poll_join().await {
                         Ok(true) => {
@@ -882,6 +1070,84 @@ impl Worker {
 mod tests {
     use super::*;
 
+    #[cfg(windows)]
+    #[tokio::test]
+    async fn two_windows_keep_their_own_space_and_editor_through_sync_and_reopen() -> Result<()> {
+        use melody_engine::{
+            domain::{Grant, Session, id},
+            layout::{Destination, Layout, Pane},
+            link::Link,
+        };
+        let root = tempfile::tempdir()?;
+        let mut task = Worker::new(root.path().into());
+        let secret = Zeroizing::new(id());
+        task.process(Event::Unlock(secret.clone())).await?;
+        let mut tabs = vec![];
+        for name in ["First", "Second"] {
+            let sdk = task.sdk.as_mut().unwrap();
+            let mut view = View::empty(name);
+            view.devices
+                .insert(sdk.id(), Grant::owner(sdk.id(), "Fixture".into()));
+            let project = view.project(name, "workspace");
+            let mut s = Session::new(&project, "local", "Example", now());
+            s.id = "same".into();
+            view.sessions.insert(s.id.clone(), s);
+            tabs.push(Destination::session(&view.id, "same"));
+            sdk.trust_local(
+                Link {
+                    space: view.id.clone(),
+                    peer: sdk.device.public().clone(),
+                    mailbox: id(),
+                    ipc: None,
+                    lan: None,
+                    server: None,
+                },
+                view,
+            )?;
+        }
+        task.project_all();
+        let mut layout = Layout::default();
+        for (slot, key) in tabs.iter().enumerate() {
+            task.activate(slot as u64);
+            task.process(Event::Choose(key.space.clone())).await?;
+            task.project_all();
+            let mut edit = Edit::empty(&task.ui.view.as_ref().unwrap().sessions["same"]);
+            edit.body = format!("editor {slot}");
+            edit.changed = true;
+            task.process(Event::Draft("same".into(), edit)).await?;
+            let mut pane = Pane::new(slot as u8);
+            pane.tabs = tabs.clone();
+            pane.active = Some(key.clone());
+            pane.positions.push((key.clone(), slot + 3));
+            layout.windows.push(pane);
+        }
+        task.process(Event::Arrange(layout.clone())).await?;
+        for slot in [1, 0, 1, 0] {
+            task.activate(slot);
+            task.project_all();
+            let key = &tabs[slot as usize];
+            assert_eq!(task.ui.view.as_ref().unwrap().id, key.space);
+            assert_eq!(task.ui.local["same"].body, format!("editor {slot}"));
+            assert_eq!(
+                task.sdk.as_ref().unwrap().draft("same")?.body,
+                format!("editor {slot}")
+            );
+        }
+        task.process(Event::Lock).await?;
+        assert!(task.others.is_empty() && task.sdk.is_none() && task.ui.view.is_none());
+        task.process(Event::Unlock(secret)).await?;
+        assert_eq!(*task.ui.layout, layout);
+        task.sdk
+            .as_mut()
+            .unwrap()
+            .book
+            .spaces
+            .remove(&tabs[1].space);
+        let restored = task.sdk.as_ref().unwrap().desktop_layout()?;
+        assert!(restored.windows.iter().all(|w| w.tabs == [tabs[0].clone()]));
+        assert!(restored.windows[1].positions.is_empty());
+        Ok(())
+    }
     #[test]
     fn pending_ui_actions_are_bound_to_the_rendered_generation_and_space() {
         let v = View::empty("Example");

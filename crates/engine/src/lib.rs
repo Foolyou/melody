@@ -6,6 +6,7 @@ pub use melody_transport as transport;
 #[cfg(windows)]
 pub mod codex;
 mod history;
+pub mod layout;
 pub mod link;
 #[cfg(windows)]
 pub mod monitor;

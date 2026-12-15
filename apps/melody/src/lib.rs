@@ -3,6 +3,8 @@ mod bus;
 #[cfg(target_os = "android")]
 mod camera;
 mod controls;
+#[cfg(windows)]
+mod desktop;
 mod planning;
 mod privacy;
 mod settings;
@@ -11,6 +13,7 @@ use bus::{Bus, Event, Snapshot};
 use controls::*;
 use melody_engine::{
     domain::{Action, Target, checksum},
+    layout::{Destination, Focus as TabFocus},
     sdk::Edit,
     transport::now,
 };
@@ -25,16 +28,20 @@ fn native(registry: &mut Registry) {
 
 #[component]
 pub fn App() -> impl IntoElement {
-    app_window()
+    let main = app_window()
         .id("main")
         .title("Melody")
         .default_size(size(px(1160.0), px(790.0)))
         .restore_bounds(true)
-        .content(|| surface(None))
+        .content(surface);
+    #[cfg(windows)]
+    let main = desktop::managed(main);
+    main
 }
 #[derive(PartialEq, Clone, Copy)]
 enum Page {
     Workspace,
+    Project,
     Inbox,
     Manage,
     Settings,
@@ -44,20 +51,32 @@ enum Page {
     Find,
     Plans,
 }
-#[derive(Clone, PartialEq, Eq)]
-struct Destination {
-    space: String,
-    session: String,
+fn permitted(state: &Snapshot, target: &Destination) -> bool {
+    state.spaces.iter().any(|space| {
+        space.id == target.space
+            && match &target.focus {
+                TabFocus::Manage => true,
+                TabFocus::Project(id) => space.projects.contains_key(id),
+                TabFocus::Session(id) => space.titles.contains_key(id),
+            }
+    })
 }
 #[derive(Clone, Copy)]
 struct Ui {
     bus: &'static Bus,
+    window_id: u64,
+    #[cfg(windows)]
+    slot: u8,
+    #[cfg(windows)]
+    positions: Signal<std::collections::BTreeMap<Destination, usize>>,
+    project: Signal<String>,
+    collapsed: Signal<bool>,
     status: Signal<Arc<Snapshot>>,
     page: Signal<Page>,
     zh: Signal<bool>,
     selected: Signal<String>,
     tabs: Signal<Vec<Destination>>,
-    pending: Signal<Option<Destination>>,
+    pending: Signal<Option<(Destination, bool)>>,
     timeline: Signal<bool>,
     split: Signal<String>,
     side: Signal<f32>,
@@ -80,16 +99,19 @@ impl Ui {
     fn t(self, zh: &'static str, en: &'static str) -> &'static str {
         if self.zh.get() { zh } else { en }
     }
+    fn frame(self) -> Arc<Snapshot> {
+        self.bus.frame(self.window_id)
+    }
     fn send(self, event: Event) {
         self.alert.set(String::new());
         self.confirmation.set(String::new());
-        self.status.with_untracked(|s| self.bus.send(s, event));
+        self.status
+            .with_untracked(|s| self.bus.send(self.window_id, s, event));
     }
     fn edit(self, id: &str, text: String, target: Option<Target>) {
         self.bus.touch();
         let Some(target) = target.or_else(|| {
-            self.bus
-                .snapshot()
+            self.frame()
                 .view
                 .as_ref()
                 .and_then(|v| v.sessions.get(id))
@@ -113,25 +135,42 @@ impl Ui {
         ));
     }
     fn follow(self, target: Destination) {
+        self.navigate(target, true);
+    }
+    fn navigate(self, target: Destination, read: bool) {
+        if !self.status.with_untracked(|s| permitted(s, &target)) {
+            return;
+        }
         if self
             .status
             .with_untracked(|s| s.view.as_ref().is_some_and(|v| v.id == target.space))
         {
-            if target.session.is_empty() {
-                self.go(Page::Manage);
-            } else {
-                self.open(&target.session);
+            self.pending.set(None);
+            match target.focus {
+                TabFocus::Manage => self.go(Page::Manage),
+                TabFocus::Project(ref id) => {
+                    self.go(Page::Project);
+                    self.project.set(id.clone());
+                    self.remember(target);
+                }
+                TabFocus::Session(id) => self.show_session(&id, read),
             }
         } else {
-            self.pending.set(Some(target.clone()));
+            self.pending.set(Some((target.clone(), read)));
             self.send(Event::Choose(target.space));
         }
     }
+    fn remember(self, key: Destination) {
+        if cfg!(windows) && !self.tabs.with_untracked(|items| items.contains(&key)) {
+            self.tabs.update(|items| items.push(key));
+        }
+    }
     fn open(self, id: &str) {
-        self.bus.touch();
+        self.show_session(id, true);
+    }
+    fn show_session(self, id: &str, read: bool) {
         let Some(space) = self
-            .bus
-            .snapshot()
+            .frame()
             .view
             .as_ref()
             .filter(|v| v.sessions.contains_key(id))
@@ -139,26 +178,20 @@ impl Ui {
         else {
             return;
         };
-        let key = Destination {
-            space,
-            session: id.into(),
-        };
+        let key = Destination::session(&space, id);
+        if self.split.get_untracked() == id {
+            self.split.set(self.selected.get_untracked());
+        }
+        self.confirmation.set(String::new());
+        self.access.set(None);
         self.selected.set(id.to_owned());
         self.page.set(Page::Workspace);
         self.message.set(String::new());
         self.anchor.set(None);
-        self.tabs.update(|items| {
-            if !items.contains(&key) {
-                items.push(key);
-            }
-        });
+        self.remember(key);
         self.send(Event::Load(id.into()));
-        if let Some(s) = self
-            .bus
-            .snapshot()
-            .view
-            .as_ref()
-            .and_then(|v| v.sessions.get(id))
+        if read
+            && let Some(s) = self.frame().view.as_ref().and_then(|v| v.sessions.get(id))
             && s.unread()
             && let Some(m) = s.messages.last()
         {
@@ -178,6 +211,17 @@ impl Ui {
             self.scanner.set(0);
             self.code.set(String::new());
         }
+        if p == Page::Manage
+            && let Some(v) = &self.frame().view
+        {
+            self.remember(Destination {
+                space: v.id.clone(),
+                focus: TabFocus::Manage,
+            });
+        }
+        if p != Page::Manage {
+            self.access.set(None);
+        }
         self.page.set(p);
         self.alert.set(String::new());
         if p == Page::Workspace && narrow() {
@@ -195,6 +239,7 @@ impl Ui {
             self.folder,
             self.alert,
             self.selected,
+            self.project,
             self.split,
         ] {
             s.set(String::new());
@@ -212,7 +257,9 @@ impl Ui {
         self.tabs.set(vec![]);
         self.pending.set(None);
         self.erase();
-        self.status.set(self.bus.snapshot());
+        #[cfg(windows)]
+        desktop::reset(self);
+        self.status.set(self.frame());
     }
     fn back(self) -> bool {
         if self.page.get_untracked() != Page::Workspace {
@@ -230,7 +277,7 @@ impl Ui {
         false
     }
     fn tick(self) {
-        let next = self.bus.snapshot();
+        let next = self.frame();
         let last = self.status.get_untracked();
         if last.revision == next.revision {
             return;
@@ -239,29 +286,37 @@ impl Ui {
         if !next.unlocked {
             self.tabs.set(vec![]);
             self.pending.set(None);
-        } else if self.tabs.with_untracked(|tabs| {
-            tabs.iter().any(|target| {
-                !next.spaces.iter().any(|space| {
-                    space.id == target.space && space.titles.contains_key(&target.session)
-                })
-            })
-        }) {
-            self.tabs.update(|tabs| {
-                tabs.retain(|target| {
-                    next.spaces.iter().any(|space| {
-                        space.id == target.space && space.titles.contains_key(&target.session)
-                    })
-                })
-            });
+            #[cfg(windows)]
+            desktop::reset(self);
+        } else {
+            if self
+                .tabs
+                .with_untracked(|items| items.iter().any(|tab| !permitted(&next, tab)))
+            {
+                self.tabs
+                    .update(|items| items.retain(|tab| permitted(&next, tab)));
+            }
+            if !switched && let Some(v) = next.view.as_ref() {
+                let key = self.selected.get_untracked();
+                let split = self.split.get_untracked();
+                if !key.is_empty() && !v.sessions.contains_key(&key)
+                    || (self.page.get_untracked() == Page::Project
+                        && !v.projects.contains_key(&self.project.get_untracked()))
+                {
+                    self.erase();
+                } else if !split.is_empty() && !v.sessions.contains_key(&split) {
+                    self.split.set(String::new());
+                }
+            }
         }
         if (!next.unlocked && last.unlocked) || switched {
             self.erase();
         }
-        if switched && let Some(target) = self.pending.get_untracked() {
+        if switched && let Some((target, read)) = self.pending.get_untracked() {
             self.pending.set(None);
             if next.view.as_ref().is_some_and(|v| v.id == target.space) {
                 self.status.set(next);
-                self.follow(target);
+                self.navigate(target, read);
                 return;
             }
         }
@@ -275,6 +330,12 @@ impl Ui {
             } else {
                 Page::Workspace
             });
+        }
+        #[cfg(windows)]
+        if next.unlocked && !last.unlocked {
+            self.status.set(next.clone());
+            desktop::resume(self, &next.layout);
+            return;
         }
         if next.sent != last.sent
             && let Some((session, hash, _)) = &next.sent
@@ -307,7 +368,7 @@ impl Ui {
 fn narrow() -> bool {
     cfg!(target_os = "android") || window().width < px(780.)
 }
-fn surface(start: Option<String>) -> impl IntoElement {
+fn surface() -> impl IntoElement {
     #[cfg(windows)]
     let base = std::env::var_os("MELODY_HOME")
         .map(std::path::PathBuf::from)
@@ -319,24 +380,29 @@ fn surface(start: Option<String>) -> impl IntoElement {
         });
     #[cfg(not(windows))]
     let base = data_dir().expect("native storage required").join("Melody");
-    let bus = Bus::init(base);
+    surface_on(Bus::init(base), 0)
+}
+fn surface_on(bus: &'static Bus, slot: u8) -> impl IntoElement {
+    #[cfg(not(windows))]
+    let _ = slot;
+    #[cfg(windows)]
+    let window_id = desktop::id(slot);
+    #[cfg(not(windows))]
+    let window_id = 0;
     let app = Ui {
         bus,
-        status: signal_with(bus.snapshot(), SignalEquals::Never),
+        window_id,
+        #[cfg(windows)]
+        slot,
+        #[cfg(windows)]
+        positions: signal(std::collections::BTreeMap::new()),
+        status: signal_with(bus.frame(window_id), SignalEquals::Never),
         page: signal(Page::Workspace),
         zh: signal(locale().language() == "zh"),
-        selected: signal(start.clone().unwrap_or_default()),
-        tabs: signal(
-            start
-                .into_iter()
-                .filter_map(|session| {
-                    bus.snapshot().view.as_ref().map(|v| Destination {
-                        space: v.id.clone(),
-                        session,
-                    })
-                })
-                .collect(),
-        ),
+        selected: signal(String::new()),
+        project: signal(String::new()),
+        collapsed: signal(false),
+        tabs: signal(Vec::new()),
         pending: signal(None),
         timeline: signal(false),
         split: signal(String::new()),
@@ -356,6 +422,8 @@ fn surface(start: Option<String>) -> impl IntoElement {
         lan: signal(false),
         density: signal(1),
     };
+    #[cfg(windows)]
+    desktop::mount(app);
     #[cfg(target_os = "android")]
     camera::permission(app);
     let code_started = signal(0u64);
@@ -529,6 +597,7 @@ fn frame(a: Ui) -> View {
     let main = match page {
         Page::Pair | Page::Manage | Page::Settings => settings::page(a, page),
         Page::Compose | Page::Plans | Page::Find => workspace::edit(a, page),
+        Page::Project => workspace::project(a),
         _ => workspace::main(a),
     };
     if compact {
@@ -542,7 +611,7 @@ fn frame(a: Ui) -> View {
         }
     } else {
         let mut root = view().flex_1().flex_row();
-        if a.side.get() > 0.0 {
+        if !a.collapsed.get() {
             root = root.child(
                 view()
                     .w(px(a.side.get()))
@@ -558,7 +627,7 @@ fn frame(a: Ui) -> View {
                             .items_center()
                             .justify_between()
                             .child(brand())
-                            .child(link("«", move || a.side.set(0.))),
+                            .child(link(a.t("收起", "Hide"), move || a.collapsed.set(true))),
                     )
                     .child(navigation(a, false))
                     .child(workspace::sidebar(a))
@@ -566,9 +635,16 @@ fn frame(a: Ui) -> View {
                         a.go(Page::Settings)
                     }))),
             );
-        } else {
-            root = root.child(view().py_3().child(link("»", move || a.side.set(286.))))
+            #[cfg(windows)]
+            {
+                root = root.child(desktop::divider(a));
+            }
         }
+        #[cfg(windows)]
+        let main = view()
+            .flex_1()
+            .child(dynamic(move || desktop::strip(a)))
+            .child(main);
         root.child(main)
     }
 }

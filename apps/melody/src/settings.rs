@@ -524,6 +524,10 @@ fn preferences(a: Ui) -> View {
             ),
         );
     }
+    #[cfg(windows)]
+    {
+        result = result.child(desktop::preferences(a));
+    }
     result.child(dynamic(move || history_controls(a))).child(
         panel()
             .child(sub(a.t("隐私与安全", "Privacy & security")))

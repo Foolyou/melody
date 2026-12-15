@@ -1,5 +1,5 @@
 use super::*;
-use melody_engine::domain::{Author, Message, Session, State, View as Book};
+use melody_engine::domain::{Author, Session, State, View as Book};
 
 pub(super) fn sidebar(a: Ui) -> View {
     view().flex_1().child(dynamic(move || {
@@ -136,9 +136,16 @@ fn grouped(a: Ui, v: &Book) -> View {
         return group;
     }
     for project in v.projects.values() {
-        let mut entries = view()
-            .gap_1()
-            .child(view().px_3().pt_4().child(sub(project.name.clone())));
+        let item = Destination {
+            space: v.id.clone(),
+            focus: TabFocus::Project(project.id.clone()),
+        };
+        let mut entries = view().gap_1().child(
+            view()
+                .pt_2()
+                .items_start()
+                .child(link(&project.name, move || a.follow(item.clone()))),
+        );
         for s in &rows {
             if s.project == project.id && s.bot.is_some() && s.bot != v.primary_bot {
                 entries = entries.child(session_row(a, s, ""));
@@ -159,6 +166,34 @@ fn grouped(a: Ui, v: &Book) -> View {
         }
     }
     group
+}
+pub(super) fn project(a: Ui) -> View {
+    view()
+        .flex_1()
+        .child(scroll().flex_1().child(dynamic(move || {
+            let snapshot = a.status.get();
+            let Some(v) = &snapshot.view else {
+                return view();
+            };
+            let key = a.project.get();
+            let Some(p) = v.projects.get(&key) else {
+                return view();
+            };
+            let mut content = view()
+                .p_4()
+                .gap_2()
+                .max_w(px(800.))
+                .child(
+                    row()
+                        .child(link(a.t("返回", "Back"), move || a.go(Page::Workspace)))
+                        .child(title(p.name.clone())),
+                )
+                .child(help(snapshot.label(&v.id)));
+            for session in v.ordered(false).into_iter().filter(|s| s.project == key) {
+                content = content.child(session_row(a, session, ""));
+            }
+            content.child(notice(a))
+        })))
 }
 pub(super) fn main(a: Ui) -> View {
     if a.page.get() == Page::Inbox {
@@ -201,10 +236,7 @@ pub(super) fn main(a: Ui) -> View {
                 .child(dynamic(move || inbox(a, a.status.get()))),
         );
     }
-    let mut root = view().flex_1();
-    if !narrow() {
-        root = root.child(tabs(a));
-    }
+    let root = view().flex_1();
     let mut panes = view()
         .flex_1()
         .flex_row()
@@ -220,65 +252,6 @@ pub(super) fn main(a: Ui) -> View {
         );
     }
     root.child(panes)
-}
-fn tabs(a: Ui) -> View {
-    let mut tabs = row()
-        .px_3()
-        .py_2()
-        .border_b_1()
-        .border_color(palette().line);
-    let current = a.selected.get();
-    let state = a.status.get_untracked();
-    let items = a.tabs.get();
-    let mut shown = items.iter().rev().take(4).collect::<Vec<_>>();
-    if let Some(active) = items
-        .iter()
-        .find(|k| k.session == current && state.view.as_ref().is_some_and(|v| v.id == k.space))
-        && !shown.contains(&active)
-    {
-        shown.pop();
-        shown.push(active);
-    }
-    for target in shown.into_iter().rev() {
-        let Some(space) = state.spaces.iter().find(|s| s.id == target.space) else {
-            continue;
-        };
-        let Some(title) = space.titles.get(&target.session) else {
-            continue;
-        };
-        let title = title.chars().take(16).collect::<String>();
-        let label = if state.spaces.len() == 1 {
-            title
-        } else {
-            format!("{} · {title}", space.label)
-        };
-        let active =
-            target.session == current && state.view.as_ref().is_some_and(|v| v.id == target.space);
-        let select = target.clone();
-        let close = target.clone();
-        tabs = tabs.child(
-            row()
-                .flex_1()
-                .child(
-                    view()
-                        .flex_1()
-                        .child(tab(&label, active, move || a.follow(select.clone()))),
-                )
-                .child(link("×", move || {
-                    a.tabs.update(|ids| ids.retain(|x| x != &close));
-                    if active {
-                        if let Some(next) = a.tabs.get_untracked().last() {
-                            a.follow(next.clone());
-                        } else {
-                            a.selected.set(String::new());
-                            a.split.set(String::new());
-                        }
-                    }
-                })),
-        );
-    }
-    tabs.child(link("＋", move || a.go(Page::Compose)))
-        .child(link(a.t("搜索", "Find"), move || a.go(Page::Find)))
 }
 fn connection(a: Ui, s: &Snapshot) -> View {
     let line = if s.trust_failure {
@@ -361,7 +334,7 @@ fn inbox(a: Ui, s: Arc<Snapshot>) -> View {
             if space.requests > 0 {
                 let target = Destination {
                     space: space.id.clone(),
-                    session: String::new(),
+                    focus: TabFocus::Manage,
                 };
                 content = content.child(button(
                     &format!("{}  ·  {}", space.label, a.t("核对设备", "Verify device")),
@@ -372,7 +345,7 @@ fn inbox(a: Ui, s: Arc<Snapshot>) -> View {
             for pending in &space.waiting {
                 let target = Destination {
                     space: space.id.clone(),
-                    session: pending.id.clone(),
+                    focus: TabFocus::Session(pending.id.clone()),
                 };
                 content = content.child(
                     panel()
@@ -455,23 +428,23 @@ fn inbox(a: Ui, s: Arc<Snapshot>) -> View {
     }
     view().w_full().items_center().child(content)
 }
-fn bubble(a: Ui, m: &Message) -> View {
+fn bubble(a: Ui, author: Author, contents: impl Fn() -> String + 'static) -> View {
     let p = palette();
-    let who = match m.author {
+    let who = match author {
         Author::Agent => "Codex",
         Author::User => a.t("你", "You"),
         Author::System => a.t("执行记录", "Activity"),
     };
     let mut area = view().w_full().items_start().px_4().py_2();
     let mut inner = view().gap_1().max_w(px(860.));
-    if m.author == Author::User {
+    if author == Author::User {
         area = area.items_end();
         inner = inner.bg(p.tint).rounded(px(14.)).p_3();
     }
-    let contents = if m.author == Author::System {
-        help(m.body.clone())
+    let contents = if author == Author::System {
+        text(contents).text_size(px(14.)).text_color(p.soft)
     } else {
-        body(m.body.clone())
+        text(contents).text_size(px(16.)).text_color(p.ink)
     };
     area.child(inner.selectable(true).child(sub(who)).child(contents))
 }
@@ -487,22 +460,100 @@ fn conversation(a: Ui, id: &str, secondary: bool) -> View {
                 .map_or(0, |s| s.messages.len())
         })
     };
+    #[cfg(windows)]
+    let current = nsh_core::element::untracked(&count);
+    let feed_id = key.clone();
     let feed = list(count, move |at| {
-        let key = key.clone();
-        view().child(dynamic(move || {
+        let session = key.clone();
+        let marker = computed(move || {
             let index = at.index();
-            a.status.with(|st| {
-                st.view
+            a.status.with(|state| {
+                state
+                    .view
                     .as_ref()
-                    .and_then(|v| v.sessions.get(&key))
+                    .and_then(|v| v.sessions.get(&session))
                     .and_then(|s| s.messages.get(index))
-                    .map(|m| bubble(a, m))
-                    .unwrap_or_else(view)
+                    .map(|m| (m.id.clone(), m.author.clone()))
             })
+        });
+        let session = key.clone();
+        view().child(dynamic(move || {
+            let Some((message, author)) = marker.get() else {
+                return view();
+            };
+            let id = session.clone();
+            #[cfg(windows)]
+            let copy_id = message.clone();
+            let row = bubble(a, author, move || {
+                let index = at.index();
+                a.status.with(|st| {
+                    st.view
+                        .as_ref()
+                        .and_then(|v| v.sessions.get(&id))
+                        .and_then(|s| s.messages.get(index))
+                        .filter(|m| m.id == message)
+                        .map(|m| m.body.clone())
+                        .unwrap_or_default()
+                })
+            });
+            #[cfg(windows)]
+            let row = desktop::message_menu(a, row, session.clone(), copy_id);
+            row
         }))
     })
-    .initial_scroll_at_end()
+    .key_at(move |i| {
+        a.status.with(|st| {
+            st.view
+                .as_ref()
+                .and_then(|v| v.sessions.get(&feed_id))
+                .and_then(|s| s.messages.get(i))
+                .map(|m| m.id.clone())
+        })
+    })
     .flex_1();
+    #[cfg(not(windows))]
+    let feed = feed.initial_scroll_at_end();
+    #[cfg(windows)]
+    let feed = {
+        let key = a
+            .frame()
+            .view
+            .as_ref()
+            .map(|v| Destination::session(&v.id, id));
+        let start = key.as_ref().and_then(|dest| {
+            a.positions
+                .with_untracked(|positions| positions.get(dest).copied())
+        });
+        let list = match start {
+            Some(index) if index < current => feed.initial_scroll_index(index),
+            _ => feed.initial_scroll_at_end(),
+        };
+        list.on_viewable_items_change(move |e: &nsh_core::element::ViewableItems| {
+            let (Some(key), Some((first, last))) = (&key, e.viewable) else {
+                return;
+            };
+            if !a.status.with_untracked(|s| s.unlocked && permitted(s, key)) {
+                return;
+            }
+            let count = a.status.with_untracked(|s| {
+                s.view
+                    .as_ref()
+                    .filter(|v| v.id == key.space)
+                    .and_then(|v| v.sessions.get(key.session_id()?))
+                    .map_or(0, |s| s.messages.len())
+            });
+            if count == 0 {
+                return;
+            }
+            a.positions.update(|items| {
+                if last + 1 >= count {
+                    items.remove(key);
+                } else {
+                    items.insert(key.clone(), first);
+                }
+            });
+        })
+    };
     let selected = id.to_string();
     let caption = id.to_string();
     let mut column = view()
@@ -602,17 +653,12 @@ fn header(a: Ui, id: &str, secondary: bool) -> View {
             let other = tabs
                 .iter()
                 .find(|key| {
-                    key.session != second
-                        && a.bus
-                            .snapshot()
-                            .view
-                            .as_ref()
-                            .is_some_and(|v| v.id == key.space)
+                    key.session_id().is_some_and(|id| id != second)
+                        && a.frame().view.as_ref().is_some_and(|v| v.id == key.space)
                 })
-                .map(|s| s.session.clone())
+                .and_then(|s| s.session_id().map(str::to_owned))
                 .or_else(|| {
-                    a.bus
-                        .snapshot()
+                    a.frame()
                         .view
                         .as_ref()?
                         .sessions
@@ -626,16 +672,8 @@ fn header(a: Ui, id: &str, secondary: bool) -> View {
         }));
         #[cfg(windows)]
         {
-            let sid = s.id.clone();
             line = line.child(link(a.t("独立窗口", "Window"), move || {
-                let item = sid.clone();
-                let _ = nsh_core::element::desktop::open_window(
-                    app_window()
-                        .id(melody_engine::domain::id())
-                        .title("Melody")
-                        .default_size(size(px(880.), px(690.)))
-                        .content(move || surface(Some(item.clone()))),
-                );
+                desktop::detach_active(a)
             }));
         }
     }
@@ -807,6 +845,8 @@ fn composer(a: Ui, id: &str) -> View {
         .text_size(px(16.))
         .px_3()
         .py_2()
+        .test_id("composer")
+        .label(a.t("输入消息或补充要求", "Write a message"))
         .placeholder(a.t("输入消息或补充要求", "Write a message"))
         .placeholder_color(p.soft)
         .value(move || a.message.get())
@@ -814,7 +854,7 @@ fn composer(a: Ui, id: &str) -> View {
             a.edit(&draft, s.into(), a.anchor.get_untracked());
         });
     let send = move || {
-        let snapshot = a.bus.snapshot();
+        let snapshot = a.frame();
         if snapshot.busy {
             return;
         }

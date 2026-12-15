@@ -205,6 +205,18 @@ impl Sdk {
             db.set("index", &index)
         })
     }
+    pub fn desktop_layout(&self) -> Result<crate::layout::Layout> {
+        let mut layout = self
+            .store
+            .get::<crate::layout::Layout>("desktop/layout")?
+            .unwrap_or_default();
+        layout.prune(&self.book, &self.id());
+        Ok(layout)
+    }
+    pub fn save_desktop_layout(&self, mut layout: crate::layout::Layout) -> Result<()> {
+        layout.prune(&self.book, &self.id());
+        self.store.set("desktop/layout", &layout)
+    }
     pub fn change_password(&self, old: &str, new: &str) -> Result<()> {
         self.store.rotate(old, new)
     }
@@ -227,6 +239,10 @@ impl Sdk {
             .unwrap_or_default()
     }
     pub fn select(&mut self, space: &str) -> Result<()> {
+        self.focus(space)?;
+        self.persist()
+    }
+    pub fn focus(&mut self, space: &str) -> Result<()> {
         self.book
             .spaces
             .get(space)
@@ -235,7 +251,7 @@ impl Sdk {
             .grant(&self.id(), now())?;
         self.background.remove(space);
         self.book.selected = space.into();
-        self.persist()
+        Ok(())
     }
     pub fn connection(&mut self) -> Result<&mut Client> {
         self.current()?;
@@ -499,6 +515,9 @@ impl Sdk {
         self.clients.get(key).is_some_and(Client::blocked)
     }
     pub async fn follow_others(&mut self) -> Result<bool> {
+        self.follow_hidden(&[]).await
+    }
+    pub async fn follow_hidden(&mut self, visible: &[String]) -> Result<bool> {
         let mut changed = false;
         let at = now();
         let cutoff = self.cutoff();
@@ -506,7 +525,7 @@ impl Sdk {
             .book
             .spaces
             .keys()
-            .filter(|k| **k != self.book.selected)
+            .filter(|k| **k != self.book.selected && !visible.contains(k))
             .cloned()
             .collect();
         for key in ids {

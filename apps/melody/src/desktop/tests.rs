@@ -1,0 +1,147 @@
+use super::*;
+use melody_engine::domain::{Author, Grant, Node, Session, View as Ledger};
+use nsh_core::{
+    element::Root,
+    platform::{Idiom, Os},
+};
+use nsh_engine::EngineConfig;
+use nsh_testing::Headless;
+
+fn screen_data() -> Snapshot {
+    let mut v = Ledger::empty("Studio");
+    let project = v.project("Rehearsal", "demo");
+    let actor = "operator".to_string();
+    let node = "workstation".to_string();
+    v.devices
+        .insert(actor.clone(), Grant::owner(actor.clone(), "Test".into()));
+    v.nodes.insert(
+        node.clone(),
+        Node {
+            id: node.clone(),
+            name: "Test station".into(),
+            platform: "Windows".into(),
+            available: true,
+            capabilities: ["codex".to_string()].into_iter().collect(),
+            preferred: true,
+            last_seen: now(),
+        },
+    );
+    for title in ["Alto", "Bass"] {
+        let mut s = Session::new(&project, &node, title, now());
+        for i in 0..200 {
+            s.add(Author::User, format!("{title} 第 {i} 段"), &actor, now());
+        }
+        v.sessions.insert(s.id.clone(), s);
+    }
+    let mut first = Snapshot::default();
+    first.device = actor;
+    first.spaces = vec![bus::Space {
+        id: v.id.clone(),
+        label: "Studio".into(),
+        trusted: true,
+        verified: true,
+        waiting: vec![],
+        requests: 0,
+        projects: BTreeMap::from([(project, "Rehearsal".into())]),
+        titles: v
+            .sessions
+            .values()
+            .map(|s| (s.id.clone(), s.title.clone()))
+            .collect(),
+    }];
+    first.view = Some(Arc::new(v));
+    first.online = true;
+    first
+}
+
+#[component]
+fn TestWorkspace() -> impl IntoElement {
+    let bus = Bus::preview(screen_data());
+    managed(
+        app_window()
+            .id("main")
+            .title("Melody")
+            .default_size(size(px(1260.), px(800.)))
+            .content(move || surface_on(bus, 0)),
+    )
+}
+
+fn workspace() -> Result<Headless, String> {
+    let mut config = EngineConfig::new(Root::of::<TestWorkspace>());
+    config.viewport = size(px(1260.), px(800.));
+    config.environment.os = Os::Windows;
+    config.environment.idiom = Idiom::Desktop;
+    let mut app = Headless::start(config).map_err(|e| e.to_string())?;
+    app.wait_for("Rehearsal")?;
+    Ok(app)
+}
+
+#[test]
+fn sidebar_project_and_window_shortcuts() -> Result<(), String> {
+    let mut app = workspace()?;
+    app.press("Rehearsal")?;
+    app.wait_for("Detach")?;
+    app.press_key("ctrl+b")?;
+    app.wait_for("Sidebar")?;
+    app.press("Sidebar")?;
+    app.wait_for("Hide")?;
+    app.press_key("ctrl+shift+n")?;
+    app.wait(Duration::from_millis(100))?;
+    let ids = app.window_ids()?;
+    assert_eq!(ids.len(), 2);
+    assert!(ids.contains(&"pane-1".to_owned()));
+    app.press_key("ctrl+l")?;
+    app.wait_for("Unlock")?;
+    app.wait_for_gone("Rehearsal", Duration::from_secs(2))?;
+    Ok(())
+}
+
+#[test]
+fn chinese_draft_split_and_keyboard_transfer() -> Result<(), String> {
+    let mut app = workspace()?;
+    app.press("Alto")?;
+    app.wait_for("id:composer")?;
+    app.type_text("id:composer", "草稿甲：继续检查")?;
+    assert_eq!(
+        app.screen().input_text("id:composer")?,
+        Some("草稿甲：继续检查")
+    );
+    app.press("Split")?;
+    app.wait_for("Open in main pane")?;
+    app.wait_for("Alto 第 199 段")?;
+    assert!(app.screen().in_selectable_view("Alto 第 199 段")?);
+    app.wait_for("Bass 第 199 段")?;
+    app.right_click("Alto 第 199 段")?;
+    app.choose_menu_item("Copy message")?;
+    assert_eq!(app.screen().clipboard(), Some("Alto 第 199 段"));
+    app.press("Open in main pane")?;
+    app.wait_for_gone("草稿甲：继续检查", Duration::from_secs(1))?;
+    app.press_key("ctrl+shift+m")?;
+    app.wait(Duration::from_millis(100))?;
+    assert_eq!(app.window_ids()?.len(), 2);
+    app.press_key("ctrl+shift+m")?;
+    app.wait(Duration::from_millis(100))?;
+    assert_eq!(app.window_ids()?.len(), 2);
+    app.press_window_close("pane-1")?;
+    app.wait(Duration::from_millis(80))?;
+    assert_eq!(app.window_ids()?, ["main"]);
+    app.wait_for("Alto 第 199 段")?;
+    app.wait_for("Bass 第 199 段")?;
+    Ok(())
+}
+
+#[test]
+fn sidebar_drag_and_tab_detach() -> Result<(), String> {
+    let mut app = workspace()?;
+    let selector = "Drag to resize sidebar";
+    let original = app.screen().layout(selector)?.unwrap().bounds.origin.x.0;
+    app.drag(selector, point(px(85.), px(0.)), Default::default())?;
+    let resized = app.screen().layout(selector)?.unwrap().bounds.origin.x.0;
+    assert!((resized - original - 85.0).abs() < 2.0);
+    app.press("Manage")?;
+    app.wait_for("Detach")?;
+    app.drag("id:tab-0", point(px(0.), px(-130.)), Default::default())?;
+    app.wait(Duration::from_millis(100))?;
+    assert_eq!(app.window_ids()?.len(), 2);
+    Ok(())
+}
