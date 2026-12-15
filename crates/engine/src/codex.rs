@@ -24,8 +24,21 @@ impl Codex {
             );
         }
         let mut cmd = Command::new(executable.unwrap_or_else(|| "codex.exe".into()));
+        for name in [
+            "CODEX_APP_TOOLS_PIPE_PATH",
+            "CODEX_APP_RUNTIME_CLI_PATH",
+            "CODEX_WINDOWS_REGISTERED_CORE",
+            "CODEX_WINDOWS_SANDBOX_PACKAGE_FAMILY",
+            "CODEX_THREAD_ID",
+            "CODEX_SESSION_ID",
+            "CODEX_TOOL_CALL_ID",
+            "CODEX_INTERNAL_ORIGINATOR_OVERRIDE",
+            "CODEX_CI",
+        ] {
+            cmd.env_remove(name);
+        }
         cmd.args(["app-server", "--stdio"])
-            .current_dir(dir)
+            .current_dir(dunce::simplified(dir))
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::null())
@@ -106,7 +119,7 @@ impl Codex {
         let result = self
             .request(
                 "thread/list",
-                json!({"cwd":dir,"limit":50,"archived":false}),
+                json!({"cwd":dunce::simplified(dir),"limit":50,"archived":false}),
             )
             .await?;
         Ok(result["data"]
@@ -136,7 +149,7 @@ impl Codex {
         existing: Option<&str>,
         instructions: Option<&str>,
     ) -> Result<String> {
-        let mut args = json!({"cwd":dir,"sandbox":"workspace-write","approvalPolicy":"untrusted","approvalsReviewer":"user"});
+        let mut args = json!({"cwd":dunce::simplified(dir),"sandbox":"workspace-write","approvalPolicy":"untrusted","approvalsReviewer":"user"});
         if let Some(instructions) = instructions {
             args["developerInstructions"] = instructions.into();
         }
@@ -155,6 +168,16 @@ impl Codex {
         };
         let out = self.request(action, args).await?;
         ensure!(belongs(&out["thread"], dir), "incorrect runtime directory");
+        ensure!(
+            out["approvalPolicy"] == "untrusted"
+                && out["approvalsReviewer"] == "user"
+                && matches!(
+                    out["sandbox"]["type"].as_str(),
+                    Some("workspaceWrite" | "readOnly")
+                )
+                && out["sandbox"]["networkAccess"] != true,
+            "unexpected execution policy"
+        );
         let id = out["thread"]["id"]
             .as_str()
             .context("no thread")?

@@ -38,8 +38,9 @@ type Controls = mpsc::UnboundedReceiver<Effect>;
 pub async fn run(shared: Shared) -> Result<()> {
     let mut controls: Map<String, Control> = Map::new();
     let mut workers = JoinSet::new();
-    let mut poll = interval(Duration::from_millis(60));
+    let mut poll = interval(Duration::from_millis(15));
     let mut checked = 0;
+    let mut checks = JoinSet::<bool>::new();
     loop {
         poll.tick().await;
         while let Some(output) = workers.try_join_next() {
@@ -66,28 +67,37 @@ pub async fn run(shared: Shared) -> Result<()> {
                 }
             }
         }
-        if now() > checked + 30 {
+        if let Some(done) = checks.try_join_next() {
+            let ready = done.unwrap_or(false);
+            let mut caps = Set::from(["windows".into()]);
+            if ready {
+                caps.insert("codex".into());
+            }
+            let mut manager = guard(&shared)?;
+            if manager.setup().synthetic {
+                caps.insert("sample".into());
+            }
+            manager.set_node(ready, caps)?;
+        }
+        if checks.is_empty() && now() > checked + 24 {
             checked = now();
             let (test, path) = {
                 let manager = guard(&shared)?;
                 (manager.setup().synthetic, manager.setup().root.clone())
             };
-            let ready = if test {
-                true
-            } else {
-                match Codex::start(&path).await {
-                    Ok(mut c) => c.ready().await.unwrap_or(false),
-                    Err(_) => false,
+            checks.spawn(async move {
+                if test {
+                    return true;
                 }
-            };
-            let mut caps = Set::from(["windows".into()]);
-            if ready {
-                caps.insert("codex".into());
-            }
-            if test {
-                caps.insert("sample".into());
-            }
-            guard(&shared)?.set_node(ready, caps)?;
+                tokio::time::timeout(Duration::from_secs(12), async {
+                    match Codex::start(&path).await {
+                        Ok(mut c) => c.ready().await.unwrap_or(false),
+                        Err(_) => false,
+                    }
+                })
+                .await
+                .unwrap_or(false)
+            });
         }
         let mut station = guard(&shared)?;
         let m = &mut *station;
@@ -202,6 +212,41 @@ async fn sample(shared: Shared, j: &Job, mut commands: Controls) -> Result<()> {
         }
     }
 }
+fn execution_result(item: &Value) -> (State, String) {
+    let code = item["exitCode"].as_i64();
+    let status = item["status"].as_str();
+    let state = match (status, code) {
+        (Some("declined"), _) => State::Stopped,
+        (Some("completed"), Some(0)) => State::Complete,
+        (Some("failed"), _) | (Some("completed"), Some(_)) => State::Failed,
+        _ => State::Unconfirmed,
+    };
+    let detail = match state {
+        State::Complete => "命令完成 · Command completed",
+        State::Stopped => "拒绝执行 · Command declined",
+        State::Failed => "命令失败 · Command failed",
+        _ => "命令状态待核对 · Command status unknown",
+    };
+    let text = item["aggregatedOutput"]
+        .as_str()
+        .unwrap_or_default()
+        .to_ascii_lowercase();
+    let cause = if state != State::Failed {
+        ""
+    } else if text.contains("sandbox") {
+        " · sandbox"
+    } else if text.contains("access") || text.contains("denied") {
+        " · permission"
+    } else if text.contains("path") || text.contains("directory") {
+        " · path"
+    } else if text.contains("not recognized") {
+        " · tool"
+    } else {
+        ""
+    };
+    let exit = code.map(|n| format!(" · exit {n}")).unwrap_or_default();
+    (state, format!("{detail}{exit}{cause}"))
+}
 struct Question {
     rpc: Value,
     field: String,
@@ -237,6 +282,8 @@ async fn real(shared: Shared, j: &Job, mut commands: Controls) -> Result<()> {
         Ok(())
     })?;
     let mut approval: Option<(String, Value, u64)> = None;
+    let mut decisions = Set::<String>::new();
+    let mut outcomes = Map::<String, State>::new();
     let mut question: Option<Question> = None;
     let mut expiry = interval(Duration::from_secs(1));
     loop {
@@ -295,6 +342,17 @@ async fn real(shared: Shared, j: &Job, mut commands: Controls) -> Result<()> {
                             })?;
                         }
                     },
+                    "item/completed" if p["item"]["type"]=="commandExecution"=>{
+                        let item=&p["item"];
+                        if let Some(key)=item["id"].as_str(){
+                            let (result,detail)=execution_result(item);
+                            outcomes.insert(key.to_string(),result);
+                            update(&shared,|v|{
+                                v.sessions.get_mut(&j.session).unwrap().add(Author::System,detail,"manager",now());
+                                Ok(())
+                            })?;
+                        }
+                    },
                     "item/commandExecution/requestApproval"|"item/fileChange/requestApproval"=>{
                         let request=req.context("request id required")?;
                         if approval.is_some() || p["turnId"]!=turn || method.contains("fileChange") || p["command"].as_str().is_none(){
@@ -302,7 +360,15 @@ async fn real(shared: Shared, j: &Job, mut commands: Controls) -> Result<()> {
                             update(&shared,|v|{v.sessions.get_mut(&j.session).unwrap().add(Author::System,"已拒绝无法完整核对的变更 · Unverified scope".into(),"manager",now());Ok(())})?;
                             continue;
                         }
-                        let detail=format!("{}\n{}",p["command"].as_str().unwrap_or_default(),p["reason"].as_str().unwrap_or_default());
+                        let key=p["itemId"].as_str().context("missing runtime item")?;
+                        let in_scope=p["cwd"].as_str().is_some_and(|value|std::fs::canonicalize(value).is_ok_and(|path|path.starts_with(&dir)));
+                        if !in_scope || p["networkApprovalContext"].is_object(){
+                            c.reply(request,json!({"decision":"decline"})).await?;
+                            update(&shared,|v|{v.sessions.get_mut(&j.session).unwrap().add(Author::System,"超出项目范围，已拒绝 · Outside project".into(),"manager",now());Ok(())})?;
+                            continue;
+                        }
+                        decisions.insert(key.to_string());
+                        let detail=format!("{}\n{}\n{}",p["command"].as_str().unwrap_or_default(),p["reason"].as_str().unwrap_or_default(),p["cwd"].as_str().unwrap_or_default());
                         let key=update(&shared,|v|{
                             let s=v.sessions.get_mut(&j.session).unwrap();
                             s.decide(&turn,detail,"Codex · 执行命令".into(),v.epoch,now())
@@ -319,7 +385,15 @@ async fn real(shared: Shared, j: &Job, mut commands: Controls) -> Result<()> {
                         update(&shared,|v|{let s=v.sessions.get_mut(&j.session).unwrap();s.state=State::Input;s.add(Author::Agent,q["question"].as_str().unwrap_or_default().into(),"codex",now());Ok(())})?;
                     },
                     "turn/completed" if p["turn"]["id"]==turn=>{
-                        let state=match p["turn"]["status"].as_str(){Some("completed")=>State::Complete,Some("interrupted")=>State::Stopped,Some("failed")=>State::Failed,_=>State::Unconfirmed};
+                        let state=match p["turn"]["status"].as_str(){
+                            Some("completed") if decisions.iter().any(|id|outcomes.get(id).is_none_or(|s|*s==State::Unconfirmed))=>State::Unconfirmed,
+                            Some("completed") if decisions.iter().any(|id|outcomes.get(id)==Some(&State::Failed))=>State::Failed,
+                            Some("completed") if decisions.iter().any(|id|outcomes.get(id)==Some(&State::Stopped))=>State::Stopped,
+                            Some("completed")=>State::Complete,
+                            Some("interrupted")=>State::Stopped,
+                            Some("failed")=>State::Failed,
+                            _=>State::Unconfirmed
+                        };
                         return update(&shared,|v|v.transition(&j.id,state,if state==State::Failed{"Codex execution failed"}else{""},None,now()));
                     },
                     _=>if let Some(r)=req{c.refuse(r).await?;},
