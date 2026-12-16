@@ -64,6 +64,7 @@ try {
     if (!$apksigner) { throw 'Android build tools unavailable' }
     & $apksigner verify --verbose $apk
     if ($LASTEXITCODE) { throw 'APK verification failed' }
+    & (Join-Path $PSScriptRoot 'check-android.ps1') -Apk $apk -BuildTools (Split-Path -Parent $apksigner)
     & (Join-Path $PSScriptRoot 'check-artifacts.ps1') -Path $apk
     $out = [IO.Directory]::CreateDirectory((Join-Path $root 'artifacts')).FullName
     $dest = Join-Path $out "Melody-android-$Abi-test.apk"
