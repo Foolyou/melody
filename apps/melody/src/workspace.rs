@@ -980,7 +980,7 @@ pub(super) fn edit(a: Ui, page: Page) -> View {
         }
     }
     view().flex_1().child(
-        scroll()
+        form_scroll()
             .flex_1()
             .child(view().items_center().w_full().child(content)),
     )

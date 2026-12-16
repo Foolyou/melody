@@ -112,7 +112,7 @@ pub(super) fn setup(a: Ui) -> View {
                 .child(link(a.t("管理", "Manage"), move || a.go(Page::Manage))),
         );
     view().flex_1().child(
-        scroll()
+        form_scroll()
             .flex_1()
             .child(view().w_full().pt_5().items_center().child(content)),
     )
@@ -144,7 +144,7 @@ pub(super) fn page(a: Ui, page: Page) -> View {
         _ => inner.child(preferences(a)),
     };
     view().flex_1().child(bar).child(
-        scroll()
+        form_scroll()
             .flex_1()
             .child(view().w_full().items_center().child(inner)),
     )

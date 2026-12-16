@@ -185,6 +185,13 @@ pub(super) fn tab(label: &str, selected: bool, press: impl Fn() + 'static) -> Vi
 pub(super) fn link(label: &str, press: impl Fn() + 'static) -> View {
     tab(label, false, press)
 }
+pub(super) fn form_scroll() -> Scroll {
+    if cfg!(target_os = "ios") {
+        scroll().keyboard_taps(nsh_core::KeyboardTaps::Handled)
+    } else {
+        scroll()
+    }
+}
 pub(super) fn text_input(placeholder: &'static str) -> Input {
     let input = nsh_core::element::input().placeholder(placeholder);
     #[cfg(not(target_os = "android"))]

@@ -659,7 +659,7 @@ fn unlock(a: Ui, exists: bool) -> View {
             a.zh.update(|v| *v = !*v)
         }));
     view().flex_1().child(
-        scroll()
+        form_scroll()
             .flex_1()
             .child(view().w_full().items_center().pt_12().child(panel)),
     )
