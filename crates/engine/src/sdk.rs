@@ -103,7 +103,9 @@ fn secret(bytes: &[u8], _protect: bool) -> Result<Zeroizing<Vec<u8>>> {
     return crate::store::protect(bytes, _protect);
     #[cfg(target_os = "android")]
     return crate::android::protect(bytes, _protect);
-    #[cfg(not(any(windows, target_os = "android")))]
+    #[cfg(target_os = "ios")]
+    return crate::ios::protect(bytes, _protect);
+    #[cfg(not(any(windows, target_os = "android", target_os = "ios")))]
     Ok(Zeroizing::new(bytes.to_vec()))
 }
 impl Sdk {
@@ -332,9 +334,13 @@ impl Sdk {
         Ok(())
     }
     fn storage_days(db: &Store) -> Result<u64> {
-        Ok(db
-            .get::<u64>("days")?
-            .unwrap_or(if cfg!(target_os = "android") { 90 } else { 0 }))
+        Ok(db.get::<u64>("days")?.unwrap_or(
+            if cfg!(any(target_os = "android", target_os = "ios")) {
+                90
+            } else {
+                0
+            },
+        ))
     }
     pub fn set_days(&mut self, days: u64) -> Result<()> {
         ensure!(days <= 36500, "invalid range");

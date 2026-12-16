@@ -6,6 +6,8 @@ mod controls;
 mod delegation;
 #[cfg(windows)]
 mod desktop;
+#[cfg(target_os = "ios")]
+mod ios;
 #[cfg(target_os = "android")]
 mod network;
 mod planning;
@@ -325,7 +327,7 @@ impl Ui {
         self.status.set(self.frame());
     }
     fn back(self) -> bool {
-        #[cfg(target_os = "android")]
+        #[cfg(any(target_os = "android", target_os = "ios"))]
         if keyboard_height().0 > 0.0 {
             dismiss_keyboard();
             return true;
@@ -377,7 +379,7 @@ impl Ui {
                 }
             }
         }
-        if (!next.unlocked && last.unlocked) || switched {
+        if (!next.unlocked && (last.unlocked || last.generation != next.generation)) || switched {
             self.erase();
         }
         if switched && let Some(navigation) = self.pending.get_untracked() {
@@ -437,6 +439,12 @@ impl Ui {
         self.status.set(next);
     }
 }
+#[cfg(target_os = "ios")]
+fn surface() -> impl IntoElement {
+    surface_on(ios::bus(), 0)
+}
+
+#[cfg(not(target_os = "ios"))]
 fn surface() -> impl IntoElement {
     #[cfg(windows)]
     let base = std::env::var_os("MELODY_HOME")
@@ -475,7 +483,9 @@ fn surface_on(bus: &'static Bus, slot: u8) -> impl IntoElement {
         #[cfg(windows)]
         compact: desktop::compact(),
         #[cfg(not(windows))]
-        compact: computed(|| cfg!(target_os = "android") || window().width < px(780.)),
+        compact: computed(|| {
+            cfg!(any(target_os = "ios", target_os = "android")) || window().width < px(780.)
+        }),
         tabs: signal(Vec::new()),
         pending: signal(None),
         timeline: signal(false),
@@ -515,6 +525,8 @@ fn surface_on(bus: &'static Bus, slot: u8) -> impl IntoElement {
     let hidden = signal(0u64);
     let _refresh = set_interval(Duration::from_millis(16), move || {
         app.tick();
+        #[cfg(target_os = "ios")]
+        ios::uncover(app);
         let entered = code_started.get_untracked();
         if entered != 0 && now().saturating_sub(entered) >= 300 {
             app.code.set(String::new());
@@ -526,14 +538,14 @@ fn surface_on(bus: &'static Bus, slot: u8) -> impl IntoElement {
         }
         if app.bus.snapshot().unlocked {
             let inactive = hidden.get_untracked();
-            if (!cfg!(target_os = "android") && bus.idle() >= 900)
+            if (!cfg!(any(target_os = "ios", target_os = "android")) && bus.idle() >= 900)
                 || (inactive != 0 && now().saturating_sub(inactive) >= 300)
             {
                 app.lock();
             }
         }
     });
-    if cfg!(target_os = "android") {
+    if cfg!(any(target_os = "ios", target_os = "android")) {
         effect(move || {
             if lifecycle() == Lifecycle::Active {
                 #[cfg(target_os = "android")]
@@ -547,6 +559,7 @@ fn surface_on(bus: &'static Bus, slot: u8) -> impl IntoElement {
                 hidden.set(now());
             }
         });
+        #[cfg(target_os = "android")]
         on_back_press(move || app.back());
     }
     on_key("ctrl+l", move |_| app.lock());
@@ -555,10 +568,11 @@ fn surface_on(bus: &'static Bus, slot: u8) -> impl IntoElement {
         app.back();
     });
     let open = computed(move || app.status.with(|m| m.unlocked));
-    let obscured =
-        computed(move || cfg!(target_os = "android") && lifecycle() != Lifecycle::Active);
+    let obscured = computed(move || {
+        cfg!(any(target_os = "ios", target_os = "android")) && lifecycle() != Lifecycle::Active
+    });
     let surface = view().flex_1().bg(move || palette().base).p_safe_area();
-    #[cfg(target_os = "android")]
+    #[cfg(any(target_os = "ios", target_os = "android"))]
     let surface = surface.pb(|| px(safe_area().bottom.0.max(keyboard_height().0)));
     surface.child(dynamic(move || {
         if obscured.get() {

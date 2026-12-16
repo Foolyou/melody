@@ -28,3 +28,6 @@ ndk-context = "0.1"
 nsh = { package = "nsh-platform-android", version = "=0.9.0", default-features=false, features = ["svg"] }
 ndk-sys = { version = "0.6", features = ["media"] }
 quircs = "0.10"
+
+[target.'cfg(target_os="ios")'.dependencies]
+nsh-platform-ios = { version = "=0.9.0", default-features = false, features = ["svg"] }

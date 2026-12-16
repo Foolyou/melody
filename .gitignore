@@ -18,3 +18,12 @@
 *.user
 *.der
 *.p12
+/ios/build/
+**/xcuserdata/
+*.xcuserstate
+*.xcarchive/
+*.xcresult/
+*.ipa
+*.mobileprovision
+*.p8
+/ios/Melody/Assets.xcassets/AppIcon.appiconset/AppIcon.png

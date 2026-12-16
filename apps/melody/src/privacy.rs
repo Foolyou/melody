@@ -85,7 +85,9 @@ pub fn secure_task() {
     }));
 }
 
-#[cfg(not(any(windows, target_os = "android")))]
+#[cfg(target_os = "ios")]
+pub use super::ios::screen_locked;
+#[cfg(not(any(windows, target_os = "android", target_os = "ios")))]
 pub fn screen_locked() -> bool {
     true
 }

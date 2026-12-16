@@ -163,6 +163,10 @@ fn pair(a: Ui) -> View {
     {
         card = card.child(super::camera::scanner(a));
     }
+    #[cfg(target_os = "ios")]
+    {
+        card = card.child(super::ios::scanner(a));
+    }
     card = card
         .child(field(
             a,
@@ -173,9 +177,16 @@ fn pair(a: Ui) -> View {
         .child(link(
             a.t("粘贴邀请码", "Paste invitation"),
             move || {
+                let generation = a.bus.snapshot().generation;
                 drop(spawn(async move {
-                    let code = clipboard_text().await;
-                    a.code.set(code.trim().to_owned());
+                    let code = Zeroizing::new(clipboard_text().await);
+                    let current = a.bus.snapshot();
+                    if current.unlocked
+                        && current.generation == generation
+                        && a.page.get_untracked() == Page::Pair
+                    {
+                        a.code.set(code.trim().to_owned());
+                    }
                 }));
             },
         ))

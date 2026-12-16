@@ -1,0 +1,217 @@
+{
+	archiveVersion = 1;
+	classes = {};
+	objectVersion = 60;
+	objects = {
+		FFFFFFFFFFFFFFFFFF000000 = { isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "main.swift"; sourceTree = "<group>"; };
+		FFFFFFFFFFFFFFFFFF000001 = { isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "InvitationCamera.swift"; sourceTree = "<group>"; };
+		FFFFFFFFFFFFFFFFFF000002 = { isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = "Client.h"; sourceTree = "<group>"; };
+		FFFFFFFFFFFFFFFFFF000003 = { isa = PBXFileReference; lastKnownFileType = folder.assetcatalog; path = "Assets.xcassets"; sourceTree = "<group>"; };
+		FFFFFFFFFFFFFFFFFF000004 = { isa = PBXFileReference; lastKnownFileType = text.xml; path = "PrivacyInfo.xcprivacy"; sourceTree = "<group>"; };
+		FFFFFFFFFFFFFFFFFF000005 = { isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "MelodyUITests.swift"; sourceTree = "<group>"; };
+		FFFFFFFFFFFFFFFFFF000006 = { isa = PBXFileReference; lastKnownFileType = text.plist.strings; name = "en"; path = "en.lproj/InfoPlist.strings"; sourceTree = "<group>"; };
+		FFFFFFFFFFFFFFFFFF000007 = { isa = PBXFileReference; lastKnownFileType = text.plist.strings; name = "zh-Hans"; path = "zh-Hans.lproj/InfoPlist.strings"; sourceTree = "<group>"; };
+		BBBBBBBBBBBBBBBBBB000000 = { isa = PBXBuildFile; fileRef = FFFFFFFFFFFFFFFFFF000000; };
+		BBBBBBBBBBBBBBBBBB000001 = { isa = PBXBuildFile; fileRef = FFFFFFFFFFFFFFFFFF000001; };
+		BBBBBBBBBBBBBBBBBB000003 = { isa = PBXBuildFile; fileRef = FFFFFFFFFFFFFFFFFF000003; };
+		BBBBBBBBBBBBBBBBBB000004 = { isa = PBXBuildFile; fileRef = FFFFFFFFFFFFFFFFFF000004; };
+		BBBBBBBBBBBBBBBBBB000005 = { isa = PBXBuildFile; fileRef = FFFFFFFFFFFFFFFFFF000005; };
+		BBBBBBBBBBBBBBBBBB000008 = { isa = PBXBuildFile; fileRef = FFFFFFFFFFFFFFFFFF000008; };
+		FFFFFFFFFFFFFFFFFF000008 = { isa = PBXVariantGroup; children = (FFFFFFFFFFFFFFFFFF000006, FFFFFFFFFFFFFFFFFF000007, ); name = InfoPlist.strings; sourceTree = "<group>"; };
+		FFFFFFFFFFFFFFFFFF000009 = { isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = Melody.app; sourceTree = BUILT_PRODUCTS_DIR; };
+		FFFFFFFFFFFFFFFFFF000010 = { isa = PBXFileReference; explicitFileType = wrapper.cfbundle; includeInIndex = 0; path = MelodyUITests.xctest; sourceTree = BUILT_PRODUCTS_DIR; };
+		EEEEEEEEEEEEEEEEEE000000 = { isa = PBXGroup; children = (EEEEEEEEEEEEEEEEEE000001, EEEEEEEEEEEEEEEEEE000002, EEEEEEEEEEEEEEEEEE000003, ); sourceTree = "<group>"; };
+		EEEEEEEEEEEEEEEEEE000001 = { isa = PBXGroup; children = (FFFFFFFFFFFFFFFFFF000000, FFFFFFFFFFFFFFFFFF000001, FFFFFFFFFFFFFFFFFF000002, FFFFFFFFFFFFFFFFFF000003, FFFFFFFFFFFFFFFFFF000004, FFFFFFFFFFFFFFFFFF000008, ); path = Melody; sourceTree = "<group>"; };
+		EEEEEEEEEEEEEEEEEE000002 = { isa = PBXGroup; children = (FFFFFFFFFFFFFFFFFF000005, ); path = MelodyUITests; sourceTree = "<group>"; };
+		EEEEEEEEEEEEEEEEEE000003 = { isa = PBXGroup; children = (FFFFFFFFFFFFFFFFFF000009, FFFFFFFFFFFFFFFFFF000010, ); name = Products; sourceTree = "<group>"; };
+		DDDDDDDDDDDDDDDDDD000000 = { isa = PBXSourcesBuildPhase; buildActionMask = 2147483647; files = (BBBBBBBBBBBBBBBBBB000000, BBBBBBBBBBBBBBBBBB000001, ); runOnlyForDeploymentPostprocessing = 0; };
+		DDDDDDDDDDDDDDDDDD000001 = { isa = PBXResourcesBuildPhase; buildActionMask = 2147483647; files = (BBBBBBBBBBBBBBBBBB000003, BBBBBBBBBBBBBBBBBB000004, BBBBBBBBBBBBBBBBBB000008, ); runOnlyForDeploymentPostprocessing = 0; };
+		DDDDDDDDDDDDDDDDDD000002 = { isa = PBXFrameworksBuildPhase; buildActionMask = 2147483647; files = (); runOnlyForDeploymentPostprocessing = 0; };
+		DDDDDDDDDDDDDDDDDD000003 = { isa = PBXSourcesBuildPhase; buildActionMask = 2147483647; files = (BBBBBBBBBBBBBBBBBB000005, ); runOnlyForDeploymentPostprocessing = 0; };
+		DDDDDDDDDDDDDDDDDD000004 = { isa = PBXFrameworksBuildPhase; buildActionMask = 2147483647; files = (); runOnlyForDeploymentPostprocessing = 0; };
+		DDDDDDDDDDDDDDDDDD000005 = { isa = PBXResourcesBuildPhase; buildActionMask = 2147483647; files = (); runOnlyForDeploymentPostprocessing = 0; };
+		DDDDDDDDDDDDDDDDDD000006 = {
+			isa = PBXShellScriptBuildPhase;
+			alwaysOutOfDate = 1;
+			buildActionMask = 2147483647;
+			files = ();
+			inputPaths = ();
+			name = "Build Rust client and iPhone assets";
+			outputPaths = ("$(DERIVED_FILE_DIR)/libmelody_app.a", "$(SRCROOT)/Melody/Assets.xcassets/AppIcon.appiconset/AppIcon.png", );
+			runOnlyForDeploymentPostprocessing = 0;
+			shellPath = /bin/bash;
+			shellScript = "exec /bin/bash \"$SRCROOT/BuildScripts/client.sh\"\n";
+		};
+		EEEEEEEEEEEEEEEEEE000004 = { isa = PBXContainerItemProxy; containerPortal = AAAAAAAAAAAAAAAAAA100001; proxyType = 1; remoteGlobalIDString = AAAAAAAAAAAAAAAAAA100004; remoteInfo = Melody; };
+		EEEEEEEEEEEEEEEEEE000005 = { isa = PBXTargetDependency; target = AAAAAAAAAAAAAAAAAA100004; targetProxy = EEEEEEEEEEEEEEEEEE000004; };
+		AAAAAAAAAAAAAAAAAA100004 = {
+			isa = PBXNativeTarget;
+			buildConfigurationList = CCCCCCCCCCCCCCCCCC000001;
+			buildPhases = (DDDDDDDDDDDDDDDDDD000006, DDDDDDDDDDDDDDDDDD000000, DDDDDDDDDDDDDDDDDD000002, DDDDDDDDDDDDDDDDDD000001, );
+			buildRules = ();
+			dependencies = ();
+			name = Melody;
+			productName = Melody;
+			productReference = FFFFFFFFFFFFFFFFFF000009;
+			productType = "com.apple.product-type.application";
+		};
+		AAAAAAAAAAAAAAAAAA100006 = {
+			isa = PBXNativeTarget;
+			buildConfigurationList = CCCCCCCCCCCCCCCCCC000002;
+			buildPhases = (DDDDDDDDDDDDDDDDDD000003, DDDDDDDDDDDDDDDDDD000004, DDDDDDDDDDDDDDDDDD000005, );
+			buildRules = ();
+			dependencies = (EEEEEEEEEEEEEEEEEE000005, );
+			name = MelodyUITests;
+			productName = MelodyUITests;
+			productReference = FFFFFFFFFFFFFFFFFF000010;
+			productType = "com.apple.product-type.bundle.ui-testing";
+		};
+		AAAAAAAAAAAAAAAAAA100001 = {
+			isa = PBXProject;
+			attributes = {
+				BuildIndependentTargetsInParallel = YES;
+				LastSwiftUpdateCheck = 2600;
+				LastUpgradeCheck = 2600;
+				TargetAttributes = {
+					AAAAAAAAAAAAAAAAAA100004 = { CreatedOnToolsVersion = 26.0; };
+					AAAAAAAAAAAAAAAAAA100006 = { CreatedOnToolsVersion = 26.0; TestTargetID = AAAAAAAAAAAAAAAAAA100004; };
+				};
+			};
+			buildConfigurationList = CCCCCCCCCCCCCCCCCC000000;
+			compatibilityVersion = "Xcode 15.0";
+			developmentRegion = en;
+			hasScannedForEncodings = 0;
+			knownRegions = (en, Base, "zh-Hans", );
+			mainGroup = EEEEEEEEEEEEEEEEEE000000;
+			productRefGroup = EEEEEEEEEEEEEEEEEE000003;
+			projectDirPath = "";
+			projectRoot = "";
+			targets = (AAAAAAAAAAAAAAAAAA100004, AAAAAAAAAAAAAAAAAA100006, );
+		};
+		CCCCCCCCCCCCCCCCCC000010 = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				CLANG_ENABLE_MODULES = YES;
+				CLANG_ENABLE_OBJC_ARC = YES;
+				CODE_SIGN_STYLE = Automatic;
+				CURRENT_PROJECT_VERSION = 1;
+				DEAD_CODE_STRIPPING = YES;
+				ENABLE_USER_SCRIPT_SANDBOXING = NO;
+				GENERATE_INFOPLIST_FILE = YES;
+				IPHONEOS_DEPLOYMENT_TARGET = 17.0;
+				MARKETING_VERSION = 0.2.0;
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				SDKROOT = iphoneos;
+				SUPPORTED_PLATFORMS = "iphoneos iphonesimulator";
+				SUPPORTS_MACCATALYST = NO;
+				SWIFT_VERSION = 5.0;
+				TARGETED_DEVICE_FAMILY = 1;
+				DEBUG_INFORMATION_FORMAT = dwarf;
+				ENABLE_TESTABILITY = YES;
+				ONLY_ACTIVE_ARCH = YES;
+				SWIFT_ACTIVE_COMPILATION_CONDITIONS = "DEBUG $(inherited)";
+				SWIFT_OPTIMIZATION_LEVEL = "-Onone";
+			};
+			name = Debug;
+		};
+		CCCCCCCCCCCCCCCCCC000011 = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				CLANG_ENABLE_MODULES = YES;
+				CLANG_ENABLE_OBJC_ARC = YES;
+				CODE_SIGN_STYLE = Automatic;
+				CURRENT_PROJECT_VERSION = 1;
+				DEAD_CODE_STRIPPING = YES;
+				ENABLE_USER_SCRIPT_SANDBOXING = NO;
+				GENERATE_INFOPLIST_FILE = YES;
+				IPHONEOS_DEPLOYMENT_TARGET = 17.0;
+				MARKETING_VERSION = 0.2.0;
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				SDKROOT = iphoneos;
+				SUPPORTED_PLATFORMS = "iphoneos iphonesimulator";
+				SUPPORTS_MACCATALYST = NO;
+				SWIFT_VERSION = 5.0;
+				TARGETED_DEVICE_FAMILY = 1;
+				DEBUG_INFORMATION_FORMAT = "dwarf-with-dsym";
+				SWIFT_COMPILATION_MODE = wholemodule;
+				VALIDATE_PRODUCT = YES;
+			};
+			name = Release;
+		};
+		CCCCCCCCCCCCCCCCCC000000 = {
+			isa = XCConfigurationList;
+			buildConfigurations = (CCCCCCCCCCCCCCCCCC000010, CCCCCCCCCCCCCCCCCC000011, );
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Release;
+		};
+		CCCCCCCCCCCCCCCCCC000012 = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
+				INFOPLIST_KEY_CFBundleDisplayName = Melody;
+				INFOPLIST_KEY_LSApplicationCategoryType = "public.app-category.productivity";
+				INFOPLIST_KEY_NSCameraUsageDescription = "Scan a single-use invitation to connect to your workstation.";
+				INFOPLIST_KEY_NSLocalNetworkUsageDescription = "Pair with your workstation and follow projects on the local network.";
+				INFOPLIST_KEY_UIApplicationSceneManifest_Generation = YES;
+				INFOPLIST_KEY_UIApplicationSupportsIndirectInputEvents = YES;
+				INFOPLIST_KEY_UILaunchScreen_Generation = YES;
+				INFOPLIST_KEY_UISupportedInterfaceOrientations = "UIInterfaceOrientationPortrait UIInterfaceOrientationLandscapeLeft UIInterfaceOrientationLandscapeRight";
+				LD_RUNPATH_SEARCH_PATHS = ("$(inherited)", "@executable_path/Frameworks", );
+				LIBRARY_SEARCH_PATHS = ("$(inherited)", "$(DERIVED_FILE_DIR)", );
+				OTHER_LDFLAGS = ("$(inherited)", "-lmelody_app", "-lc++", "-liconv", "-lz", "-lresolv", "-framework", CoreFoundation, "-framework", Foundation, "-framework", Security, "-framework", SystemConfiguration, "-framework", CoreGraphics, "-framework", CoreText, "-framework", ImageIO, "-framework", IOSurface, "-framework", QuartzCore, "-framework", UIKit, "-framework", CoreTelephony, "-framework", Network, "-framework", AuthenticationServices, "-framework", AVFoundation, "-framework", CoreMedia, "-framework", CoreVideo, "-framework", Metal, "-framework", WebKit, "-framework", PhotosUI, "-framework", UniformTypeIdentifiers, );
+				PRODUCT_BUNDLE_IDENTIFIER = app.melody.ios;
+				SWIFT_OBJC_BRIDGING_HEADER = "Melody/Client.h";
+			};
+			name = Debug;
+		};
+		CCCCCCCCCCCCCCCCCC000013 = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
+				INFOPLIST_KEY_CFBundleDisplayName = Melody;
+				INFOPLIST_KEY_LSApplicationCategoryType = "public.app-category.productivity";
+				INFOPLIST_KEY_NSCameraUsageDescription = "Scan a single-use invitation to connect to your workstation.";
+				INFOPLIST_KEY_NSLocalNetworkUsageDescription = "Pair with your workstation and follow projects on the local network.";
+				INFOPLIST_KEY_UIApplicationSceneManifest_Generation = YES;
+				INFOPLIST_KEY_UIApplicationSupportsIndirectInputEvents = YES;
+				INFOPLIST_KEY_UILaunchScreen_Generation = YES;
+				INFOPLIST_KEY_UISupportedInterfaceOrientations = "UIInterfaceOrientationPortrait UIInterfaceOrientationLandscapeLeft UIInterfaceOrientationLandscapeRight";
+				LD_RUNPATH_SEARCH_PATHS = ("$(inherited)", "@executable_path/Frameworks", );
+				LIBRARY_SEARCH_PATHS = ("$(inherited)", "$(DERIVED_FILE_DIR)", );
+				OTHER_LDFLAGS = ("$(inherited)", "-lmelody_app", "-lc++", "-liconv", "-lz", "-lresolv", "-framework", CoreFoundation, "-framework", Foundation, "-framework", Security, "-framework", SystemConfiguration, "-framework", CoreGraphics, "-framework", CoreText, "-framework", ImageIO, "-framework", IOSurface, "-framework", QuartzCore, "-framework", UIKit, "-framework", CoreTelephony, "-framework", Network, "-framework", AuthenticationServices, "-framework", AVFoundation, "-framework", CoreMedia, "-framework", CoreVideo, "-framework", Metal, "-framework", WebKit, "-framework", PhotosUI, "-framework", UniformTypeIdentifiers, );
+				PRODUCT_BUNDLE_IDENTIFIER = app.melody.ios;
+				SWIFT_OBJC_BRIDGING_HEADER = "Melody/Client.h";
+			};
+			name = Release;
+		};
+		CCCCCCCCCCCCCCCCCC000001 = {
+			isa = XCConfigurationList;
+			buildConfigurations = (CCCCCCCCCCCCCCCCCC000012, CCCCCCCCCCCCCCCCCC000013, );
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Release;
+		};
+		CCCCCCCCCCCCCCCCCC000014 = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				PRODUCT_BUNDLE_IDENTIFIER = app.melody.ios.uitests;
+				TEST_TARGET_NAME = Melody;
+			};
+			name = Debug;
+		};
+		CCCCCCCCCCCCCCCCCC000015 = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				PRODUCT_BUNDLE_IDENTIFIER = app.melody.ios.uitests;
+				TEST_TARGET_NAME = Melody;
+			};
+			name = Release;
+		};
+		CCCCCCCCCCCCCCCCCC000002 = {
+			isa = XCConfigurationList;
+			buildConfigurations = (CCCCCCCCCCCCCCCCCC000014, CCCCCCCCCCCCCCCCCC000015, );
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Release;
+		};
+	};
+	rootObject = AAAAAAAAAAAAAAAAAA100001;
+}
