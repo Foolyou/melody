@@ -937,9 +937,13 @@ impl Worker {
             }
             Event::ClearInvite => self.ui.invite = None,
             Event::Pair(code) => {
-                let done = sdk
-                    .begin_join(&code, if cfg!(windows) { "Windows" } else { "Android" })
-                    .await?;
+                let device = match std::env::consts::OS {
+                    "windows" => "Windows",
+                    "android" => "Android",
+                    "ios" => "iPhone",
+                    _ => "Melody",
+                };
+                let done = sdk.begin_join(&code, device).await?;
                 if done {
                     self.ui.trust_failure = false;
                     self.ui.problem = "";
