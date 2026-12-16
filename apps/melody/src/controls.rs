@@ -68,7 +68,12 @@ pub(super) fn brand() -> View {
                 .h(px(36.))
                 .justify_center()
                 .items_center()
-                .child(text("♫").text_color(rgb(0xffffff)).text_size(px(24.))),
+                .child(
+                    text("♫")
+                        .accessible(false)
+                        .text_color(rgb(0xffffff))
+                        .text_size(px(24.)),
+                ),
         )
         .child(
             text("Melody")
@@ -182,34 +187,40 @@ pub(super) fn link(label: &str, press: impl Fn() + 'static) -> View {
 }
 pub(super) fn field(a: Ui, s: Signal<String>, placeholder: &'static str, secure: bool) -> View {
     let p = palette();
-    view().w_full().gap_1().child(help(placeholder)).child(
-        nsh_core::element::input()
-            .w_full()
-            .min_h(px(46.))
-            .px_3()
-            .py_2()
-            .label(placeholder.to_string())
-            .masked(secure)
-            .rounded(px(9.))
-            .border_1()
-            .border_color(p.soft)
-            .focus_visible(move |s| {
-                s.outline(px(2.))
-                    .outline_offset(px(1.))
-                    .outline_color(p.accent)
-            })
-            .bg(p.field)
-            .placeholder(placeholder)
-            .placeholder_color(p.soft)
-            .text_size(px(16.))
-            .text_color(p.ink)
-            .value(move || s.get())
-            .auto_correct(false)
-            .on_change(move |v: &str| {
-                a.bus.touch();
-                s.set(v.to_owned())
-            }),
-    )
+    let input = nsh_core::element::input();
+    #[cfg(not(target_os = "android"))]
+    let input = input.label(placeholder.to_string());
+    view()
+        .w_full()
+        .gap_1()
+        .child(help(placeholder).accessible(false))
+        .child(
+            input
+                .w_full()
+                .min_h(px(46.))
+                .px_3()
+                .py_2()
+                .masked(secure)
+                .rounded(px(9.))
+                .border_1()
+                .border_color(p.soft)
+                .focus_visible(move |s| {
+                    s.outline(px(2.))
+                        .outline_offset(px(1.))
+                        .outline_color(p.accent)
+                })
+                .bg(p.field)
+                .placeholder(placeholder)
+                .placeholder_color(p.soft)
+                .text_size(px(16.))
+                .text_color(p.ink)
+                .value(move || s.get())
+                .auto_correct(false)
+                .on_change(move |v: &str| {
+                    a.bus.touch();
+                    s.set(v.to_owned())
+                }),
+        )
 }
 
 #[cfg(test)]
