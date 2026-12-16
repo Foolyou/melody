@@ -13,6 +13,30 @@ cleanup() {
 }
 trap cleanup EXIT
 
+probe_storage() {
+    local container
+    if ! container="$(xcrun simctl get_app_container "$udid" app.melody.ios data 2>/dev/null)"; then
+        echo "Simulator data container unavailable"
+        return 1
+    fi
+    python3 - "$container" <<'PY'
+import sys
+from pathlib import Path
+
+storage = Path(sys.argv[1]) / "Library/Application Support/MelodyRust/client/default"
+header = storage / "vault.header"
+db = storage / "vault.sqlite"
+if not header.is_file() or not header.stat().st_size:
+    raise SystemExit("Simulator vault header missing")
+if not db.is_file() or db.stat().st_size < 4096:
+    raise SystemExit("Simulator vault database missing")
+with db.open("rb") as data:
+    if data.read(16) == b"SQLite format 3\x00":
+        raise SystemExit("Plaintext SQLite header detected")
+print("Simulator vault present, no plaintext SQLite header")
+PY
+}
+
 run_xcode() {
     local log="$sandbox/build.log" started="$SECONDS"
     if ! xcodebuild -project ios/Melody.xcodeproj -scheme Melody -hideShellScriptEnvironment "$@" 2>&1 |
@@ -21,6 +45,7 @@ run_xcode() {
             xcrun xcresulttool get test-results summary --path "$sandbox/Test.xcresult" >"$sandbox/results.json" 2>/dev/null || true
         fi
         python3 ios/Scripts/report.py "$log" "$sandbox/results.json"
+        if [[ "$1" == test ]]; then probe_storage || true; fi
         return 1
     fi
     echo "Melody $1 completed in $((SECONDS - started))s"
@@ -54,6 +79,7 @@ if not (stats["passedTests"] >= 1 and stats["failedTests"] == 0 and stats["skipp
     raise SystemExit("iOS UI validation incomplete")
 print("UI tests passed", stats["passedTests"])
 PY
+        probe_storage
         ;;
     device)
         run_xcode archive -configuration Release -destination 'generic/platform=iOS' \
