@@ -26,7 +26,7 @@ function Invoke-SetupTest([string] $File, [string[]] $Options = @()) {
 }
 function Invoke-DemoCli([string[]] $Arguments) {
     $text = $password | & $cli --json --instance example @Arguments
-    if ($LASTEXITCODE) { throw 'Demo CLI failed' }
+    if ($LASTEXITCODE) { throw "Demo CLI failed at line $($MyInvocation.ScriptLineNumber) with exit code $LASTEXITCODE" }
     if ($text) { $text | ConvertFrom-Json }
 }
 function Stop-DemoInstance {
