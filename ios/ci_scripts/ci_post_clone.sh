@@ -21,3 +21,6 @@ echo "$digest  rustup-init" | shasum -a 256 -c -
 chmod 700 rustup-init
 export CARGO_HOME="$tools/cargo" RUSTUP_HOME="$tools/rustup"
 ./rustup-init -y --no-modify-path --profile minimal --default-toolchain 1.97.0 --target aarch64-apple-ios
+if [[ "${CI_XCODEBUILD_ACTION:-}" != archive ]]; then
+    "$CARGO_HOME/bin/rustup" target add --toolchain 1.97.0 aarch64-apple-ios-sim x86_64-apple-ios
+fi
