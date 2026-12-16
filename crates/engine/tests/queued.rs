@@ -249,3 +249,86 @@ async fn queued_posts_are_opaque_rechecked_and_recover_original_receipts() -> Re
     forward.abort();
     Ok(())
 }
+
+#[test]
+fn independent_process_caches_preserve_all_pending_commands_and_cannot_restore_expired_access()
+-> Result<()> {
+    let temp = tempfile::tempdir()?;
+    let password = id();
+    let dir = temp.path().join("client");
+    let mut ui = Sdk::create(&dir, &password)?;
+    let actor = ui.id();
+    let manager = Station::create(
+        Store::create(&temp.path().join("manager"), &id())?,
+        Setup {
+            root: temp.path().into(),
+            instance: "station".into(),
+            label: "Example".into(),
+            synthetic: true,
+            projects: vec![("Sample".into(), "sample".into())],
+            relay: None,
+            lan: None,
+        },
+        &actor,
+    )?;
+    ui.trust_local(manager.route(), manager.ledger.view.clone())?;
+    let space = ui.book.selected.clone();
+    let sid = ui.current()?.view.sessions.keys().next().unwrap().clone();
+    let action = |body: &str| Action::Send {
+        session: sid.clone(),
+        text: body.into(),
+        generation: 0,
+        turn: None,
+    };
+    let mut cli = Sdk::open(&dir, &password)?;
+    let first = ui.enqueue(action("First document"))?;
+    let second = cli.enqueue(action("Second document"))?;
+    ui.select(&space)?;
+    let mut audit = Sdk::open(&dir, &password)?;
+    let queued: Vec<_> = audit
+        .current()?
+        .outbox
+        .iter()
+        .map(|item| item.cmd.id.clone())
+        .collect();
+    assert_eq!(queued, [first, second]);
+    let gate = std::sync::Barrier::new(2);
+    std::thread::scope(|pool| -> Result<()> {
+        let left = pool.spawn(|| {
+            gate.wait();
+            ui.enqueue(action("One"))
+        });
+        let right = pool.spawn(|| {
+            gate.wait();
+            cli.enqueue(action("Two"))
+        });
+        let a = left.join().unwrap()?;
+        let b = right.join().unwrap()?;
+        let all = Sdk::open(&dir, &password)?;
+        let pending = &all.current()?.outbox;
+        assert_eq!(pending.len(), 4);
+        assert!(pending.iter().any(|q| q.cmd.id == a));
+        assert!(pending.iter().any(|q| q.cmd.id == b));
+        Ok(())
+    })?;
+    let old = Edit::empty(&cli.current()?.view.sessions[&sid]);
+    audit
+        .book
+        .spaces
+        .get_mut(&space)
+        .unwrap()
+        .view
+        .devices
+        .get_mut(&actor)
+        .unwrap()
+        .until = now();
+    audit.set_days(30)?;
+    assert!(audit.purge_expired()?);
+    assert!(cli.enqueue(action("No longer authorized")).is_err());
+    assert!(cli.save_draft(&sid, &old).is_err());
+    assert!(cli.draft(&sid).is_err());
+    assert!(ui.select(&space).is_err());
+    assert!(ui.set_days(7).is_err());
+    assert!(Sdk::open(&dir, &password)?.book.spaces.is_empty());
+    Ok(())
+}

@@ -154,6 +154,15 @@ impl Store {
             f(self)
         }
     }
+    pub(crate) fn write<T>(&self, f: impl FnOnce(&Self) -> Result<T>) -> Result<T> {
+        let tx = rusqlite::Transaction::new_unchecked(
+            &self.db,
+            rusqlite::TransactionBehavior::Immediate,
+        )?;
+        let output = f(self)?;
+        tx.commit()?;
+        Ok(output)
+    }
     pub fn transaction<T>(&self, f: impl FnOnce(&Self) -> Result<T>) -> Result<T> {
         let tx = self.db.unchecked_transaction()?;
         let output = f(self)?;

@@ -1,3 +1,4 @@
+mod outbox;
 use crate::{
     domain::*,
     link::{Candidate, Client, Invitation, Link, Reply, Request},
@@ -153,9 +154,7 @@ impl Sdk {
             clients.insert(key.clone(), Client::new(cache.link.clone(), device.clone()));
             book.spaces.insert(key, cache);
         }
-        let days = store
-            .get::<u64>("days")?
-            .unwrap_or(if cfg!(target_os = "android") { 90 } else { 0 });
+        let days = Self::storage_days(&store)?;
         let mut value = Self {
             store,
             device,
@@ -246,8 +245,24 @@ impl Sdk {
             .unwrap_or_default()
     }
     pub fn select(&mut self, space: &str) -> Result<()> {
+        let previous = self.book.selected.clone();
         self.focus(space)?;
-        self.persist()
+        if let Err(error) = self.store.write(|db| {
+            let mut index = db.get::<Index>("index")?.context("unknown space")?;
+            ensure!(
+                index.spaces.iter().any(|id| id == space),
+                "device authorization unavailable"
+            );
+            let cache = self.current()?.header(db)?;
+            cache.view.grant(&self.id(), now())?;
+            index.selected = space.into();
+            db.set("index", &index)?;
+            Ok(())
+        }) {
+            self.book.selected = previous;
+            return Err(error);
+        }
+        Ok(())
     }
     pub fn focus(&mut self, space: &str) -> Result<()> {
         self.book
@@ -291,7 +306,6 @@ impl Sdk {
             "existing space or identity mismatch"
         );
         view.grant(&self.id(), now())?;
-        let previous = std::mem::replace(&mut self.book.selected, key.clone());
         let mut cache = Cache {
             view,
             link: client.link.clone(),
@@ -303,48 +317,65 @@ impl Sdk {
             streams: Default::default(),
         };
         cache.view.trim_cache(cache.history_from);
+        self.store.write(|db| {
+            let mut index = db.get::<Index>("index")?.unwrap_or_default();
+            ensure!(!index.spaces.contains(&key), "space already present");
+            db.set_book(&cached(&key), &cache)?;
+            index.spaces.push(key.clone());
+            index.spaces.sort();
+            index.selected.clone_from(&key);
+            db.set("index", &index)
+        })?;
+        self.book.selected.clone_from(&key);
         self.book.spaces.insert(key.clone(), cache);
-        self.clients.insert(key.clone(), client);
-        if let Err(err) = self.persist() {
-            self.clients.remove(&key);
-            self.book.spaces.remove(&key);
-            self.book.selected = previous;
-            return Err(err);
-        }
+        self.clients.insert(key, client);
         Ok(())
+    }
+    fn storage_days(db: &Store) -> Result<u64> {
+        Ok(db
+            .get::<u64>("days")?
+            .unwrap_or(if cfg!(target_os = "android") { 90 } else { 0 }))
     }
     pub fn set_days(&mut self, days: u64) -> Result<()> {
         ensure!(days <= 36500, "invalid range");
-        self.store.set("days", &days)?;
-        self.days = days;
-        self.background.clear();
-        let cutoff = self.cutoff();
-        for cache in self.book.spaces.values_mut() {
-            cache.view.trim_cache(cutoff);
-            cache.history_from = cache.history_from.max(cutoff);
-            cache.checkpoint.clear();
-        }
-        self.persist()
-    }
-    pub(crate) fn cutoff(&self) -> u64 {
-        if self.days == 0 {
-            0
-        } else {
-            (now() / 86400).saturating_sub(self.days - 1) * 86400
-        }
-    }
-    fn persist(&self) -> Result<()> {
-        let index = Index {
-            selected: self.book.selected.clone(),
-            spaces: self.book.spaces.keys().cloned().collect(),
-        };
-        self.store.transaction(|db| {
-            db.set("index", &index)?;
-            for (key, cache) in &self.book.spaces {
+        let cutoff = Self::since(days);
+        let mut spaces = self.book.spaces.clone();
+        self.store.write(|db| {
+            let index = db.get::<Index>("index")?.unwrap_or_default();
+            ensure!(
+                spaces.keys().eq(index.spaces.iter()),
+                "workspace membership changed"
+            );
+            for (key, cache) in &mut spaces {
+                let saved = cache.header(db)?;
+                saved.view.grant(&self.id(), now())?;
+                ensure!(
+                    saved.view.epoch == cache.view.epoch
+                        && saved.view.revision == cache.view.revision,
+                    "workspace changed, refresh before retry"
+                );
+                cache.outbox = saved.outbox;
+                cache.view.trim_cache(cutoff);
+                cache.history_from = cache.history_from.max(cutoff);
+                cache.checkpoint.clear();
                 db.set_book(&cached(key), cache)?;
             }
-            Ok(())
-        })
+            db.set("days", &days)
+        })?;
+        self.book.spaces = spaces;
+        self.days = days;
+        self.background.clear();
+        Ok(())
+    }
+    pub(crate) fn cutoff(&self) -> u64 {
+        Self::since(self.days)
+    }
+    fn since(days: u64) -> u64 {
+        if days == 0 {
+            0
+        } else {
+            (now() / 86400).saturating_sub(days - 1) * 86400
+        }
     }
     fn draft_key(&self, session: &str) -> Result<String> {
         ensure!(
@@ -356,23 +387,39 @@ impl Sdk {
     pub fn save_draft(&self, session: &str, edit: &Edit) -> Result<()> {
         ensure!(edit.body.len() <= 65536, "draft too large");
         let key = self.draft_key(session)?;
-        self.store.set(&key, edit)
+        self.store.write(|db| {
+            let saved = self.current()?.header(db)?;
+            saved.view.grant(&self.id(), now())?;
+            ensure!(
+                saved.view.sessions.contains_key(session),
+                "session unavailable"
+            );
+            db.set(&key, edit)
+        })
     }
     pub fn draft(&self, session: &str) -> Result<Edit> {
         let key = self.draft_key(session)?;
-        let s = &self.current()?.view.sessions[session];
-        if let Some(saved) = self.store.get::<Edit>(&key)? {
-            return Ok(saved);
-        }
-        let who = self.id();
-        if let Some(d) = s.drafts.iter().find(|d| d.device == who) {
-            return Ok(Edit {
-                body: d.body.clone(),
-                target: d.target.clone(),
-                changed: false,
-            });
-        }
-        Ok(Edit::empty(s))
+        self.store.atomic(|db| {
+            let who = self.id();
+            let saved = self.current()?.header(db)?;
+            saved.view.grant(&who, now())?;
+            let s = saved
+                .view
+                .sessions
+                .get(session)
+                .context("session unavailable")?;
+            if let Some(local) = db.get::<Edit>(&key)? {
+                return Ok(local);
+            }
+            if let Some(d) = s.drafts.iter().find(|d| d.device == who) {
+                return Ok(Edit {
+                    body: d.body.clone(),
+                    target: d.target.clone(),
+                    changed: false,
+                });
+            }
+            Ok(Edit::empty(s))
+        })
     }
     pub async fn publish_draft(&mut self, session: &str, edit: &mut Edit) -> Result<()> {
         if !edit.changed {
@@ -668,36 +715,57 @@ impl Sdk {
                         "untrusted checkpoint"
                     );
                 }
-                let deleted: Vec<_> = cache
-                    .view
-                    .sessions
-                    .keys()
-                    .filter(|id| !view.sessions.contains_key(*id))
-                    .cloned()
-                    .collect();
-                let target = self.book.spaces.get_mut(key).unwrap();
-                target.outbox.retain(|q| {
-                    q.cmd
-                        .action
-                        .subject()
-                        .is_none_or(|sid| view.sessions.contains_key(sid))
-                });
-                if target.view.epoch != view.epoch {
-                    target.streams = Default::default();
-                } else {
-                    target.streams.retain(&view);
-                }
-                target.view = view;
-                target.history_from = cutoff;
-                target.checkpoint = root;
-                target.pending = pending;
-                target.last_verified = now();
-                self.store.transaction(|db| {
-                    for sid in deleted {
-                        db.clear(&format!("draft/{key}/{sid}"))?;
+                let mut next = Cache {
+                    link: cache.link.clone(),
+                    view,
+                    pending,
+                    last_verified: now(),
+                    checkpoint: root,
+                    history_from: cutoff,
+                    outbox: vec![],
+                    streams: Default::default(),
+                };
+                self.store.write(|db| {
+                    let saved = cache.header(db)?;
+                    ensure!(
+                        Self::storage_days(db)? == self.days,
+                        "local retention settings changed"
+                    );
+                    ensure!(
+                        saved.view.epoch <= next.view.epoch
+                            && saved.view.revision <= next.view.revision,
+                        "newer local checkpoint available"
+                    );
+                    if saved.view.revision == next.view.revision
+                        && saved.history_from == cutoff
+                        && !saved.checkpoint.is_empty()
+                    {
+                        ensure!(
+                            saved.checkpoint == next.checkpoint
+                                || crate::replica::root_matches(&next.view, &saved.checkpoint)?,
+                            "untrusted checkpoint"
+                        );
                     }
-                    db.set_book(&cached(key), target)
+                    for sid in saved.view.sessions.keys() {
+                        if !next.view.sessions.contains_key(sid) {
+                            db.clear(&format!("draft/{key}/{sid}"))?;
+                        }
+                    }
+                    next.outbox = saved.outbox;
+                    next.outbox.retain(|q| {
+                        q.cmd
+                            .action
+                            .subject()
+                            .is_none_or(|sid| next.view.sessions.contains_key(sid))
+                    });
+                    db.set_book(&cached(key), &next)
                 })?;
+                let target = self.book.spaces.get_mut(key).context("missing cache")?;
+                if target.view.epoch == next.view.epoch {
+                    next.streams = std::mem::take(&mut target.streams);
+                    next.streams.retain(&next.view);
+                }
+                *target = next;
                 Ok(true)
             }
             Update::Unchanged => {
@@ -730,184 +798,5 @@ impl Sdk {
     }
     pub fn days(&self) -> u64 {
         self.days
-    }
-    pub fn enqueue(&mut self, action: Action) -> Result<String> {
-        let key = self.book.selected.clone();
-        let actor = self.id();
-        let cache = self.book.spaces.get_mut(&key).context("unknown space")?;
-        let grant = cache.view.grant(&actor, now())?;
-        ensure!(action.allowed_by(grant), "outside grant");
-        ensure!(action.may_queue(), "live confirmation required");
-        let cmd = Command::new(&cache.view, action, now());
-        let id = cmd.id.clone();
-        cache.outbox.push(Queued {
-            cmd,
-            status: Delivery::Local,
-        });
-        self.store.set_book(&cached(&key), cache)?;
-        Ok(id)
-    }
-    pub async fn execute(&mut self, action: Action) -> Result<Receipt> {
-        ensure!(!self.connection()?.blocked(), "trust check failed");
-        ensure!(
-            action.allowed_by(self.current()?.view.grant(&self.id(), now())?),
-            "outside grant"
-        );
-        let cmd = Command::new(&self.current()?.view, action, now());
-        let key = self.book.selected.clone();
-        let cache = self.book.spaces.get_mut(&key).unwrap();
-        cache.outbox.push(Queued {
-            cmd: cmd.clone(),
-            status: Delivery::Unconfirmed,
-        });
-        self.store.set_book(&cached(&key), cache)?;
-        self.dispatch(&key, cmd).await
-    }
-    async fn dispatch(&mut self, key: &str, cmd: Command) -> Result<Receipt> {
-        let client = self.clients.get_mut(key).context("unavailable")?;
-        let cache = self.book.spaces.get_mut(key).context("missing cache")?;
-        let op = cache
-            .outbox
-            .iter_mut()
-            .find(|x| x.cmd.id == cmd.id)
-            .context("unknown request")?;
-        op.status = Delivery::Unconfirmed;
-        self.store.set_book(&cached(key), cache)?;
-        let id = cmd.id.clone();
-        let result = client
-            .call(Request::Execute(cmd))
-            .await
-            .context("delivery unconfirmed")?;
-        if let Reply::Recorded(receipt) = result {
-            ensure!(receipt.command == id, "wrong receipt");
-            cache.outbox.retain(|q| q.cmd.id != id);
-            self.store.set_book(&cached(key), cache)?;
-            Ok(receipt)
-        } else {
-            cache
-                .outbox
-                .iter_mut()
-                .find(|q| q.cmd.id == id)
-                .unwrap()
-                .status = Delivery::Rejected;
-            self.store.set_book(&cached(key), cache)?;
-            if matches!(result, Reply::Offline) {
-                anyhow::bail!("server confirmation unavailable")
-            }
-            anyhow::bail!("operation rejected; refresh before retry")
-        }
-    }
-    pub fn dismiss_rejections(&mut self) -> Result<()> {
-        let key = self.book.selected.clone();
-        let cache = self.book.spaces.get_mut(&key).context("unknown space")?;
-        cache.outbox.retain(|q| q.status != Delivery::Rejected);
-        self.store.set_book(&cached(&key), cache)
-    }
-    pub async fn stage_pending(&mut self) -> Result<usize> {
-        let key = self.book.selected.clone();
-        let actor = self.id();
-        let client = self.clients.get_mut(&key).context("unavailable")?;
-        let cache = self.book.spaces.get_mut(&key).context("unknown space")?;
-        cache.view.grant(&actor, now())?;
-        let mut channel = None;
-        let mut count = 0;
-        for index in 0..cache.outbox.len() {
-            let item = &cache.outbox[index];
-            if item.status != Delivery::Local {
-                continue;
-            }
-            if item.cmd.expires <= now() || item.cmd.epoch != cache.view.epoch {
-                cache.outbox[index].status = Delivery::Rejected;
-                self.store.set_book(&cached(&key), cache)?;
-                continue;
-            }
-            if client.link.server.is_none() {
-                break;
-            }
-            if channel.is_none() {
-                channel = Some(client.mailbox().await?);
-            }
-            let message = client.mail(&item.cmd)?;
-            let expected = message.id.clone();
-            cache.outbox[index].status = Delivery::Unconfirmed;
-            self.store.set_book(&cached(&key), cache)?;
-            let result = channel.as_mut().context("offline")?.send(message).await?;
-            ensure!(
-                result.status == 202 && result.id == expected,
-                "unconfirmed or rejected response"
-            );
-            cache.outbox[index].status = Delivery::Staged;
-            self.store.set_book(&cached(&key), cache)?;
-            count += 1;
-        }
-        Ok(count)
-    }
-    pub async fn reconcile(&mut self) -> Result<usize> {
-        self.reconcile_pending(true).await
-    }
-    pub async fn check_receipts(&mut self) -> Result<usize> {
-        self.reconcile_pending(false).await
-    }
-    async fn reconcile_pending(&mut self, submit: bool) -> Result<usize> {
-        let key = self.book.selected.clone();
-        let pending = self.current()?.outbox.clone();
-        let mut count = 0;
-        for item in pending {
-            let id = item.cmd.id.clone();
-            let expired = item.cmd.expires <= now() || item.cmd.epoch != self.current()?.view.epoch;
-            match item.status {
-                Delivery::Rejected => continue,
-                Delivery::Unconfirmed | Delivery::Staged => {
-                    let answer = self
-                        .connection()?
-                        .call(Request::Inspect {
-                            command: id.clone(),
-                            epoch: item.cmd.epoch,
-                            expires: item.cmd.expires,
-                        })
-                        .await?;
-                    match answer {
-                        Reply::Recorded(r) if r.command == id => {
-                            let cache = self.book.spaces.get_mut(&key).unwrap();
-                            cache.outbox.retain(|q| q.cmd.id != id);
-                            self.store.set_book(&cached(&key), cache)?;
-                            count += 1;
-                            continue;
-                        }
-                        Reply::Conflict | Reply::Expired => {}
-                        Reply::Missing => continue,
-                        Reply::Denied => anyhow::bail!("device authorization unavailable"),
-                        _ => anyhow::bail!("wrong receipt"),
-                    }
-                }
-                Delivery::Local if !submit => continue,
-                Delivery::Local if !expired => {
-                    let result = self.dispatch(&key, item.cmd).await;
-                    if let Err(err) = result {
-                        if !self
-                            .current()?
-                            .outbox
-                            .iter()
-                            .any(|q| q.cmd.id == id && q.status == Delivery::Rejected)
-                        {
-                            return Err(err);
-                        }
-                    } else {
-                        count += 1;
-                    }
-                    continue;
-                }
-                Delivery::Local => {}
-            }
-            let cache = self.book.spaces.get_mut(&key).unwrap();
-            cache
-                .outbox
-                .iter_mut()
-                .find(|q| q.cmd.id == id)
-                .context("missing command")?
-                .status = Delivery::Rejected;
-            self.store.set_book(&cached(&key), cache)?;
-        }
-        Ok(count)
     }
 }
