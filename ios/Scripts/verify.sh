@@ -15,7 +15,8 @@ trap cleanup EXIT
 
 run_xcode() {
     local log="$sandbox/build.log" started="$SECONDS"
-    if ! xcodebuild -project ios/Melody.xcodeproj -scheme Melody -hideShellScriptEnvironment "$@" >"$log" 2>&1; then
+    if ! xcodebuild -project ios/Melody.xcodeproj -scheme Melody -hideShellScriptEnvironment "$@" 2>&1 |
+        python3 ios/Scripts/progress.py "$log"; then
         if [[ -d "$sandbox/Test.xcresult" ]]; then
             xcrun xcresulttool get test-results summary --path "$sandbox/Test.xcresult" >"$sandbox/results.json" 2>/dev/null || true
         fi
@@ -32,12 +33,14 @@ case "${1:-}" in
         runtime="$(xcrun simctl list runtimes available -j | python3 -c 'import json,sys;print(max((r for r in json.load(sys.stdin)["runtimes"] if r.get("isAvailable") and ".iOS-" in r["identifier"]),key=lambda r:tuple(map(int,r["version"].split("."))))["identifier"])')"
         echo "Using $runtime"
         udid="$(xcrun simctl create MelodyPhone com.apple.CoreSimulator.SimDeviceType.iPhone-17 "$runtime")"
+        echo "Booting isolated iPhone Simulator"
         xcrun simctl boot "$udid"
         xcrun simctl bootstatus "$udid" -b >/dev/null
         if ! xcrun simctl privacy "$udid" deny camera app.melody.ios >/dev/null 2>&1; then
             echo "Camera denial unavailable. Checking the simulator fallback."
         fi
         run_xcode test -configuration Debug -destination "platform=iOS Simulator,id=$udid" \
+            -test-timeouts-enabled YES -default-test-execution-time-allowance 240 \
             -derivedDataPath "$sandbox/Simulator" -enableCodeCoverage NO -parallel-testing-enabled NO \
             -resultBundlePath "$sandbox/Test.xcresult" -testLanguage en -testRegion US
         xcrun xcresulttool get test-results summary --path "$sandbox/Test.xcresult" >"$sandbox/results.json"

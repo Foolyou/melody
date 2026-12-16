@@ -1,6 +1,7 @@
 import json
 import plistlib
 import re
+import subprocess
 import sys
 import tempfile
 from pathlib import Path
@@ -28,6 +29,15 @@ require("DEVELOPMENT_TEAM" not in project, "Team settings must stay outside the 
 require(not re.search(r"PROVISIONING_PROFILE|CODE_SIGN_IDENTITY", project), "Signing override detected")
 require(project.count("PRODUCT_BUNDLE_IDENTIFIER = app.melody.ios.uitests;") == 2, "Missing UI test ID")
 with tempfile.TemporaryDirectory() as directory:
+    log = Path(directory) / "xcode.log"
+    fixture = b"PhaseScriptExecution Build /private/example\nSwiftCompile synthetic\nTest Suite 'Example'\n"
+    progress = subprocess.run(
+        [sys.executable, str(root / "Scripts/progress.py"), str(log)],
+        input=fixture, capture_output=True, check=True,
+    )
+    require(log.read_bytes() == fixture, "Incomplete build log")
+    require(not progress.stderr and b"Running iPhone tests" in progress.stdout, "No test progress")
+    require(not re.search(rb"example|synthetic", progress.stdout, re.I), "Build data in public progress")
     temporary = Path(directory) / "project.pbxproj"
     temporary.write_text(project, encoding="utf-8")
     for invalid in ("", "example", "org.example;extra", "org..app", "org.example\n"):
@@ -44,4 +54,4 @@ privacy = plistlib.loads((root / "Melody/PrivacyInfo.xcprivacy").read_bytes())
 require(privacy["NSPrivacyTracking"] is False, "Unexpected tracking")
 catalog = root / "Melody/Assets.xcassets/AppIcon.appiconset/Contents.json"
 require(json.loads(catalog.read_text())["images"][0]["size"] == "1024x1024", "Missing app icon")
-print("Checked scheme, simulator tests, signing isolation, privacy manifest and asset catalogue")
+print("Checked scheme, simulator tests, signing isolation, privacy manifest, asset catalogue and build progress")
