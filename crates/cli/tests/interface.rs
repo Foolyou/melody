@@ -58,3 +58,64 @@ fn locked_status_and_scripts_are_separate() {
         assert!(err.stdout.is_empty());
     }
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn server_probe_separates_peer_rejection_from_offline() -> anyhow::Result<()> {
+    use melody_transport::{Identity, Listener, Mailbox, b64, random, write_private};
+
+    let dir = tempfile::tempdir()?;
+    let identity = Identity::create()?;
+    let server = Listener::bind(
+        "127.0.0.1:0".parse()?,
+        &identity,
+        Mailbox::open(":memory:")?.service(),
+    )
+    .await?;
+    let target = identity.endpoint(server.address.to_string());
+    let good = dir.path().join("verified");
+    let bad = dir.path().join("mismatched");
+    write_private(&good, &serde_json::to_vec(&target)?)?;
+    let mut other = target.clone();
+    other.certificate = b64(random::<32>());
+    write_private(&bad, &serde_json::to_vec(&other)?)?;
+    let run = |path: &std::path::Path, mode: &str| {
+        cli(&[
+            "--lang",
+            "zh",
+            "--json",
+            "server",
+            "probe",
+            "--endpoint",
+            path.to_str().unwrap(),
+            "--mode",
+            mode,
+            "--samples",
+            "1",
+        ])
+    };
+    let failure = |out: Output, status: i32, code: &str| {
+        assert_eq!(out.status.code(), Some(status));
+        assert!(out.stdout.is_empty());
+        let text = std::str::from_utf8(&out.stderr).unwrap();
+        for sensitive in [
+            &target.access,
+            &target.address,
+            &target.certificate,
+            &other.certificate,
+        ] {
+            assert!(!text.contains(sensitive));
+        }
+        let data: Value = serde_json::from_str(text).unwrap();
+        assert_eq!(data["code"], code);
+        assert!(data["error"].as_str().is_some_and(|e| !e.is_ascii()));
+    };
+    for mode in ["wss", "quic", "auto"] {
+        assert!(run(&good, mode).status.success());
+        failure(run(&bad, mode), 3, "untrusted");
+        assert!(run(&good, mode).status.success());
+    }
+    drop(server);
+    tokio::time::sleep(std::time::Duration::from_millis(120)).await;
+    failure(run(&good, "wss"), 4, "unavailable");
+    Ok(())
+}

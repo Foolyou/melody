@@ -105,6 +105,19 @@ fn endpoint(path: &Path) -> Result<Endpoint> {
     target.validate()?;
     Ok(target)
 }
+fn probe_error(error: anyhow::Error) -> anyhow::Error {
+    let rejected = error.chain().any(|cause| {
+        cause
+            .downcast_ref::<io::Error>()
+            .is_some_and(|io| io.kind() == io::ErrorKind::InvalidData)
+            || cause.to_string().starts_with("QUIC handshake rejected:")
+    });
+    error.context(if rejected {
+        "trust check failed"
+    } else {
+        "endpoint unavailable"
+    })
+}
 async fn server(config: &Config, action: Server) -> Result<()> {
     let dir = config.dir("server");
     match action {
@@ -156,7 +169,8 @@ async fn server(config: &Config, action: Server) -> Result<()> {
                     _ => Mode::Auto,
                 },
             )
-            .await?;
+            .await
+            .map_err(probe_error)?;
             let mut times = Vec::new();
             for i in 0..samples + 3 {
                 let t = std::time::Instant::now();
