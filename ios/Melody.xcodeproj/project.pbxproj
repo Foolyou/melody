@@ -3,7 +3,7 @@
 	classes = {};
 	objectVersion = 60;
 	objects = {
-		FFFFFFFFFFFFFFFFFF000000 = { isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "main.swift"; sourceTree = "<group>"; };
+		FFFFFFFFFFFFFFFFFF000000 = { isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "ClientLifetime.swift"; sourceTree = "<group>"; };
 		FFFFFFFFFFFFFFFFFF000001 = { isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "InvitationCamera.swift"; sourceTree = "<group>"; };
 		FFFFFFFFFFFFFFFFFF000002 = { isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = "Client.h"; sourceTree = "<group>"; };
 		FFFFFFFFFFFFFFFFFF000003 = { isa = PBXFileReference; lastKnownFileType = folder.assetcatalog; path = "Assets.xcassets"; sourceTree = "<group>"; };

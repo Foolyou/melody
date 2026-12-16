@@ -2,8 +2,17 @@ import Foundation
 import Network
 import UIKit
 
+@main
 @MainActor
 final class ClientLifetime: NSObject {
+    static let shared = ClientLifetime()
+
+    static func main() {
+        shared.observe()
+        guard let workspace = try? workspaceDirectory() else { fatalError("Protected storage unavailable") }
+        melody_start(workspace.path)
+    }
+
     private var curtain: UIWindow?
     private var hiddenSince: ContinuousClock.Instant?
     private var ticket: UInt64 = 0
@@ -57,7 +66,7 @@ final class ClientLifetime: NSObject {
         InvitationCamera.shared.cancel()
     }
 
-    @objc private func locked() {
+    @objc private func locked(_ note: Notification) {
         if let scene = UIApplication.shared.connectedScenes.first as? UIWindowScene {
             shield(scene)
         }
@@ -65,12 +74,12 @@ final class ClientLifetime: NSObject {
         InvitationCamera.shared.cancel()
     }
 
-    @objc private func unlocked() {
+    @objc private func unlocked(_ note: Notification) {
         melody_protected_data(true)
-        if curtain?.windowScene?.activationState == .foregroundActive { resume() }
+        if curtain?.windowScene?.activationState == .foregroundActive { resume(note) }
     }
 
-    @objc private func resume() {
+    @objc private func resume(_ note: Notification) {
         let available = UIApplication.shared.isProtectedDataAvailable
         melody_protected_data(available)
         guard available else { return }
@@ -89,7 +98,7 @@ final class ClientLifetime: NSObject {
 
 @_cdecl("melody_uncover")
 func uncover(_ ticket: UInt64) {
-    DispatchQueue.main.asyncAfter(deadline: .now() + 0.1) { lifetime.reveal(ticket) }
+    DispatchQueue.main.asyncAfter(deadline: .now() + 0.1) { ClientLifetime.shared.reveal(ticket) }
 }
 
 func workspaceDirectory() throws -> URL {
@@ -107,8 +116,3 @@ func workspaceDirectory() throws -> URL {
         else { throw CocoaError(.fileWriteNoPermission) }
     return base
 }
-
-let lifetime = ClientLifetime()
-lifetime.observe()
-guard let workspace = try? workspaceDirectory() else { fatalError("Protected storage unavailable") }
-melody_start(workspace.path)
