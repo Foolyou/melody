@@ -1,6 +1,6 @@
 #![cfg(windows)]
-#[path = "latency/emulator.rs"]
-mod emulator;
+#[path = "latency/android.rs"]
+mod android;
 #[path = "latency/receipts.rs"]
 mod receipts;
 use anyhow::Result;
@@ -11,7 +11,7 @@ use melody_engine::{
     sdk::Sdk,
     station::{Setup, Station},
     store::Store,
-    transport::{Endpoint, Identity, Listener, Mailbox, Op, Service, StreamService},
+    transport::{Endpoint, Identity, Listener, Mailbox, Op, Path, Service, StreamService},
 };
 use std::{
     sync::{
@@ -47,6 +47,21 @@ fn delayed_mailbox() -> Result<Service> {
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 #[ignore = "performance measurements use an optional private endpoint and a release build"]
 async fn measure_authenticated_receipt_paths() -> Result<()> {
+    let usb = std::env::var_os("MELODY_QA_USB").is_some();
+    let protocol = match std::env::var("MELODY_QA_PROTOCOL").as_deref() {
+        Ok("quic") => Some(Path::Quic),
+        Ok("wss") => Some(Path::Wss),
+        Err(std::env::VarError::NotPresent) if !usb => None,
+        _ => anyhow::bail!("expected quic or wss for an external test"),
+    };
+    if protocol.is_some() {
+        anyhow::ensure!(
+            std::env::var_os("MELODY_QA_ENDPOINT").is_some()
+                && std::env::var_os("MELODY_QA_AVD").is_none()
+                && std::env::var_os("MELODY_QA_LAN").is_none(),
+            "external server tests must be isolated from emulator and LAN tests"
+        );
+    }
     let dir = tempfile::tempdir()?;
     let mut client = Sdk::create(&dir.path().join("client"), &id())?;
     let mut local = None;
@@ -77,10 +92,33 @@ async fn measure_authenticated_receipt_paths() -> Result<()> {
         &client.id(),
     )?;
     let mut link = station.route();
-    let pipe = Pipe::bind(link.ipc.as_deref().unwrap())?;
     let identity = station.identity().clone();
     let actor = Arc::new(Mutex::new(station));
     let service = Station::service(&actor)?;
+    let key = link.mailbox.clone();
+    let route = service.clone();
+    let relay = tokio::spawn(async move { relay_service(&target, &key, route).await });
+    if let Some(expected) = protocol {
+        link.ipc = None;
+        link.lan = None;
+        let measured = if usb {
+            tokio::time::timeout(
+                Duration::from_secs(180),
+                android::usb(&actor, link, expected),
+            )
+            .await?
+        } else {
+            client.trust_local(link, actor.lock().unwrap().ledger.view.clone())?;
+            receipts::external_server(client.connection()?, expected).await
+        };
+        anyhow::ensure!(
+            !relay.is_finished(),
+            "Manager connection stopped during the test"
+        );
+        relay.abort();
+        return measured;
+    }
+    let pipe = Pipe::bind(link.ipc.as_deref().unwrap())?;
     let ipc = tokio::spawn(pipe.run(String::new(), service.clone()));
     let private = std::env::var("MELODY_QA_LAN").is_ok_and(|v| v == "1");
     let bind = if private {
@@ -97,12 +135,10 @@ async fn measure_authenticated_receipt_paths() -> Result<()> {
     };
     let direct = Listener::bind((bind, 0).into(), &identity, service.clone()).await?;
     link.lan = Some(identity.endpoint(direct.address.to_string()));
-    let key = link.mailbox.clone();
-    let relay = tokio::spawn(async move { relay_service(&target, &key, service).await });
     if std::env::var_os("MELODY_QA_AVD").is_some() {
         tokio::time::timeout(
             Duration::from_secs(180),
-            emulator::run(&actor, link, local.is_some(), private),
+            android::emulator(&actor, link, local.is_some(), private),
         )
         .await??;
     } else {

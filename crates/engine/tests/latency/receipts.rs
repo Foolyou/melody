@@ -2,7 +2,7 @@ use anyhow::{Result, ensure};
 use melody_engine::{
     domain::id,
     link::{Client, Reply, Request, Route},
-    transport::{Channel, Endpoint, Frame, Mode, Op},
+    transport::{Channel, Endpoint, Frame, Mode, Op, Path},
 };
 use std::{
     collections::BTreeSet,
@@ -29,6 +29,29 @@ async fn verify(peer: &mut Client, expected: Route) -> Result<()> {
 }
 
 pub async fn measure(peer: &mut Client, expected: Route, reconnect: usize) -> Result<()> {
+    measure_path(peer, expected, reconnect, None).await
+}
+
+pub async fn external_server(peer: &mut Client, protocol: Path) -> Result<()> {
+    ensure!(peer.link.ipc.is_none() && peer.link.lan.is_none() && peer.link.server.is_some());
+    peer.force_relay = true;
+    let forced = match protocol {
+        Path::Quic => Mode::Quic,
+        Path::Wss => Mode::Wss,
+    };
+    for mode in [Mode::Auto, forced] {
+        peer.mode = mode;
+        measure_path(peer, Route::Server, 20, Some(protocol)).await?;
+    }
+    Ok(())
+}
+
+async fn measure_path(
+    peer: &mut Client,
+    expected: Route,
+    reconnect: usize,
+    protocol: Option<Path>,
+) -> Result<()> {
     let mut paths = BTreeSet::new();
     let mut connection = vec![];
     for _ in 0..reconnect {
@@ -36,7 +59,14 @@ pub async fn measure(peer: &mut Client, expected: Route, reconnect: usize) -> Re
         let start = Instant::now();
         verify(peer, expected).await?;
         connection.push(start.elapsed());
-        paths.insert(peer.description());
+        let active = peer.description();
+        if let Some(required) = protocol {
+            ensure!(
+                active == format!("{expected:?} · {required:?}"),
+                "unexpected server protocol"
+            );
+        }
+        paths.insert(active);
     }
     let label = format!(
         "{:?}/{}",
