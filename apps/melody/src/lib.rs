@@ -104,6 +104,7 @@ struct Ui {
     label: Signal<String>,
     query: Signal<String>,
     code: Signal<String>,
+    paste: Signal<u64>,
     scanner: Signal<u8>,
     pin: Signal<String>,
     confirm: Signal<String>,
@@ -258,6 +259,11 @@ impl Ui {
         self.go(Page::Compose);
         self.new_bot.set(bot.to_owned());
     }
+    fn invalidate_paste(self) -> u64 {
+        let next = self.paste.get_untracked().wrapping_add(1);
+        self.paste.set(next);
+        next
+    }
     fn go(self, p: Page) {
         self.bus.touch();
         self.new_bot.set(String::new());
@@ -266,6 +272,7 @@ impl Ui {
             self.confirmation.set(String::new());
         }
         if p != Page::Pair {
+            self.invalidate_paste();
             self.scanner.set(0);
             self.code.set(String::new());
         }
@@ -289,6 +296,7 @@ impl Ui {
         }
     }
     fn erase(self) {
+        self.invalidate_paste();
         for s in [
             self.pin,
             self.confirm,
@@ -501,6 +509,7 @@ fn surface_on(bus: &'static Bus, slot: u8) -> impl IntoElement {
         label: signal(String::new()),
         query: signal(String::new()),
         code: signal(String::new()),
+        paste: signal(0),
         scanner: signal(0),
         pin: signal(String::new()),
         confirm: signal(String::new()),
@@ -516,6 +525,7 @@ fn surface_on(bus: &'static Bus, slot: u8) -> impl IntoElement {
     camera::permission(app);
     let code_started = signal(0u64);
     effect(move || {
+        app.invalidate_paste();
         if app.code.get().is_empty() {
             code_started.set(0)
         } else if code_started.get_untracked() == 0 {
@@ -568,6 +578,7 @@ fn surface_on(bus: &'static Bus, slot: u8) -> impl IntoElement {
         app.back();
     });
     let open = computed(move || app.status.with(|m| m.unlocked));
+    let exists = computed(move || app.status.with(|m| m.exists));
     let obscured = computed(move || {
         cfg!(any(target_os = "ios", target_os = "android")) && lifecycle() != Lifecycle::Active
     });
@@ -583,13 +594,12 @@ fn surface_on(bus: &'static Bus, slot: u8) -> impl IntoElement {
                 .child(brand());
         }
         if !open.get() {
-            return unlock(app);
+            return unlock(app, exists.get());
         }
         view().flex_1().child(dynamic(move || frame(app)))
     }))
 }
-fn unlock(a: Ui) -> View {
-    let exists = a.status.get_untracked().exists;
+fn unlock(a: Ui, exists: bool) -> View {
     let mut panel = view().w_full().max_w(px(400.)).gap_3().p_5();
     panel = panel
         .child(brand())
@@ -628,6 +638,8 @@ fn unlock(a: Ui) -> View {
         if a.bus.snapshot().busy {
             return;
         }
+        #[cfg(target_os = "ios")]
+        dismiss_keyboard();
         a.send(Event::Unlock(pass));
         a.pin.set(String::new());
         a.confirm.set(String::new());

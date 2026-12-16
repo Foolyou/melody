@@ -422,6 +422,12 @@ impl Bus {
                         "incorrect password or damaged database" | "unlock required" => {
                             "请检查主密码和本机数据 · Check password"
                         }
+                        "device key unavailable" => "无法访问本机设备密钥 · Device key unavailable",
+                        "cannot create private file"
+                        | "cannot set database key"
+                        | "SQLCipher unavailable" => {
+                            "无法使用本机加密存储 · Device storage unavailable"
+                        }
                         "use at least ten characters" => {
                             "主密码至少 10 个字符 · Use 10 or more characters"
                         }
@@ -526,13 +532,14 @@ impl Bus {
         let epoch = self.epoch.fetch_add(1, Ordering::AcqRel) + 1;
         self.cancel.send_replace(epoch);
         let revision = frames[&0].revision + 1;
+        let exists = frames[&0].exists;
         frames.clear();
         frames.insert(
             0,
             Arc::new(Snapshot {
                 revision,
                 generation: epoch,
-                exists: true,
+                exists,
                 ..Default::default()
             }),
         );
@@ -1338,6 +1345,22 @@ mod tests {
         assert!(!locked.unlocked && locked.view.is_none() && locked.local.is_empty());
         assert!(locked.state.contains("not be saved"));
         Ok(())
+    }
+    #[test]
+    fn locking_during_setup_preserves_the_vault_state_and_discards_pending_work() {
+        for exists in [false, true] {
+            let (bus, _, _) = Bus::channel(Snapshot {
+                exists,
+                busy: true,
+                ..Default::default()
+            });
+            let before = bus.snapshot();
+            bus.lock();
+            let locked = bus.snapshot();
+            assert_eq!(locked.exists, exists);
+            assert!(!locked.unlocked && !locked.busy);
+            assert_ne!(locked.generation, before.generation);
+        }
     }
     #[test]
     fn pending_ui_actions_are_bound_to_the_rendered_generation_and_space() {

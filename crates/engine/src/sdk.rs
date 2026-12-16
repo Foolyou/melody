@@ -104,12 +104,13 @@ fn secret(bytes: &[u8], _protect: bool) -> Result<Zeroizing<Vec<u8>>> {
     #[cfg(target_os = "android")]
     return crate::android::protect(bytes, _protect);
     #[cfg(target_os = "ios")]
-    return crate::ios::protect(bytes, _protect);
+    return crate::ios::protect(bytes, _protect).context("device key unavailable");
     #[cfg(not(any(windows, target_os = "android", target_os = "ios")))]
     Ok(Zeroizing::new(bytes.to_vec()))
 }
 impl Sdk {
     pub fn create(dir: &Path, password: &str) -> Result<Self> {
+        melody_security::VaultHeader::validate_password(password)?;
         let seed = Zeroizing::new(random::<32>());
         let wrapped = secret(&seed[..], true)?;
         let store = Store::create(dir, password)?;
