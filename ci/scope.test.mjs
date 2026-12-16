@@ -8,7 +8,8 @@ import { risky } from './privacy.mjs'
 import assert from 'node:assert/strict'
 import { accept, classify, passes } from './scope.mjs'
 
-const all = ['core', 'windows', 'android', 'ios']
+const apple = ['ios', 'ios_device']
+const all = ['core', 'windows', 'android', ...apple]
 const changes = (...fields) => fields.join('\0') + '\0'
 test('input scope follows both sides of renames and includes deletions', () => {
   assert.deepEqual(classify(changes('D','docs/old.md','A','docs/icons/preview.svg')), [])
@@ -21,8 +22,8 @@ test('input scope follows both sides of renames and includes deletions', () => {
   assert.deepEqual(classify(changes('M','docs/one.md','D','scripts/package-android.ps1')), ['android'])
   assert.deepEqual(classify(changes('A','scripts/install-ndk-android.sh')), ['android'])
   assert.deepEqual(classify(changes('R100','a.md')), all)
-  assert.deepEqual(classify(changes('M','ios/Melody/ClientLifetime.swift')), ['ios'])
-  assert.deepEqual(classify(changes('R100','packaging/windows/old','ios/BuildScripts/client.sh')), ['ios','windows'])
+  assert.deepEqual(classify(changes('M','ios/Melody/ClientLifetime.swift')), apple)
+  assert.deepEqual(classify(changes('R100','packaging/windows/old','ios/BuildScripts/client.sh')), [...apple,'windows'])
   assert.deepEqual(classify(changes('M','ios/Melody/ClientLifetime.swift','D','apps/melody/src/ios.rs')), all)
   assert.deepEqual(classify(''), all)
 })
@@ -35,7 +36,7 @@ const run = {
 }
 const jobs = [...all,'gate'].map(name => ({
   name:name === 'gate' ? 'Verification' : name + ' / one',
-  labels:[name === 'windows' ? 'windows-2025' : name === 'ios' ? 'macos-26-intel' : 'ubuntu-24.04'], status:'completed',
+  labels:[name === 'windows' ? 'windows-2025' : apple.includes(name) ? 'macos-26-intel' : 'ubuntu-24.04'], status:'completed',
   conclusion:'success',run_id:10, head_sha:'b', run_attempt:1
 }))
 test('only a complete matching prior run on trusted runners counts', () => {
@@ -55,19 +56,38 @@ test('only a complete matching prior run on trusted runners counts', () => {
   assert.equal(accept(run,jobs.slice(1),context),false)
   assert.equal(accept(run,jobs.slice(0,-1),context),false)
 })
+test('reusing Apple checks requires both jobs on the trusted runner', () => {
+  const iosOnly = {...context,checks:apple}
+  const pair = jobs.slice(-3)
+  assert.equal(accept(run,pair,iosOnly),true)
+  for (const check of apple) {
+    const only = pair.filter(j => j.name !== check + ' / one')
+    assert.equal(accept(run,only,iosOnly),false)
+    assert.equal(accept(run,pair,{...context,checks:[check]}),false)
+    for (const change of [{conclusion:'failure'},{labels:['ubuntu-24.04']},{head_sha:'c'}]) {
+      const replaced = pair.map(j => j.name === check + ' / one' ? {...j,...change} : j)
+      assert.equal(accept(run,replaced,iosOnly),false)
+    }
+  }
+})
 test('gate rejects skipped, cancelled or missing required jobs', () => {
-  const skipped={core:'skipped',windows:'skipped',android:'skipped',ios:'skipped'}
+  const skipped={core:'skipped',windows:'skipped',android:'skipped',ios:'skipped',ios_device:'skipped'}
   assert.equal(passes([],'',skipped),true)
   assert.equal(passes(all,'10',skipped),true)
   assert.equal(passes(all,'xyz',skipped),false)
-  const ok={core:'success',windows:'success',android:'success',ios:'success'}
+  const ok={core:'success',windows:'success',android:'success',ios:'success',ios_device:'success'}
   assert.equal(passes(all,'',ok),true)
   assert.equal(passes(all,'',skipped),false)
   for (const result of ['cancelled','failure',undefined,'skipped']) {
     assert.equal(passes(all,'',{...ok,windows:result}),false)
-    assert.equal(passes(all,'',{...ok,ios:result}),false)
-    assert.equal(passes(['ios'],'',{...skipped,ios:result}),false)
+    for (const check of apple) {
+      assert.equal(passes(all,'',{...ok,[check]:result}),false)
+      assert.equal(passes(apple,'',{...skipped,ios:'success',ios_device:'success',[check]:result}),false)
+    }
   }
+  assert.equal(passes(apple,'',{...skipped,ios:'success',ios_device:'success'}),true)
+  assert.equal(passes(['ios'],'',{...skipped,ios:'success'}),false)
+  assert.equal(passes(['ios_device'],'',{...skipped,ios_device:'success'}),false)
   assert.equal(passes(['new'],'',skipped),false)
 })
 
@@ -105,11 +125,11 @@ test('CLI selects the documentation path and a working gate with actual commits'
     const output=readFileSync(env.GITHUB_OUTPUT,'utf8').split('\n')
     for(const check of all) assert.ok(output.includes(check+'=false'))
     assert.ok(output.includes('required=[]'))
-    const gate=run(process.execPath,[scope,'gate'],{REQUIRED:'[]',PRIOR:'',DECISION:'success',RESULTS:JSON.stringify({core:'skipped',windows:'skipped',android:'skipped',ios:'skipped'})})
+    const gate=run(process.execPath,[scope,'gate'],{REQUIRED:'[]',PRIOR:'',DECISION:'success',RESULTS:JSON.stringify({core:'skipped',windows:'skipped',android:'skipped',ios:'skipped',ios_device:'skipped'})})
     assert.match(gate,/Required checks passed/)
     git('mv','docs/guide.md','model.rs')
     git('commit','-m','Move into source')
-    assert.match(run(process.execPath,[scope,base,git('rev-parse','HEAD')]),/Required checks core, windows, android, ios/)
+    assert.match(run(process.execPath,[scope,base,git('rev-parse','HEAD')]),/Required checks core, windows, android, ios, ios_device/)
     assert.match(run(process.execPath,[privacy,base]),/passed for 1 files/)
     writeFileSync(join(cwd,'note.txt'),['M1','fixture.invalid:443','x'.repeat(86)].join(' '))
     git('add','note.txt')

@@ -26,6 +26,7 @@ jobs:
       windows: ${{ steps.plan.outputs.windows }}
       android: ${{ steps.plan.outputs.android }}
       ios: ${{ steps.plan.outputs.ios }}
+      ios_device: ${{ steps.plan.outputs.ios_device }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
@@ -136,21 +137,35 @@ jobs:
         with:
           ref: ${{ env.HEAD_REV }}
           persist-credentials: false
-      - name: Prepare Apple targets
-        id: apple
+      - name: Prepare the iPhone simulator
         run: |
           rustc -Vv
-          rustup target add aarch64-apple-ios x86_64-apple-ios
+          rustup target add x86_64-apple-ios
           python3 -B ios/Scripts/check.py
       - name: Pairing, reactivation and protected storage on iPhone Simulator
         run: bash ios/Scripts/verify.sh simulator
+  ios_device:
+    name: ios_device / ${{ needs.plan.outputs.key }}
+    needs: plan
+    if: needs.plan.outputs.ios_device == 'true'
+    runs-on: macos-26-intel
+    timeout-minutes: 105
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: ${{ env.HEAD_REV }}
+          persist-credentials: false
+      - name: Prepare the iPhone device target
+        run: |
+          rustc -Vv
+          rustup target add aarch64-apple-ios
+          python3 -B ios/Scripts/check.py
       - name: Archive unsigned iPhone application
-        if: "!cancelled() && steps.apple.outcome == 'success'"
         run: bash ios/Scripts/verify.sh device
   gate:
     name: Verification
     runs-on: ubuntu-24.04
-    needs: [plan, core, windows, android, ios]
+    needs: [plan, core, windows, android, ios, ios_device]
     if: always()
     timeout-minutes: 5
     steps:
@@ -163,5 +178,5 @@ jobs:
           DECISION: ${{ needs.plan.result }}
           PRIOR: ${{ needs.plan.outputs.prior }}
           REQUIRED: ${{ needs.plan.outputs.required }}
-          RESULTS: '{"core":"${{ needs.core.result }}","windows":"${{ needs.windows.result }}","android":"${{ needs.android.result }}","ios":"${{ needs.ios.result }}"}'
+          RESULTS: '{"core":"${{ needs.core.result }}","windows":"${{ needs.windows.result }}","android":"${{ needs.android.result }}","ios":"${{ needs.ios.result }}","ios_device":"${{ needs.ios_device.result }}"}'
         run: node ci/scope.mjs gate
