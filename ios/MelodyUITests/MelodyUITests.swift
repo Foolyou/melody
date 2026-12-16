@@ -55,17 +55,48 @@ final class MelodyUITests: XCTestCase {
         }
     }
 
-    private func enter(_ value: String, at index: Int = 0, file: StaticString = #filePath, line: UInt = #line) {
-        let field = app.secureTextFields.element(boundBy: index)
-        XCTAssertTrue(field.waitForExistence(timeout: 12), file: file, line: line)
+    private func secure(_ label: String) -> XCUIElement {
+        app.secureTextFields[label].firstMatch
+    }
+
+    private func checkLength(_ count: Int, of field: XCUIElement, file: StaticString = #filePath, line: UInt = #line) -> Bool {
+        let condition = NSPredicate(format: "value != nil AND value != placeholderValue AND value.length == %d", count)
+        let updated = XCTNSPredicateExpectation(predicate: condition, object: field)
+        if XCTWaiter.wait(for: [updated], timeout: 8) == .completed { return true }
+        let actual = field.value as? String
+        let state: String
+        if actual == nil {
+            state = "unavailable"
+        } else if actual == field.placeholderValue || actual?.isEmpty == true {
+            state = "empty"
+        } else {
+            state = (actual?.count ?? 0) < count ? "short" : "long"
+        }
+        XCTFail("Secure field length mismatch (\(state))", file: file, line: line)
+        return false
+    }
+
+    private func enter(_ value: String, in label: String, file: StaticString = #filePath, line: UInt = #line) {
+        let field = secure(label)
+        guard field.waitForExistence(timeout: 12) else {
+            XCTFail("Missing secure field in state \(state())", file: file, line: line)
+            return
+        }
+        if !field.isHittable { app.swipeUp() }
+        XCTAssertTrue(field.isHittable, file: file, line: line)
         field.tap()
-        field.typeText(value)
-        XCTAssertTrue((field.value as? String)?.count == value.count, "Unexpected input length", file: file, line: line)
+        let prefix = value.prefix(8)
+        field.typeText(String(prefix))
+        guard checkLength(prefix.count, of: field, file: file, line: line) else { return }
+        if prefix.count < value.count {
+            field.typeText(String(value.dropFirst(prefix.count)))
+            _ = checkLength(value.count, of: field, file: file, line: line)
+        }
     }
 
     private func expectEmptyInvitation(file: StaticString = #filePath, line: UInt = #line) {
         XCTAssertTrue(button("Request access").waitForExistence(timeout: 10), file: file, line: line)
-        let field = app.secureTextFields.firstMatch
+        let field = secure("Single-use invitation")
         XCTAssertTrue(field.exists, file: file, line: line)
         let value = field.value as? String ?? ""
         XCTAssertTrue(value.isEmpty || value == field.placeholderValue, file: file, line: line)
@@ -76,34 +107,34 @@ final class MelodyUITests: XCTestCase {
         let passphrase = String(UInt64.random(in: 1_000_000_000_000_000...9_999_999_999_999_999))
         app.launchArguments = ["-AppleLanguages", "(en)", "-AppleLocale", "en_US"]
         app.launch()
-        enter(passphrase)
-        enter(passphrase, at: 1)
+        enter(passphrase, in: "Master password")
+        enter(passphrase, in: "Repeat password")
         press("Create and continue")
         press("Join workspace")
         press("Scan QR code")
         expect("No valid invitation. Try again or enter it manually.")
-        enter("invalid")
+        enter("invalid", in: "Single-use invitation")
         XCUIDevice.shared.press(.home)
         XCTAssertTrue(app.wait(for: .runningBackground, timeout: 8) || app.state == .runningBackgroundSuspended)
         app.activate()
         XCTAssertTrue(button("Request access").waitForExistence(timeout: 10))
-        let invitation = app.secureTextFields.firstMatch
+        let invitation = secure("Single-use invitation")
         XCTAssertTrue(invitation.waitForExistence(timeout: 8))
-        XCTAssertTrue((invitation.value as? String)?.count == 7)
+        _ = checkLength(7, of: invitation)
         press("Request access")
         expect("Invitation expired")
         press("Back")
         press("Join workspace")
         expectEmptyInvitation()
-        enter("another")
+        enter("another", in: "Single-use invitation")
         app.terminate()
         app.launch()
         XCTAssertTrue(button("Unlock").waitForExistence(timeout: 10))
         XCTAssertFalse(button("Request access").exists)
-        enter(String(passphrase.dropLast()))
+        enter(String(passphrase.dropLast()), in: "Master password")
         press("Unlock")
         expect("Check password")
-        enter(passphrase)
+        enter(passphrase, in: "Master password")
         press("Unlock")
         press("Join workspace")
         expectEmptyInvitation()
