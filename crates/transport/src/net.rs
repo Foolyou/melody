@@ -1,6 +1,6 @@
 use crate::{Endpoint, Frame, LIMIT, Op, VERSION, b64, random, un64, write_private};
 use anyhow::{Context, Result, ensure};
-use futures_util::{SinkExt, StreamExt};
+use futures_util::{SinkExt, StreamExt, stream::FuturesUnordered};
 use prost::Message;
 use quinn::{
     Endpoint as Quic,
@@ -353,45 +353,89 @@ impl Channel {
             .await??
             .collect();
         ensure!(!addrs.is_empty(), "no address");
+        let mut probes = FuturesUnordered::new();
         if mode != Mode::Wss {
             let until = tokio::time::Instant::now() + 2 * AUTO_PROBE;
-            for addr in &addrs {
-                let limit = if mode == Mode::Auto {
-                    let remaining = until.saturating_duration_since(tokio::time::Instant::now());
-                    if remaining.is_zero() {
-                        break;
+            for &addr in &addrs {
+                if mode == Mode::Quic {
+                    if let Some(conn) = Self::quic(target, addr).await? {
+                        return Ok(conn);
                     }
-                    remaining.min(AUTO_PROBE)
-                } else {
-                    HANDSHAKE
-                };
-                let bind = if addr.is_ipv4() {
-                    "0.0.0.0:0"
-                } else {
-                    "[::]:0"
-                };
-                let Ok(mut endpoint) = Quic::client(bind.parse()?) else {
                     continue;
-                };
-                let mut tls = client_tls(target)?;
-                tls.alpn_protocols = vec![ALPN.to_vec()];
-                let mut cfg = quinn::ClientConfig::new(Arc::new(QuicClientConfig::try_from(tls)?));
-                cfg.transport_config(transport());
-                endpoint.set_default_client_config(cfg);
-                let attempt = endpoint.connect(*addr, NAME)?;
-                match timeout(limit, attempt).await {
-                    Ok(Ok(conn)) => {
-                        return Ok(Connection::Quic(endpoint, conn));
-                    }
-                    Ok(Err(quinn::ConnectionError::TransportError(e))) => {
-                        anyhow::bail!("QUIC handshake rejected: {}", e.code)
-                    }
-                    _ => continue,
+                }
+                let left = until.saturating_duration_since(tokio::time::Instant::now());
+                if left.is_zero() {
+                    break;
+                }
+                probes.push(Self::quic(target, addr));
+                if let Ok(ready) =
+                    timeout(left.min(AUTO_PROBE), Self::first_quic(&mut probes)).await
+                    && let Some(conn) = ready?
+                {
+                    return Ok(conn);
                 }
             }
         }
         ensure!(mode != Mode::Quic, "QUIC unavailable");
-        let socket = timeout(HANDSHAKE, TcpStream::connect(addrs.as_slice())).await??;
+        let web = Self::web(target, &addrs);
+        tokio::pin!(web);
+        let result = tokio::select! {
+            biased;
+            ready = Self::first_quic(&mut probes) => return match ready? {
+                Some(conn) => Ok(conn),
+                None => web.await,
+            },
+            result = &mut web => result,
+        };
+        if let Err(error) = &result
+            && let Some(cause) = error.downcast_ref::<std::io::Error>()
+            && matches!(
+                cause.kind(),
+                std::io::ErrorKind::ConnectionRefused
+                    | std::io::ErrorKind::NetworkUnreachable
+                    | std::io::ErrorKind::HostUnreachable
+            )
+            && let Some(conn) = Self::first_quic(&mut probes).await?
+        {
+            return Ok(conn);
+        }
+        result
+    }
+    async fn first_quic(
+        probes: &mut FuturesUnordered<impl Future<Output = Result<Option<Connection>>>>,
+    ) -> Result<Option<Connection>> {
+        while let Some(result) = probes.next().await {
+            if let Some(conn) = result? {
+                return Ok(Some(conn));
+            }
+        }
+        Ok(None)
+    }
+    async fn quic(target: &Endpoint, addr: SocketAddr) -> Result<Option<Connection>> {
+        let bind = if addr.is_ipv4() {
+            "0.0.0.0:0"
+        } else {
+            "[::]:0"
+        };
+        let Ok(mut endpoint) = Quic::client(bind.parse()?) else {
+            return Ok(None);
+        };
+        let mut tls = client_tls(target)?;
+        tls.alpn_protocols = vec![ALPN.to_vec()];
+        let mut cfg = quinn::ClientConfig::new(Arc::new(QuicClientConfig::try_from(tls)?));
+        cfg.transport_config(transport());
+        endpoint.set_default_client_config(cfg);
+        let attempt = endpoint.connect(addr, NAME)?;
+        match timeout(HANDSHAKE, attempt).await {
+            Ok(Ok(conn)) => Ok(Some(Connection::Quic(endpoint, conn))),
+            Ok(Err(quinn::ConnectionError::TransportError(e))) => {
+                anyhow::bail!("QUIC handshake rejected: {}", e.code)
+            }
+            _ => Ok(None),
+        }
+    }
+    async fn web(target: &Endpoint, addrs: &[SocketAddr]) -> Result<Connection> {
+        let socket = timeout(HANDSHAKE, TcpStream::connect(addrs)).await??;
         socket.set_nodelay(true)?;
         let connector = tokio_rustls::TlsConnector::from(Arc::new(client_tls(target)?));
         let stream = timeout(
@@ -519,6 +563,74 @@ mod tests {
             assert_eq!(next.send(Frame::new(Op::Ping, "")).await?.status, 200);
             assert_eq!(delivered.load(Ordering::SeqCst), 1);
         }
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn auto_keeps_delayed_quic_while_web_handshake_stalls() -> Result<()> {
+        for valid in [true, false] {
+            let (tcp, udp) = bind_pair("127.0.0.1:0".parse()?).await?;
+            let trusted = Identity::create()?;
+            let target = trusted.endpoint(tcp.local_addr()?.to_string());
+            let id = if valid { trusted } else { Identity::create()? };
+            let server = quic_server(udp, &id)?;
+            let accept = async {
+                let incoming = server.accept().await.context("missing QUIC attempt")?;
+                let (_stalled, _) = tcp.accept().await?;
+                Ok::<_, anyhow::Error>(incoming.await)
+            };
+            let (response, remote) = timeout(Duration::from_secs(3), async {
+                tokio::join!(Channel::connect(&target, Mode::Auto), accept)
+            })
+            .await?;
+            if valid {
+                assert_eq!(response?.path(), Path::Quic);
+                remote??;
+            } else {
+                assert!(response.is_err_and(|e| e.to_string().contains("QUIC handshake rejected")));
+                assert!(remote?.is_err());
+            }
+        }
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn auto_keeps_pending_quic_when_tcp_is_refused() -> Result<()> {
+        let (tcp, udp) = bind_pair("127.0.0.1:0".parse()?).await?;
+        let id = Identity::create()?;
+        let target = id.endpoint(tcp.local_addr()?.to_string());
+        drop(tcp);
+        let server = quic_server(udp, &id)?;
+        let accept = async {
+            let incoming = server.accept().await.context("missing QUIC attempt")?;
+            tokio::time::sleep(AUTO_PROBE + Duration::from_millis(80)).await;
+            Ok::<_, anyhow::Error>(incoming.await?)
+        };
+        let (client, remote) = timeout(Duration::from_secs(3), async {
+            tokio::join!(Channel::connect(&target, Mode::Auto), accept)
+        })
+        .await?;
+        assert_eq!(client?.path(), Path::Quic);
+        remote?;
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn auto_rejects_an_untrusted_web_handshake_even_with_quic_pending() -> Result<()> {
+        let (tcp, _silent) = bind_pair("127.0.0.1:0".parse()?).await?;
+        let target = Identity::create()?.endpoint(tcp.local_addr()?.to_string());
+        let tls = tokio_rustls::TlsAcceptor::from(Arc::new(Identity::create()?.tls()?));
+        let reject = async {
+            let (stream, _) = tcp.accept().await?;
+            ensure!(tls.accept(stream).await.is_err());
+            Ok::<_, anyhow::Error>(())
+        };
+        let (client, remote) = timeout(Duration::from_secs(3), async {
+            tokio::join!(Channel::connect(&target, Mode::Auto), reject)
+        })
+        .await?;
+        remote?;
+        assert!(client.is_err_and(|e| e.to_string().to_lowercase().contains("certificate")));
         Ok(())
     }
 
