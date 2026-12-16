@@ -82,14 +82,27 @@ async fn measure_authenticated_receipt_paths() -> Result<()> {
     let actor = Arc::new(Mutex::new(station));
     let service = Station::service(&actor)?;
     let ipc = tokio::spawn(pipe.run(String::new(), service.clone()));
-    let direct = Listener::bind("127.0.0.1:0".parse()?, &identity, service.clone()).await?;
+    let private = std::env::var("MELODY_QA_LAN").is_ok_and(|v| v == "1");
+    let bind = if private {
+        anyhow::ensure!(
+            std::env::var_os("MELODY_QA_AVD").is_some() && local.is_some(),
+            "only the isolated emulator test can bind the private adapter"
+        );
+        let ip = melody_engine::workstation::local_network()?;
+        anyhow::ensure!(ip.is_private(), "require a private adapter");
+        println!("emulator via private host adapter");
+        ip
+    } else {
+        std::net::Ipv4Addr::LOCALHOST
+    };
+    let direct = Listener::bind((bind, 0).into(), &identity, service.clone()).await?;
     link.lan = Some(identity.endpoint(direct.address.to_string()));
     let key = link.mailbox.clone();
     let relay = tokio::spawn(async move { relay_service(&target, &key, service).await });
     if std::env::var_os("MELODY_QA_AVD").is_some() {
         tokio::time::timeout(
             Duration::from_secs(180),
-            emulator::run(&actor, link, local.is_some()),
+            emulator::run(&actor, link, local.is_some(), private),
         )
         .await??;
     } else {

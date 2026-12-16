@@ -26,7 +26,12 @@ fn map_host(endpoint: &mut Endpoint, gateway: Ipv4Addr) -> Result<()> {
     Ok(())
 }
 
-pub async fn run(actor: &Arc<Mutex<Station>>, mut link: Link, local: bool) -> Result<()> {
+pub async fn run(
+    actor: &Arc<Mutex<Station>>,
+    mut link: Link,
+    local: bool,
+    private: bool,
+) -> Result<()> {
     let serial = env::var("ANDROID_SERIAL")?;
     let avd = env::var("MELODY_QA_AVD")?;
     let gateway: Ipv4Addr = env::var("MELODY_QA_GATEWAY")?.parse()?;
@@ -72,7 +77,12 @@ pub async fn run(actor: &Arc<Mutex<Station>>, mut link: Link, local: bool) -> Re
     grant.until = now() + 240;
     actor.lock().unwrap().ledger.view.devices.insert(key, grant);
     link.ipc = None;
-    map_host(link.lan.as_mut().context("direct path required")?, gateway)?;
+    let direct = link.lan.as_mut().context("direct path required")?;
+    if private {
+        ensure!(direct.address.parse::<SocketAddrV4>()?.ip().is_private());
+    } else {
+        map_host(direct, gateway)?;
+    }
     if local {
         map_host(link.server.as_mut().context("server required")?, gateway)?;
     }

@@ -306,7 +306,7 @@ fn spawn_detached(exe: &std::path::Path, args: Vec<String>) -> Result<()> {
     }
     Ok(())
 }
-fn local_network() -> Result<Ipv4Addr> {
+pub fn local_network() -> Result<Ipv4Addr> {
     use windows_sys::Win32::{
         Foundation::{ERROR_BUFFER_OVERFLOW, NO_ERROR},
         NetworkManagement::{

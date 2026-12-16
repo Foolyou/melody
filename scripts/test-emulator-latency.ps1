@@ -1,5 +1,5 @@
 [CmdletBinding()]
-param([switch]$Offline)
+param([switch]$Offline, [switch]$PrivateLan)
 $ErrorActionPreference = 'Stop'
 $root = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '..')).Path
 $serial = $env:ANDROID_SERIAL
@@ -12,8 +12,13 @@ function Assert-MelodyEmulator {
     if ($LASTEXITCODE -or !$name -or $name.Trim() -cne $avd) { throw 'Select the dedicated test emulator' }
 }
 Assert-MelodyEmulator
+if ($PrivateLan -and $env:MELODY_QA_ENDPOINT) {
+    throw 'Test the private host adapter and external Server separately'
+}
+$previousAdapter = $env:MELODY_QA_LAN
 Push-Location -LiteralPath $root
 try {
+    $env:MELODY_QA_LAN = if ($PrivateLan) { '1' } else { '0' }
     & ./scripts/package-android.ps1 -Offline:$Offline -ReceiptProbe
     & ./scripts/build-crypto-windows.ps1 -Offline:$Offline
     $probe = Join-Path $root 'target/nsh-build/x86_64-linux-android/release/examples/latency_peer'
@@ -37,5 +42,6 @@ try {
         if ($LASTEXITCODE) { throw 'Cannot remove probe' }
     }
 } finally {
+    $env:MELODY_QA_LAN = $previousAdapter
     Pop-Location
 }
