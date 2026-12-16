@@ -853,7 +853,7 @@ fn composer(a: Ui, id: &str) -> View {
     let session = id.to_owned();
     let draft = session.clone();
     let p = palette();
-    let input = nsh_core::element::input()
+    let input = text_input(a.t("输入消息或补充要求", "Write a message"))
         .flex_1()
         .min_h(px(46.))
         .max_h(px(128.))
@@ -872,8 +872,6 @@ fn composer(a: Ui, id: &str) -> View {
         .px_3()
         .py_2()
         .test_id("composer")
-        .label(a.t("输入消息或补充要求", "Write a message"))
-        .placeholder(a.t("输入消息或补充要求", "Write a message"))
         .placeholder_color(p.soft)
         .value(move || a.message.get())
         .on_change(move |s: &str| {

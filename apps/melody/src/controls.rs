@@ -185,17 +185,21 @@ pub(super) fn tab(label: &str, selected: bool, press: impl Fn() + 'static) -> Vi
 pub(super) fn link(label: &str, press: impl Fn() + 'static) -> View {
     tab(label, false, press)
 }
-pub(super) fn field(a: Ui, s: Signal<String>, placeholder: &'static str, secure: bool) -> View {
-    let p = palette();
-    let input = nsh_core::element::input();
+pub(super) fn text_input(placeholder: &'static str) -> Input {
+    let input = nsh_core::element::input().placeholder(placeholder);
     #[cfg(not(target_os = "android"))]
     let input = input.label(placeholder.to_string());
+    input
+}
+
+pub(super) fn field(a: Ui, s: Signal<String>, placeholder: &'static str, secure: bool) -> View {
+    let p = palette();
     view()
         .w_full()
         .gap_1()
         .child(help(placeholder).accessible(false))
         .child(
-            input
+            text_input(placeholder)
                 .w_full()
                 .min_h(px(46.))
                 .px_3()
@@ -210,7 +214,6 @@ pub(super) fn field(a: Ui, s: Signal<String>, placeholder: &'static str, secure:
                         .outline_color(p.accent)
                 })
                 .bg(p.field)
-                .placeholder(placeholder)
                 .placeholder_color(p.soft)
                 .text_size(px(16.))
                 .text_color(p.ink)
