@@ -36,6 +36,8 @@
 - 本地用 `node --test ci/scope.test.mjs` 验证规则，提交后用 `node ci/scope.mjs $(git rev-parse origin/main) $(git rev-parse HEAD)` 复核范围。改名、删除和未知输入按工具结果执行。记录真实 PR 上的范围、耗时、复用来源及未验证项。检查失败、取消或缺失时先排查原因。
 - Windows 和 Android 候选按 [首版实施与验收](https://github.com/Foolyou/melody/wiki/首版实施与验收) 复测。Android 默认显式指定独立模拟器并核对名称。真机复验须获得明确授权，单独核对指定设备与安装包，目标不唯一时停止。分别记录模拟器、真机 Wi-Fi 和蜂窝网络结果。禁止用 ADB 端口转发替代网络验证。常规 CI 不使用生产凭据。
 
+- iOS 按 [iOS 客户端](https://github.com/Foolyou/melody/wiki/iOS-客户端) 单独验收。公开检查运行 `python3 -B ios/Scripts/check.py`，在 Apple 芯片 Mac 上用 `bash ios/Scripts/verify.sh simulator` 和 `bash ios/Scripts/verify.sh device` 验证模拟器和无签名设备归档。内部签名沿用 Xcode Cloud，本地真机验收只使用明确授权、唯一连接的 iPhone。分列提交、安装版本、网络与交互，隐藏设备信息，测试结束后撤销临时授权。
+
 ## 验证与架构演进
 
 - 每项改动都要有与风险相称的验证，包括文档、配置和规约。通过正常使用入口核验，在 PR 记录版本、环境、步骤、预期、实际结果及可复核的输出或链接。分清通过、失败和未执行，说明遗漏的影响。关键条件未验证或验证失败时不合并。

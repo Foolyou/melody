@@ -3,7 +3,7 @@ import { createHash } from 'node:crypto'
 import { appendFileSync } from 'node:fs'
 import { pathToFileURL } from 'node:url'
 
-const platforms = { core: 'ubuntu-24.04', windows: 'windows-2025', android: 'ubuntu-24.04' }
+const platforms = { core: 'ubuntu-24.04', windows: 'windows-2025', android: 'ubuntu-24.04', ios: 'macos-26' }
 const names = Object.keys(platforms)
 const sha = /^[a-f0-9]{40}$/
 
@@ -29,6 +29,8 @@ export function classify(raw) {
       required.add('windows')
     } else if (/^scripts\/(?:package-android\.ps1|build-crypto-android\.(?:ps1|sh)|install-ndk-android\.sh)$/.test(file)) {
       required.add('android')
+    } else if (file.startsWith('ios/')) {
+      required.add('ios')
     } else {
       return names
     }
