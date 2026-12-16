@@ -60,6 +60,6 @@
 
 应用与服务采用 Rust 工作区，Windows 和 Android 使用 NSH。构建入口与依赖版本见[验证工作流](.github/workflows/verify.yml)。Windows 安装包由 [package-windows.ps1](scripts/package-windows.ps1) 生成，Android 两种 ABI 分别由 [package-android.ps1](scripts/package-android.ps1) 打包和签名。常规测试使用专用 Android 模拟器。获得明确授权后可单独复验指定真机。按目标 ABI 选择 APK，分开记录打包、安装和实际运行结果。
 
-[候选验收记录](docs/verification.md) · [通信协议](docs/wire.md) · [需求 Wiki](https://github.com/Foolyou/melody/wiki) · [提出变更](https://github.com/Foolyou/melody/issues/new/choose) · [查看 PR](https://github.com/Foolyou/melody/pulls) · [协作规约](AGENTS.md)
+[候选验收记录](docs/verification.md) · [真机与公网复验](docs/public-transport.md) · [通信协议](docs/wire.md) · [需求 Wiki](https://github.com/Foolyou/melody/wiki) · [提出变更](https://github.com/Foolyou/melody/issues/new/choose) · [查看 PR](https://github.com/Foolyou/melody/pulls) · [协作规约](AGENTS.md)
 
 Wiki 定义预期行为，代码反映实际实现。需求的讨论与决策留在 Issue，代码变更通过 PR 合入 `main`。

@@ -2,7 +2,7 @@
 
 2026-12-16，候选 [d9d0ab5](https://github.com/Foolyou/melody/tree/d9d0ab593fc5b4ce20fa6f44d0c55b7782bd8e4e) · [PR #40](https://github.com/Foolyou/melody/pull/40) · [首版范围](https://github.com/Foolyou/melody/wiki/首版实施与验收/20ba1ee7b02e0cc17a6eb7684c998fb03c7deb39)
 
-已用两个虚构项目跑通 Windows 发起、Android 介入、Windows 接续。结果可用于试用评审。实际测试对象为 Android 模拟器，尚无正式发布签名和完整无障碍验收。
+已用两个虚构项目跑通 Windows 发起、Android 介入、Windows 接续。结果可用于试用评审。以下首轮检查使用 Android 模拟器。后续在 [Android 真机与公网连接复验](public-transport.md)中补测 ARM64 应用、公网 QUIC、WSS 回退和自动建连修复。仍未做正式发布签名和完整无障碍验收。
 
 ## 运行条件与产物
 
@@ -13,7 +13,7 @@ Windows x64，系统构建 26300，125% 缩放。Android 15，API 35，x86_64 �
 | Melody-0.1.0-windows-x64.exe | 当前用户安装、升级、卸载、重装，未做发布签名 | `c99f2f2dcd40e757989bf6569d0ae0182b8badf71290145392b1ac94df60b415` |
 | Melody-CLI-0.1.0-windows-x64.zip | 归档内 CLI 与安装源一致，含 Server 和 Manager | `7f5d569a03fa06a455b365e5560cad6af81d2fb9e57d0052ed4d6fed9ea4760f` |
 | Melody-android-x86_64-test.apk | 测试签名 v2/v3，升级、实际运行并回读安装包摘要 | `0e6da14d7971805010b66913cfa804c5895a526952a88c077f7c462a241daa92` |
-| Melody-android-arm64-v8a-test.apk | 测试签名 v2/v3，构建与包检查，未运行 | `7d932e132c5597f5b2b562b6a2bb04ef6f6a46764d28ea72921cae391a89dcd1` |
+| Melody-android-arm64-v8a-test.apk | 测试签名 v2/v3，后续在 Android 16 ARM64 真机运行并核对安装摘要 | `7d932e132c5597f5b2b562b6a2bb04ef6f6a46764d28ea72921cae391a89dcd1` |
 
 文件摘要标识本轮产物。时间戳和测试签名会影响其他构建的摘要。Linux x86_64 只承载临时无界面 Server 和隔离测试，未交付桌面或 Manager。
 
@@ -77,5 +77,5 @@ Windows x64，系统构建 26300，125% 缩放。Android 15，API 35，x86_64 �
 - Windows 和 Android 在打开的库及写入日志中未找到合成消息、草稿和审批标记。Android 解锁时扫描 6 个私有文件，其中 1 个写入日志，锁定时扫描 4 个文件。另查该进程当次可用的 392 行日志。Windows 局域网模式的 16 个文件中命中了 Server 数据库及其写入日志的 SQLite 文件头。Server 有投递索引，未查到合成业务正文。该抽查不涵盖系统内存、第三方输入法、外部工具自行保存的记录或终端失陷。
 - [Android 包检查](../scripts/check-android.ps1)覆盖权限和备份排除配置。它不能证明所有厂商的迁移工具都遵守这些配置。
 - 在独立安装目录验证当前用户安装和自启配置，未重启宿主系统，未用第二个 Windows 账号验证权限隔离。只使用一台显示器，未验证跨实体显示器移动、Windows 读屏软件逐项朗读或完整无障碍合规。
-- 公网使用独立测试端口，未改已有网站。公网 QUIC 未跑通，未测生产标准端口及公网 P2P。真实蜂窝、实体相机、其他处理器架构的实际运行、厂商特定后台限制留待相应设备复验。
+- 公网使用独立测试端口，未改已有网站。首轮只跑通 WSS。后续另用允许 UDP 的临时入口[跑通公网 QUIC](public-transport.md)。未测生产标准端口及公网 P2P。真实蜂窝、实体相机和厂商特定后台限制留待相应设备复验。
 - 结果不代表独立安全审计或对外部程序执行次数的普遍保证。新增实例的回退方式是停用对应的 Manager 和 Server，保留加密数据与离线恢复材料，在独立数据目录核验旧版。未验证跨版本数据降级，不要让旧版写入唯一副本。
