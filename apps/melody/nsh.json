@@ -1,0 +1,10 @@
+{
+  "name": "Melody",
+  "id": "dev.melody.workstation",
+  "version": "0.1.0",
+  "build": 1,
+  "rust": ".",
+  "root": "App",
+  "capabilities": { "clipboard": true, "application": true },
+  "android": { "allowBackup": false, "permissions": ["CAMERA"] }
+}
