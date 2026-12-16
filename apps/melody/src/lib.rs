@@ -324,6 +324,11 @@ impl Ui {
         self.status.set(self.frame());
     }
     fn back(self) -> bool {
+        #[cfg(target_os = "android")]
+        if keyboard_height().0 > 0.0 {
+            dismiss_keyboard();
+            return true;
+        }
         if self.page.get_untracked() != Page::Workspace {
             if self.page.get_untracked() == Page::Pair {
                 self.send(Event::Cancel);
@@ -550,23 +555,22 @@ fn surface_on(bus: &'static Bus, slot: u8) -> impl IntoElement {
     let open = computed(move || app.status.with(|m| m.unlocked));
     let obscured =
         computed(move || cfg!(target_os = "android") && lifecycle() != Lifecycle::Active);
-    view()
-        .flex_1()
-        .bg(move || palette().base)
-        .p_safe_area()
-        .child(dynamic(move || {
-            if obscured.get() {
-                return view()
-                    .flex_1()
-                    .justify_center()
-                    .items_center()
-                    .child(brand());
-            }
-            if !open.get() {
-                return unlock(app);
-            }
-            view().flex_1().child(dynamic(move || frame(app)))
-        }))
+    let surface = view().flex_1().bg(move || palette().base).p_safe_area();
+    #[cfg(target_os = "android")]
+    let surface = surface.pb(|| px(safe_area().bottom.0.max(keyboard_height().0)));
+    surface.child(dynamic(move || {
+        if obscured.get() {
+            return view()
+                .flex_1()
+                .justify_center()
+                .items_center()
+                .child(brand());
+        }
+        if !open.get() {
+            return unlock(app);
+        }
+        view().flex_1().child(dynamic(move || frame(app)))
+    }))
 }
 fn unlock(a: Ui) -> View {
     let exists = a.status.get_untracked().exists;
