@@ -1,8 +1,9 @@
 #!/bin/bash
 set -euo pipefail
-case "$PLATFORM_NAME" in
-    iphoneos) target=aarch64-apple-ios ;;
-    iphonesimulator) target=aarch64-apple-ios-sim ;;
+case "$PLATFORM_NAME:$(uname -m)" in
+    iphoneos:*) target=aarch64-apple-ios ;;
+    iphonesimulator:arm64) target=aarch64-apple-ios-sim ;;
+    iphonesimulator:x86_64) target=x86_64-apple-ios ;;
     *) echo "Unsupported Apple platform" >&2; exit 1 ;;
 esac
 case "$CONFIGURATION" in

@@ -35,7 +35,7 @@ const run = {
 }
 const jobs = [...all,'gate'].map(name => ({
   name:name === 'gate' ? 'Verification' : name + ' / one',
-  labels:[name === 'windows' ? 'windows-2025' : name === 'ios' ? 'macos-26' : 'ubuntu-24.04'], status:'completed',
+  labels:[name === 'windows' ? 'windows-2025' : name === 'ios' ? 'macos-26-intel' : 'ubuntu-24.04'], status:'completed',
   conclusion:'success',run_id:10, head_sha:'b', run_attempt:1
 }))
 test('only a complete matching prior run on trusted runners counts', () => {

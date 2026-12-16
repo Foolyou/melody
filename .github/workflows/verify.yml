@@ -129,7 +129,7 @@ jobs:
     name: ios / ${{ needs.plan.outputs.key }}
     needs: plan
     if: needs.plan.outputs.ios == 'true'
-    runs-on: macos-26
+    runs-on: macos-26-intel
     timeout-minutes: 75
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
@@ -140,7 +140,7 @@ jobs:
         id: apple
         run: |
           rustc -Vv
-          rustup target add aarch64-apple-ios aarch64-apple-ios-sim
+          rustup target add aarch64-apple-ios x86_64-apple-ios
           python3 -B ios/Scripts/check.py
       - name: Pairing, reactivation and protected storage on iPhone Simulator
         run: bash ios/Scripts/verify.sh simulator

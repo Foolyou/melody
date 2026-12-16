@@ -3,7 +3,7 @@ import { createHash } from 'node:crypto'
 import { appendFileSync } from 'node:fs'
 import { pathToFileURL } from 'node:url'
 
-const platforms = { core: 'ubuntu-24.04', windows: 'windows-2025', android: 'ubuntu-24.04', ios: 'macos-26' }
+const platforms = { core: 'ubuntu-24.04', windows: 'windows-2025', android: 'ubuntu-24.04', ios: 'macos-26-intel' }
 const names = Object.keys(platforms)
 const sha = /^[a-f0-9]{40}$/
 
