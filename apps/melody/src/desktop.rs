@@ -47,6 +47,17 @@ pub(super) fn id(slot: u8) -> u64 {
     }
 }
 
+pub(super) fn compact() -> Memo<bool> {
+    let handle = native::current_window();
+    computed(move || {
+        handle
+            .state()
+            .map(|state| state.content_bounds.size.width)
+            .unwrap_or_else(|| window().width)
+            < px(780.)
+    })
+}
+
 pub(super) fn managed(w: Window) -> Window {
     let mut attrs = WindowAttributes::default();
     attrs.close_on_press = Some(false);

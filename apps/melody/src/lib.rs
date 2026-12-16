@@ -82,6 +82,7 @@ struct Ui {
     project: Signal<String>,
     new_bot: Signal<String>,
     collapsed: Signal<bool>,
+    compact: Memo<bool>,
     status: Signal<Arc<Snapshot>>,
     page: Signal<Page>,
     zh: Signal<bool>,
@@ -281,7 +282,7 @@ impl Ui {
         }
         self.page.set(p);
         self.alert.set(String::new());
-        if p == Page::Workspace && narrow() {
+        if p == Page::Workspace && self.compact.get() {
             self.selected.set(String::new());
         }
     }
@@ -436,9 +437,6 @@ impl Ui {
         self.status.set(next);
     }
 }
-fn narrow() -> bool {
-    cfg!(target_os = "android") || window().width < px(780.)
-}
 fn surface() -> impl IntoElement {
     #[cfg(windows)]
     let base = std::env::var_os("MELODY_HOME")
@@ -474,6 +472,10 @@ fn surface_on(bus: &'static Bus, slot: u8) -> impl IntoElement {
         project: signal(String::new()),
         new_bot: signal(String::new()),
         collapsed: signal(false),
+        #[cfg(windows)]
+        compact: desktop::compact(),
+        #[cfg(not(windows))]
+        compact: computed(|| cfg!(target_os = "android") || window().width < px(780.)),
         tabs: signal(Vec::new()),
         pending: signal(None),
         timeline: signal(false),
@@ -662,7 +664,7 @@ fn notice(a: Ui) -> View {
 }
 fn frame(a: Ui) -> View {
     let page = a.page.get();
-    let compact = narrow();
+    let compact = a.compact.get();
     let has_workspace = a.status.with_untracked(|m| m.view.is_some());
     if page == Page::Setup
         || !has_workspace && !matches!(page, Page::Pair | Page::Manage | Page::Settings)

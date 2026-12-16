@@ -502,7 +502,7 @@ fn preferences(a: Ui) -> View {
                 choices
             })),
     );
-    if !narrow() {
+    if !a.compact.get() {
         result = result.child(
             panel().child(sub(a.t("侧栏宽度", "Sidebar width"))).child(
                 row()

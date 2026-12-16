@@ -326,6 +326,32 @@ fn restore_split_after_changing_space() -> Result<(), String> {
 }
 
 #[test]
+fn secondary_width_does_not_change_primary_navigation() -> Result<(), String> {
+    let mut app = workspace()?;
+    app.press("Rehearsal")?;
+    app.wait_for("Detach")?;
+    app.press_key("ctrl+shift+n")?;
+    app.wait(Duration::from_millis(100))?;
+    assert_eq!(app.window_ids()?.len(), 2);
+    app.set_viewport(size(px(530.), px(760.)))?;
+    assert!(app.window_state("main")?.unwrap().content_bounds.size.width > px(780.));
+    assert!(
+        app.window_state("pane-1")?
+            .unwrap()
+            .content_bounds
+            .size
+            .width
+            < px(780.)
+    );
+    app.wait_for("Me")?;
+    app.wait_for("id:hide-sidebar")?;
+    app.set_viewport(size(px(1040.), px(760.)))?;
+    app.wait_for_gone("Me", Duration::from_secs(1))?;
+    app.wait_for("Detach")?;
+    Ok(())
+}
+
+#[test]
 fn compact_window_restores_tabs_split_and_draft_at_large_text() -> Result<(), String> {
     let mut config = EngineConfig::new(Root::of::<TestWorkspace>());
     config.viewport = size(px(1260.), px(800.));

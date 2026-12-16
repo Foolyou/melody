@@ -246,7 +246,7 @@ pub(super) fn main(a: Ui) -> View {
         );
     }
     let id = a.selected.get();
-    if narrow() && id.is_empty() {
+    if a.compact.get() && id.is_empty() {
         return view()
             .flex_1()
             .child(
@@ -284,7 +284,7 @@ pub(super) fn main(a: Ui) -> View {
         .flex_row()
         .child(conversation(a, &id, false));
     let split = a.split.get();
-    if !narrow() && !split.is_empty() && id != split {
+    if !a.compact.get() && !split.is_empty() && id != split {
         panes = panes.child(
             view()
                 .flex_1()
@@ -460,7 +460,7 @@ fn inbox(a: Ui, s: Arc<Snapshot>) -> View {
             for s in active {
                 content = content.child(session_row(a, s, &v.projects[&s.project].name));
             }
-        } else if !narrow() {
+        } else if !a.compact.get() {
             content = content.child(button(
                 a.t("新建独立会话", "Start a session"),
                 true,
@@ -638,7 +638,7 @@ fn header(a: Ui, id: &str, secondary: bool) -> View {
         .py_2()
         .border_b_1()
         .border_color(palette().line);
-    if narrow() {
+    if a.compact.get() {
         line = line.child(link("‹", move || a.go(Page::Workspace)));
     }
     line = line.child(
@@ -663,7 +663,7 @@ fn header(a: Ui, id: &str, secondary: bool) -> View {
     if secondary {
         return line.child(link("×", move || a.split.set(String::new())));
     }
-    if !narrow() {
+    if !a.compact.get() {
         let second = s.id.clone();
         line = line.child(link(a.t("分屏", "Split"), move || {
             if !a.split.get_untracked().is_empty() {
