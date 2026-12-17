@@ -31,6 +31,9 @@ $env:CARGO_PROFILE_RUNNER_OPT_LEVEL = '1'
 $env:CARGO_PROFILE_RUNNER_CODEGEN_UNITS = '16'
 $env:CARGO_PROFILE_RUNNER_LTO = 'off'
 if ($Offline) { $env:CARGO_NET_OFFLINE = 'true' }
+if ($IsWindows -and !$ReceiptProbe) {
+    & (Join-Path $PSScriptRoot 'build-crypto-windows.ps1') -Offline:$Offline
+}
 & (Join-Path $PSScriptRoot 'build-crypto-android.ps1') -Target $target -Offline:$Offline
 if ($ReceiptProbe) {
     Push-Location -LiteralPath $root
@@ -56,16 +59,7 @@ try {
     if ($LASTEXITCODE) { throw 'NSH build failed' }
     if ((Get-FileHash $runner).Hash -ne (Get-FileHash $lock).Hash) { throw 'Review the generated runner lockfile' }
     $apk = Join-Path $dir '.nsh/out/Melody.apk'
-    $apksigner = Get-ChildItem (Join-Path $env:ANDROID_HOME 'build-tools') -Directory |
-        Where-Object { $_.Name -match '^\d+\.\d+\.\d+$' } |
-        Sort-Object { [version]$_.Name } -Descending |
-        ForEach-Object { Join-Path $_.FullName ('apksigner' + $(if ($IsWindows) { '.bat' } else { '' })) } |
-        Where-Object { Test-Path -LiteralPath $_ } | Select-Object -First 1
-    if (!$apksigner) { throw 'Android build tools unavailable' }
-    & $apksigner verify --verbose $apk
-    if ($LASTEXITCODE) { throw 'APK verification failed' }
-    & (Join-Path $PSScriptRoot 'check-android.ps1') -Apk $apk -BuildTools (Split-Path -Parent $apksigner)
-    & (Join-Path $PSScriptRoot 'check-artifacts.ps1') -Path $apk
+    & (Join-Path $PSScriptRoot 'test-android.ps1') -Abi $Abi -Apk $apk
     $out = [IO.Directory]::CreateDirectory((Join-Path $root 'artifacts')).FullName
     $dest = Join-Path $out "Melody-android-$Abi-test.apk"
     Copy-Item -LiteralPath $apk -Destination $dest -Force
