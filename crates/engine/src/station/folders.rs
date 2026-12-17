@@ -77,6 +77,11 @@ mod tests {
     use super::*;
     use std::fs;
 
+    fn project_fixture() -> Result<tempfile::TempDir> {
+        let root = dunce::canonicalize(std::env::temp_dir())?;
+        Ok(tempfile::tempdir_in(root)?)
+    }
+
     fn configured(root: &Path, owner: &str, enabled: bool) -> Result<Station> {
         let mut s = Station::initialize(
             Store::create(&root.join("data"), &id())?,
@@ -109,7 +114,7 @@ mod tests {
 
     #[test]
     fn only_a_live_owner_may_bind_a_new_folder_on_an_opted_in_manager() -> Result<()> {
-        let base = tempfile::tempdir()?;
+        let base = project_fixture()?;
         let path = base.path().join("work");
         fs::create_dir(&path)?;
         let owner = id();
@@ -138,6 +143,7 @@ mod tests {
             &base.path().join("data"),
             Path::new("relative"),
             &base.path().join("missing"),
+            &path.join("..").join("work"),
         ] {
             let cmd = open(&s, dir);
             assert!(s.commit(&owner, &cmd)?.is_none());
@@ -170,7 +176,7 @@ mod tests {
 
     #[test]
     fn replacement_cannot_reuse_an_authorized_project_path() -> Result<()> {
-        let base = tempfile::tempdir()?;
+        let base = project_fixture()?;
         let path = base.path().join("work");
         fs::create_dir(&path)?;
         let owner = id();
