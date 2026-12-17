@@ -841,8 +841,16 @@ fn inspect_without_switching_and_start_with_a_narrow_grant() -> Result<(), Strin
     let mut app = multi()?;
     app.press("Manage")?;
     app.wait_for("Multiple identities recorded at this address. Review each fingerprint.")?;
+    app.press("label:Studio · Manager details")?;
+    app.wait_for("Show paths")?;
+    app.wait_for_gone("demo", Duration::from_secs(1))?;
+    app.press("Show paths")?;
+    app.wait_for("demo")?;
+    app.press("id:settings-back")?;
     app.press("label:Remote · Manager details")?;
     app.wait_for("Switch workspace")?;
+    app.wait_for_gone("demo", Duration::from_secs(1))?;
+    app.wait_for_gone("Show paths", Duration::from_secs(1))?;
     app.press("id:settings-back")?;
     app.press("label:Devices")?;
     app.wait_for("Visible scope")?;
@@ -887,5 +895,102 @@ fn folder_review_rechecks_the_workspace_when_access_changes() -> Result<(), Stri
     app.wait(Duration::from_millis(50))?;
     app.press("Authorize and create")?;
     app.wait_for("Target or access changed. Review folder again.")?;
+    Ok(())
+}
+
+#[component]
+fn PhoneWorkspace() -> impl IntoElement {
+    let mut state = screen_data();
+    {
+        let v = Arc::make_mut(state.view.as_mut().unwrap());
+        let s = v.sessions.values_mut().find(|s| s.title == "Alto").unwrap();
+        s.turn = Some("demo".into());
+        s.messages.clear();
+        s.decide(
+            "demo",
+            "cargo test playback".into(),
+            "Review command".into(),
+            v.epoch,
+            now(),
+        )
+        .unwrap();
+        state.spaces[0].waiting.push(bus::Waiting {
+            id: s.id.clone(),
+            title: s.title.clone(),
+            project: "Rehearsal".into(),
+            node: "Test station".into(),
+            state: s.state,
+            updated: now(),
+            excerpt: "Test only".into(),
+        });
+    }
+    let bus = Bus::preview(state);
+    managed(
+        app_window()
+            .id("main")
+            .title("Melody")
+            .default_size(size(px(390.), px(844.)))
+            .content(move || surface_on(bus, 0)),
+    )
+}
+fn narrow(width: f32, font: f32) -> Result<Headless, String> {
+    let mut config = EngineConfig::new(Root::of::<PhoneWorkspace>());
+    config.viewport = size(px(width), px(844.));
+    config.environment.os = Os::Ios;
+    config.environment.idiom = Idiom::Phone;
+    config.environment.font_scale = font;
+    let mut app = Headless::start(config).map_err(|e| e.to_string())?;
+    app.wait_for("label:Work")?;
+    Ok(app)
+}
+#[test]
+fn shared_phone_inbox_approval_returns_to_exact_filter() -> Result<(), String> {
+    let mut app = narrow(390., 1.)?;
+    app.press("label:Inbox")?;
+    app.wait_for("label:Approvals")?;
+    app.press("label:Approvals")?;
+    app.press("label:Studio · Rehearsal · Alto · Approval")?;
+    app.wait_for("id:allow-once")?;
+    app.wait_for_gone("label:Navigation", Duration::from_secs(1))?;
+    app.press("id:deny-once")?;
+    app.wait_for("label:Reason or next step (optional)")?;
+    app.type_text(
+        "label:Reason or next step (optional)",
+        "Keep this in the draft",
+    )?;
+    app.press("id:confirm-decision")?;
+    app.wait(Duration::from_millis(70))?;
+    assert_eq!(
+        app.screen().input_text("id:composer")?,
+        Some("Keep this in the draft")
+    );
+    app.press("id:back-origin")?;
+    app.wait_for("label:Approvals")?;
+    assert!(app.screen().selected("label:Approvals")?);
+    assert!(app.screen().selected("label:Inbox")?);
+    Ok(())
+}
+
+#[test]
+fn shared_phone_roots_and_back() -> Result<(), String> {
+    for (width, font) in [(390., 1.), (320., 1.3)] {
+        let mut app = narrow(width, font)?;
+        app.press("label:Devices")?;
+        app.wait_for("label:Workspaces")?;
+        app.press("label:Me")?;
+        app.wait_for("label:Dark")?;
+        app.press("label:Dark")?;
+        app.press("label:Work")?;
+        app.wait_for("Alto")?;
+        app.press("Alto")?;
+        app.wait_for("id:composer")?;
+        app.press("id:back-origin")?;
+        app.wait_for("label:Work")?;
+        assert!(app.screen().selected("label:Work")?);
+        app.press("label:Find")?;
+        app.wait_for("id:global-search")?;
+        app.press("label:Back")?;
+        app.wait_for("label:Work")?;
+    }
     Ok(())
 }

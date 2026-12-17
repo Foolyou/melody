@@ -10,16 +10,35 @@ fn names(values: &BTreeSet<String>) -> String {
 
 pub(super) fn card(a: Ui, s: &Snapshot, node: &Node) -> View {
     let current = s.online && !s.trust_failure && node.current(now());
-    let state = if current {
+    let state = if s.trust_failure {
+        a.t("身份异常，已阻断", "Blocked by identity check")
+    } else if s.syncing {
+        a.t("连接中", "Connecting")
+    } else if current {
         a.t("在线", "Online")
-    } else if s.online && !s.trust_failure && !node.available {
+    } else if !s.online {
+        a.t(
+            "工作区离线，显示上次同步的配置",
+            "Workspace offline, showing cached configuration",
+        )
+    } else if !node.available {
         a.t("离线", "Offline")
     } else {
-        a.t("状态待核对", "Status unconfirmed")
+        a.t("最近未响应", "Not responding")
     };
     let mut card = panel()
         .child(sub(node.name.clone()))
         .child(body(format!("{}  ·  {state}", node.platform)));
+    if s.view
+        .as_ref()
+        .is_some_and(|v| v.grant(&s.device, now()).is_ok_and(|g| g.admin()))
+    {
+        card=card.child(help(if node.usable().contains("project:open") {
+            a.t("管理员可在新建会话时选择目录，每次打开前需确认。","Owners can select a folder when starting a session. Each new folder requires confirmation.")
+        }else{
+            a.t("此执行端未开放选择新目录的能力。","This Manager does not allow new folders.")
+        }));
+    }
     if node.preferred {
         card = card.child(help(a.t("优先执行设备", "Preferred when eligible")));
     }

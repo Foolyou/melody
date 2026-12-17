@@ -476,7 +476,11 @@ fn enrollment(
                 .child(datum(
                     a.t("执行端公钥指纹", "Manager fingerprint"),
                     &item.peer,
-                ));
+                ))
+                .child(help(a.t(
+                    "此设备须已获该工作区管理员授权。验证后会同步获准的项目与历史。连接文件没有目录清单，接入不会打开新目录。",
+                    "This device needs owner access. Authorized projects and history sync after verification. The file lists no folders. Connecting opens no new folders.",
+                )));
         }
         pane = pane.child(card);
     }
@@ -943,6 +947,12 @@ fn inspect(a: Ui, s: &Snapshot, section: Section) -> View {
     body = body.child(card);
     if active {
         if let Some(v) = &s.view {
+            if !s.trust_failure
+                && space.trusted
+                && v.grant(&s.device, now()).is_ok_and(|g| g.admin())
+            {
+                body = body.child(project_folders(a, v));
+            }
             for node in v.nodes.values() {
                 body = body.child(resources::card(a, s, node));
             }
@@ -962,6 +972,42 @@ fn inspect(a: Ui, s: &Snapshot, section: Section) -> View {
             ));
     }
     body
+}
+
+fn project_folders(a: Ui, v: &melody_engine::domain::View) -> View {
+    let expanded = a.nav.expanded.get();
+    let mut folders=panel()
+        .child(heading(a.t("工作区项目目录","Workspace folders")))
+        .child(help(a.t("仅显示本工作区已登记的项目，不代表执行端上所有可访问的位置。","These are the projects registered in this workspace. Managers may have access to other locations.")));
+    if v.projects.is_empty() {
+        return folders.child(help(
+            a.t("尚未登记项目目录。", "No project folders registered."),
+        ));
+    }
+    folders = folders.child(view().items_start().child(button(
+        if expanded {
+            a.t("隐藏目录", "Hide paths")
+        } else {
+            a.t("显示目录", "Show paths")
+        },
+        false,
+        move || a.nav.expanded.set(!expanded),
+    )));
+    if expanded {
+        let mut projects: Vec<_> = v.projects.values().collect();
+        projects.sort_by_key(|project| (&project.name, &project.id));
+        for project in projects {
+            folders = folders.child(datum(
+                &project.name,
+                if project.directory.is_empty() {
+                    a.t("未记录", "Not recorded")
+                } else {
+                    &project.directory
+                },
+            ));
+        }
+    }
+    folders
 }
 
 fn devices(a: Ui, s: Arc<Snapshot>) -> View {
