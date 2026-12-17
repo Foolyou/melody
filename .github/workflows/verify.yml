@@ -89,6 +89,9 @@ jobs:
           packages=(--locked --no-default-features -p melody -p melody-domain -p melody-security -p melody-transport)
           cargo test "${packages[@]}" --no-run
           cargo clippy "${packages[@]}" --all-targets -- -D warnings
+          cargo clippy --locked -p melody -p melody-engine --all-targets -- -D warnings
+          cargo test --locked -p melody-engine --lib --no-run
+          cargo test --locked -p melody --test interface --no-run
           cargo build --locked --no-default-features -p melody
       - if: steps.rust.outputs.hit != 'true'
         uses: ./.github/actions/build-cache
@@ -100,6 +103,8 @@ jobs:
         run: |
           cargo test --locked --no-default-features -p melody -p melody-domain -p melody-security -p melody-transport
           target/debug/melody --json --home "$RUNNER_TEMP/example" server init
+          cargo test --locked -p melody-engine --lib
+          cargo test --locked -p melody --test interface
   windows:
     name: windows / ${{ fromJSON(needs.plan.outputs.keys).windows }}
     needs: plan
