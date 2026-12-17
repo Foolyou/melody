@@ -47,9 +47,20 @@ export function accepted(run, jobs, context) {
   const proofs = {}
   for (const id of required) {
     if ((!candidate && id !== 'core') || !source[id] || source[id] !== keys[id]) continue
-    const job = successful(id + ' / ' + keys[id], runners[id])
-    if (job) proofs[id] = { run: run.id, attempt: run.run_attempt, job: job.id, head: run.head_sha,
-      expires: new Date(Date.parse(run.created_at) + lifetime).toISOString() }
+    let job = successful(id + ' / ' + keys[id], runners[id])
+    let apple
+    if (!job && id === 'ios') {
+      job = successful('iPhone test provider / ' + keys[id], runners.core)
+      const receipts = job?.steps?.filter(step => step.conclusion === 'success' && /^Record Apple UI result \d+$/.test(step.name))
+      if (receipts?.length !== 1) continue
+      apple = Number(receipts[0].name.split(' ').at(-1))
+      if (!positive(apple)) continue
+    }
+    if (job) {
+      proofs[id] = { run:run.id, attempt:run.run_attempt, job:job.id, head:run.head_sha,
+        expires:new Date(Date.parse(run.created_at) + lifetime).toISOString() }
+      if (apple) proofs[id].apple = apple
+    }
   }
   return proofs
 }
@@ -57,7 +68,13 @@ export function accepted(run, jobs, context) {
 async function evidence(run, context, get) {
   if (!eligible(run,context)) return {}
   const data = await get(context.repo,'actions/runs/' + run.id + '/jobs?filter=latest&per_page=50')
-  return data.total_count === data.jobs.length ? accepted(run,data.jobs,context) : {}
+  if (data.total_count !== data.jobs.length) return {}
+  const proofs = accepted(run,data.jobs,context)
+  if (proofs.ios?.apple) {
+    const source = await appleResult({...context,head:run.head_sha},get)
+    if (source?.id !== proofs.ios.apple) delete proofs.ios
+  }
+  return proofs
 }
 
 export async function previousJobs(context, get) {
@@ -119,6 +136,10 @@ export async function selectSimulator(context, get, wait = delay) {
       return
     }
     if (result?.failed) throw new Error('Xcode Cloud UI tests failed')
+    if (!result && context.expectApple && i < 2) {
+      await wait(20000)
+      continue
+    }
     if (!result?.pending) return result?.id
     if (i < 36) await wait(20000)
   }
@@ -127,6 +148,7 @@ export async function selectSimulator(context, get, wait = delay) {
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
   const id = await selectSimulator({
     trusted: process.env.SAME_REPO === 'true' && process.env.GITHUB_EVENT_NAME === 'pull_request',
+    expectApple: process.env.EXPECT_APPLE === 'true',
     attempt: Number(process.env.GITHUB_RUN_ATTEMPT), repo:process.env.GITHUB_REPOSITORY, head:process.env.HEAD_REV
   },github)
   const message = id ? 'Verified Xcode Cloud UI check ' + id : 'Using an isolated GitHub iPhone Simulator.'

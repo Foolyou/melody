@@ -8,7 +8,8 @@ runs:
       with:
         lane: windows_crypto
         phase: restore
-    - shell: pwsh
+    - if: steps.native.outputs.hit != 'true'
+      shell: pwsh
       run: |
         ./scripts/build-crypto-windows.ps1
         foreach ($item in 'lib/libcrypto.lib','lib/libssl.lib','include/openssl/ssl.h') {

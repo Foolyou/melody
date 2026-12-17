@@ -7,7 +7,7 @@ import { fileURLToPath } from 'node:url'
 import { cacheKey, cachePaths } from './cache.mjs'
 import { risky } from './privacy.mjs'
 import assert from 'node:assert/strict'
-import { classify, inputKeys, names as all, passes, runners } from './scope.mjs'
+import { classify, inputKeys, jobTiming, names as all, passes, runners } from './scope.mjs'
 import { accepted, appleResult, previousJobs, selectSimulator, verifyJobs } from './evidence.mjs'
 
 const apple = ['ios', 'ios_device']
@@ -106,8 +106,8 @@ test('rechecks every proof at the gate and falls back on missing or partial evid
   assert.deepEqual(await previousJobs(context,async () => ({workflow_runs:[run],total_count:jobs.length,jobs:jobs.slice(1)})),{})
 })
 
-const skipped = Object.fromEntries([...all,'apple'].map(id => [id,'skipped']))
-const success = Object.fromEntries([...all,'apple'].map(id => [id,'success']))
+const skipped = Object.fromEntries([...all,'apple','windows_native'].map(id => [id,'skipped']))
+const success = Object.fromEntries([...all,'apple','windows_native'].map(id => [id,'success']))
 test('only the independently computed scope can pass a draft, candidate or warm-up gate', () => {
   assert.equal(passes({...context,required:[]},{},skipped),true)
   assert.equal(passes(context,evidence,skipped),true)
@@ -123,7 +123,7 @@ test('only the independently computed scope can pass a draft, candidate or warm-
   assert.equal(passes(context,{new:1},success),false)
   assert.equal(passes(context,{ios:evidence.ios},skipped),false)
   for (const result of ['cancelled','failure',undefined,'skipped']) {
-    for (const id of [...all,'apple']) assert.equal(passes(context,{},{...success,[id]:result}),false)
+    for (const id of [...all,'apple','windows_native']) assert.equal(passes(context,{},{...success,[id]:result}),false)
   }
 })
 
@@ -144,6 +144,11 @@ test('only the exact Apple UI test on this commit can replace the simulator', as
   assert.equal(await selectSimulator(context,list(pending),async () => {}),undefined)
   assert.equal(await selectSimulator(context,async () => {throw Error()}),undefined)
   await assert.rejects(selectSimulator(context,list({...check,conclusion:'failure'})))
+  let silent=0
+  assert.equal(await selectSimulator({...context,expectApple:true},list(),async () => { silent++ }),undefined)
+  assert.equal(silent,2)
+  let published=0
+  assert.equal(await selectSimulator({...context,expectApple:true},() => (++published < 2 ? list() : list(check))(),async () => {}),30)
   let calls=0
   assert.equal(await selectSimulator(context,() => list(calls++ === 0 ? pending : check)(),async () => {}),30)
 })
@@ -220,9 +225,46 @@ test('compiler caches are separate by ABI, profile, toolchain, scripts and depen
       assert.doesNotMatch(path,/\.nsh\/|\.android|credentials|DerivedData|incremental|artifacts|sqlite|\.apk/)
     }
   }
+  assert.equal(key('windows_crypto'),key('windows_crypto',tree+row('scripts/test-windows.ps1')))
+  assert.equal(key('core'),key('core',tree+row('.github/actions/android/action.yml')))
+  assert.notEqual(key('android_x86'),key('android_x86',tree+row('.github/actions/android/action.yml')))
   assert.notEqual(key('windows_crypto'),key('windows_crypto',tree+row('scripts/build-crypto-windows.ps1')))
   assert.notEqual(key('android_arm'),key('android_arm',tree+row('packaging/android/runner.lock')))
   assert.notEqual(key('ios'),key('ios',tree+row('ios/BuildScripts/client.sh')))
   assert.throws(() => cachePaths('unknown'))
   assert.throws(() => cachePaths('unknown_crypto'))
+})
+
+test('reusing an Apple-backed job requires the actual receipt on the original matching tree', async () => {
+  const ui = {...jobs[0],id:500,name:'iPhone test provider / ' + keys.ios,
+    steps:[{name:'Record Apple UI result 800',conclusion:'success'}]}
+  const source = jobs.filter(job => !job.name.startsWith('ios / ')).concat(ui)
+  const check = {name:'Melody | iPhone · Rust UI Tests | Test - iOS',id:800,app:{id:117084,slug:'xcode-cloud'},
+    head_sha:prior,started_at:run.created_at,completed_at:run.created_at,details_url:'https://appstoreconnect.apple.com/',
+    status:'completed',conclusion:'success',output:{summary:'|Errors|0|\n|Test Failures|0|'}}
+  const get = (changes={}) => async (_,path) => {
+    if(path.includes('workflows/')) return {workflow_runs:[run]}
+    if(path.includes('/jobs')) return {jobs:source,total_count:source.length}
+    if(path.includes('/check-runs')) {
+      assert.ok(path.includes('/' + prior + '/'))
+      return {total_count:1,check_runs:[{...check,...changes}]}
+    }
+    return run
+  }
+  const proof=await previousJobs(context,get())
+  assert.equal(proof.ios.apple,800)
+  await verifyJobs(context,proof,get())
+  await assert.rejects(verifyJobs(context,proof,get({conclusion:'failure'})))
+  assert.equal((await previousJobs(context,get({id:801}))).ios,undefined)
+  assert.equal((await previousJobs(context,get({head_sha:head}))).ios,undefined)
+  assert.equal((await previousJobs({...context,keys:{...keys,ios:'changed'}},get())).ios,undefined)
+  ui.steps[0].conclusion='skipped'
+  assert.equal((await previousJobs(context,get())).ios,undefined)
+})
+
+test('job timing excludes never-assigned runners and does not emit arbitrary job names', () => {
+  const job={name:'ios / fixture',runner_id:5,steps:[{}],created_at:'2026-01-01T00:00:00Z',
+    started_at:'2026-01-01T00:02:00Z',completed_at:'2026-01-01T00:02:05Z'}
+  assert.match(jobTiming([job]),/\| ios \| 120 \| 5 \|/)
+  assert.equal(jobTiming([{...job,runner_id:0},{...job,steps:[]},{...job,name:'unexpected'}]),'')
 })

@@ -11,8 +11,11 @@ on:
       - '**/Cargo.toml'
       - 'rust-toolchain.toml'
       - 'packaging/android/runner.lock'
-      - 'scripts/build-crypto-*'
-      - 'scripts/install-ndk-android.sh'
+      - '.cargo/**'
+      - 'scripts/*-windows.ps1'
+      - 'scripts/*-android.*'
+      - 'ios/BuildScripts/client.sh'
+      - 'ios/Melody.xcodeproj/project.pbxproj'
       - 'ci/cache.mjs'
       - '.github/actions/**'
       - '.github/workflows/verify.yml'
@@ -36,11 +39,13 @@ jobs:
     permissions:
       contents: read
       actions: read
+      checks: read
     timeout-minutes: 6
     outputs:
       jobs: ${{ steps.plan.outputs.jobs }}
       keys: ${{ steps.plan.outputs.keys }}
       previous: ${{ steps.plan.outputs.previous }}
+      expect_apple: ${{ steps.plan.outputs.expect_apple }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
@@ -53,6 +58,7 @@ jobs:
           node ci/privacy.mjs "$BASE_REV"
       - id: plan
         env:
+          PREVIOUS_HEAD: ${{ github.event.before }}
           GH_TOKEN: ${{ github.token }}
         run: node ci/scope.mjs "$BASE_REV" "$HEAD_REV"
       - name: Check iOS project, test contracts and simulator retries
@@ -93,10 +99,25 @@ jobs:
         run: |
           cargo test --locked --no-default-features -p melody -p melody-domain -p melody-security -p melody-transport
           target/debug/melody --json --home "$RUNNER_TEMP/example" server init
+  windows_native:
+    name: Shared Windows OpenSSL
+    needs: plan
+    if: fromJSON(needs.plan.outputs.jobs).windows && fromJSON(needs.plan.outputs.jobs).windows_package
+    runs-on: windows-2025
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: ${{ env.HEAD_REV }}
+          persist-credentials: false
+      - if: env.SAME_REPO == 'true'
+        uses: ./.github/actions/windows-dependencies
   windows:
     name: windows / ${{ fromJSON(needs.plan.outputs.keys).windows }}
-    needs: plan
-    if: fromJSON(needs.plan.outputs.jobs).windows
+    needs: [plan, windows_native]
+    if: >-
+      !cancelled() && needs.plan.result == 'success' && fromJSON(needs.plan.outputs.jobs).windows &&
+      (needs.windows_native.result == 'success' || needs.windows_native.result == 'skipped')
     runs-on: windows-2025
     timeout-minutes: 55
     steps:
@@ -126,8 +147,10 @@ jobs:
         run: ./scripts/test-windows.ps1 -Mode Test
   windows_package:
     name: windows_package / ${{ fromJSON(needs.plan.outputs.keys).windows_package }}
-    needs: plan
-    if: fromJSON(needs.plan.outputs.jobs).windows_package
+    needs: [plan, windows_native]
+    if: >-
+      !cancelled() && needs.plan.result == 'success' && fromJSON(needs.plan.outputs.jobs).windows_package &&
+      (needs.windows_native.result == 'success' || needs.windows_native.result == 'skipped')
     runs-on: windows-2025
     timeout-minutes: 55
     steps:
@@ -184,7 +207,7 @@ jobs:
           abi: arm64-v8a
           target: aarch64-linux-android
   apple:
-    name: iPhone test provider
+    name: iPhone test provider / ${{ fromJSON(needs.plan.outputs.keys).ios }}
     needs: plan
     if: github.event_name == 'pull_request' && fromJSON(needs.plan.outputs.jobs).ios
     runs-on: ubuntu-24.04
@@ -201,16 +224,20 @@ jobs:
           persist-credentials: false
       - id: provider
         env:
+          EXPECT_APPLE: ${{ needs.plan.outputs.expect_apple }}
           GH_TOKEN: ${{ github.token }}
         run: node ci/evidence.mjs
+      - name: Record Apple UI result ${{ steps.provider.outputs.check }}
+        if: steps.provider.outputs.check
+        run: echo "The simulator test ran on Xcode Cloud."
   ios:
     name: ios / ${{ fromJSON(needs.plan.outputs.keys).ios }}
     needs: [plan, apple]
     if: >-
       !cancelled() && needs.plan.result == 'success' && fromJSON(needs.plan.outputs.jobs).ios &&
       (github.event_name == 'push' || (needs.apple.result == 'success' && !needs.apple.outputs.check))
-    runs-on: macos-26
-    timeout-minutes: 75
+    runs-on: ${{ github.run_attempt > 1 && 'macos-26-intel' || 'macos-26' }}
+    timeout-minutes: 90
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
@@ -224,7 +251,11 @@ jobs:
       - name: Build iPhone simulator tests
         id: build
         run: |
-          rustup target add aarch64-apple-ios-sim
+          case "$(uname -m)" in
+            arm64) rustup target add aarch64-apple-ios-sim ;;
+            x86_64) rustup target add x86_64-apple-ios ;;
+            *) exit 1 ;;
+          esac
           bash ios/Scripts/verify.sh simulator-build
       - if: steps.rust.outputs.hit != 'true'
         uses: ./.github/actions/build-cache
@@ -240,7 +271,7 @@ jobs:
     name: ios_device / ${{ fromJSON(needs.plan.outputs.keys).ios_device }}
     needs: plan
     if: fromJSON(needs.plan.outputs.jobs).ios_device
-    runs-on: macos-26
+    runs-on: macos-26-intel
     timeout-minutes: 75
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
@@ -264,7 +295,7 @@ jobs:
   gate:
     name: ${{ github.event_name == 'push' && 'Dependency preparation' || github.event.pull_request.draft && 'Draft feedback' || 'Verification' }}
     runs-on: ubuntu-24.04
-    needs: [plan, core, windows, windows_package, android_x86, android_arm, apple, ios, ios_device]
+    needs: [plan, core, windows_native, windows, windows_package, android_x86, android_arm, apple, ios, ios_device]
     if: always()
     permissions:
       contents: read

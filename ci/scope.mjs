@@ -11,7 +11,7 @@ export const runners = {
   android_x86: 'ubuntu-24.04',
   android_arm: 'ubuntu-24.04',
   ios: 'macos-26',
-  ios_device: 'macos-26'
+  ios_device: 'macos-26-intel'
 }
 export const names = Object.keys(runners)
 const sha = /^[a-f0-9]{40}$/
@@ -62,9 +62,18 @@ export function plan(base, head, env = process.env) {
   const draft = env.DRAFT === 'true'
   const seed = env.GITHUB_EVENT_NAME === 'push'
   const pr = Number(env.PR_NUMBER || 0)
+  const before = sha.test(env.PREVIOUS_HEAD) ? env.PREVIOUS_HEAD : head + '^'
+  let expectApple = false
+  if (checks.includes('ios') && env.GITHUB_HEAD_REF?.startsWith('codex/') && env.SAME_REPO === 'true') {
+    try {
+      expectApple = Boolean(git(['diff','--name-only',before,head,'--','ios/']))
+    } catch {
+      expectApple = true
+    }
+  }
   const keysFor = revision => inputKeys(git(['ls-tree','-rz','--full-tree',revision]),base,pr)
   return {
-    repo: env.GITHUB_REPOSITORY, branch: env.GITHUB_HEAD_REF, current: Number(env.GITHUB_RUN_ID),
+    expectApple, repo: env.GITHUB_REPOSITORY, branch: env.GITHUB_HEAD_REF, current: Number(env.GITHUB_RUN_ID),
     trusted: env.SAME_REPO === 'true' && env.GITHUB_EVENT_NAME === 'pull_request' && Number.isSafeInteger(pr) && pr > 0,
     attempt: Number(env.GITHUB_RUN_ATTEMPT), time: Date.now(), base, head, pr, draft, seed, checks,
     required: draft ? checks.filter(id => id === 'core') : checks,
@@ -81,6 +90,8 @@ export function passes(context, previous, results, apple) {
   if (!previous || typeof previous !== 'object' || Array.isArray(previous) ||
       Object.keys(previous).some(id => !trusted || !required.includes(id)) ||
       !Array.isArray(required) || required.some(id => !names.includes(id))) return false
+  const shared = ['windows','windows_package'].every(id => required.includes(id) && !previous[id])
+  if (results.windows_native !== (shared ? 'success' : 'skipped')) return false
   const route = required.includes('ios') && !previous.ios && !seed
   if (results.apple !== (route ? 'success' : 'skipped') || (apple && (!route || !trusted))) return false
   return names.every(id => {
@@ -106,6 +117,7 @@ async function decide(context) {
   output('jobs',jobs)
   output('keys',keys)
   output('previous',previous)
+  output('expect_apple',context.expectApple)
   output('check_ios',checks.includes('ios') || checks.includes('ios_device'))
   summary([
     (draft ? 'Draft feedback' : seed ? 'Dependency preparation' : 'Candidate') + ' ' + head + ' against ' + base,
@@ -113,13 +125,36 @@ async function decide(context) {
     'Required checks ' + (required.join(', ') || 'scope and privacy'),
     'Selection took ' + Math.round(performance.now() - started) + ' ms',
     ...Object.entries(previous).map(([id,p]) =>
-      'Reused [' + id + ' at ' + p.head + '](https://github.com/' + repo + '/actions/runs/' + p.run + '/job/' + p.job + ') until ' + p.expires)
+      'Reused [' + id + ' at ' + p.head + '](https://github.com/' + repo + '/actions/runs/' + p.run + '/job/' + p.job + ')' +
+        (p.apple ? ' with Xcode Cloud check ' + p.apple : '') + ' until ' + p.expires)
   ])
+}
+
+export function jobTiming(jobs) {
+  const rows = []
+  for (const job of jobs) {
+    const role = job.name.split(' / ')[0]
+    if (![...names,'Scope and privacy','Shared Windows OpenSSL','iPhone test provider'].includes(role) ||
+        !job.runner_id || !job.completed_at || !job.steps?.length) continue
+    const wait = Date.parse(job.started_at) - Date.parse(job.created_at)
+    const elapsed = Date.parse(job.completed_at) - Date.parse(job.started_at)
+    if (wait >= 0 && elapsed >= 0) rows.push('| ' + role + ' | ' + Math.round(wait / 1000) + ' | ' + Math.round(elapsed / 1000) + ' |')
+  }
+  return rows.length ? ['| Job | Queue (s) | Execution (s) |','|---|---:|---:|',...rows].join('\n') : ''
 }
 
 async function gate(context) {
   const needs = JSON.parse(process.env.NEEDS)
   if (needs.plan.result !== 'success') throw new Error('Missing plan')
+  if (context.trusted || context.seed) {
+    try {
+      const data = await github(context.repo,'actions/runs/' + context.current + '/jobs?filter=latest&per_page=50')
+      const table = jobTiming(data.jobs)
+      if (table) summary([table])
+    } catch {
+      console.log('Job timings unavailable.')
+    }
+  }
   const results = Object.fromEntries(Object.entries(needs).map(([key,value]) => [key,value.result]))
   const previous = JSON.parse(needs.plan.outputs.previous)
   const apple = needs.apple.outputs.check || ''
