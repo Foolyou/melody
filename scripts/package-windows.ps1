@@ -2,21 +2,25 @@
 param(
     [string] $Compiler = 'ISCC.exe',
     [string] $BuildDirectory = 'target/windows',
-    [switch] $Offline
+    [switch] $Offline,
+    [switch] $CompileOnly
 )
 $ErrorActionPreference = 'Stop'
 $root = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '..')).Path
 Push-Location -LiteralPath $root
 $flags = $env:CARGO_ENCODED_RUSTFLAGS
 try {
+    if (!$CompileOnly) {
+        $compilerPath = (Get-Command -Name $Compiler -CommandType Application -ErrorAction Stop).Source
+    }
     & (Join-Path $PSScriptRoot 'build-crypto-windows.ps1') -Offline:$Offline
-    $compilerPath = (Get-Command -Name $Compiler -CommandType Application -ErrorAction Stop).Source
     $sources = @($root, $env:USERPROFILE, $root.Replace('\', '/'), $env:USERPROFILE.Replace('\', '/'))
     $env:CARGO_ENCODED_RUSTFLAGS = ($sources | Select-Object -Unique | ForEach-Object { "--remap-path-prefix=$_=/build" }) -join [char]31
     $options = @('build', '--release', '--locked', '--target-dir', $BuildDirectory, '-p', 'melody', '-p', 'melody-app')
     if ($Offline) { $options += '--offline' }
     cargo @options
     if ($LASTEXITCODE) { throw 'Windows build failed' }
+    if ($CompileOnly) { return }
     $version = (Select-String -LiteralPath 'Cargo.toml' -Pattern '^version = "(\d+\.\d+\.\d+)"$').Matches.Groups[1].Value
     if (!$version) { throw 'Missing package version' }
     $source = (Resolve-Path -LiteralPath (Join-Path $BuildDirectory 'release')).Path

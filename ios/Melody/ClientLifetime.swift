@@ -10,6 +10,24 @@ final class ClientLifetime: NSObject {
     static func main() {
         shared.observe()
         guard let workspace = try? workspaceDirectory() else { fatalError("Protected storage unavailable") }
+        #if DEBUG && targetEnvironment(simulator)
+        if CommandLine.arguments.contains("-VerifyMelodyTestVault") {
+            let storage = workspace.appendingPathComponent("client/default")
+            let header = storage.appendingPathComponent("vault.header")
+            let database = storage.appendingPathComponent("vault.sqlite")
+            do {
+                let size = try header.resourceValues(forKeys: [.fileSizeKey]).fileSize ?? 0
+                let file = try FileHandle(forReadingFrom: database)
+                defer { try? file.close() }
+                guard size > 0, try file.seekToEnd() >= 4096 else { fatalError("Incomplete test vault") }
+                try file.seek(toOffset: 0)
+                guard let prefix = try file.read(upToCount: 16), prefix.count == 16,
+                      prefix != Data("SQLite format 3\0".utf8) else { fatalError("Invalid test vault format") }
+            } catch {
+                fatalError("Test vault unavailable")
+            }
+        }
+        #endif
         melody_start(workspace.path)
     }
 

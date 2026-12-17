@@ -33,9 +33,9 @@
 ## 提交与验证入口
 
 - 按 [验证与交付流程](https://github.com/Foolyou/melody/wiki/验证与交付流程) 选择验证项。暂存拟提交的改动后运行 `node ci/privacy.mjs $(git rev-parse origin/main) --staged`。工具只覆盖既定模式，另行检查附件、机器相关数据和生成物。
-- 本地用 `node --test ci/scope.test.mjs` 验证规则，提交后用 `node ci/scope.mjs $(git rev-parse origin/main) $(git rev-parse HEAD)` 复核范围。改名、删除和未知输入按工具结果执行。记录真实 PR 上的范围、耗时、复用来源及未验证项。检查失败、取消或缺失时先排查原因。
+- 按[构建与复测](docs/build.md)区分本地开发、草稿和待评审候选。草稿的 `Draft feedback` 不能替代候选的 `Verification`。本地用 `node --test ci/scope.test.mjs` 验证规则，提交后用 `node ci/scope.mjs $(git rev-parse origin/main) $(git rev-parse HEAD)` 复核范围。改名、删除和未知输入按工具结果执行。记录真实 PR 上的范围、耗时、复用来源及未验证项。检查失败、取消或缺失时先排查原因。
 - Windows 和 Android 候选按 [首版实施与验收](https://github.com/Foolyou/melody/wiki/首版实施与验收) 复测。Android 默认显式指定独立模拟器并核对名称。真机复验须获得明确授权，单独核对指定设备与安装包，目标不唯一时停止。分别记录模拟器、真机 Wi-Fi 和蜂窝网络结果。禁止用 ADB 端口转发替代网络验证。常规 CI 不使用生产凭据。
-- iOS 按 [iOS 客户端](https://github.com/Foolyou/melody/wiki/iOS-客户端) 单独验收。公开检查运行 `python3 -B ios/Scripts/check.py`，在装有相应模拟器运行时的 Mac 上用 `bash ios/Scripts/verify.sh simulator` 和 `bash ios/Scripts/verify.sh device` 验证模拟器和无签名设备归档。内部签名沿用 Xcode Cloud，本地真机验收只使用明确授权、唯一连接的 iPhone。分列提交、安装版本、网络与交互，隐藏设备信息，测试结束后撤销临时授权。
+- iOS 按 [iOS 客户端](https://github.com/Foolyou/melody/wiki/iOS-客户端) 单独验收。公开检查运行 `python3 -B ios/Scripts/check.py` 和 `bash ios/Scripts/verify.test.sh`。优先核对同一提交的 Xcode Cloud UI 测试。缺少可信结果时使用独立模拟器。要在本地复现时，在装有相应模拟器运行时的 Mac 上用 `bash ios/Scripts/verify.sh simulator` 和 `bash ios/Scripts/verify.sh device` 验证模拟器和无签名设备归档。内部签名沿用 Xcode Cloud，本地真机验收只使用明确授权、唯一连接的 iPhone。分列提交、安装版本、网络与交互，隐藏设备信息，测试结束后撤销临时授权。
 - Melody 不在法国分发。获准填写 App Store Connect 出口合规问卷时，法国分发项直接选「否」，无需重复确认。除非项目负责人变更分发范围，后续版本沿用。依据当前构建及其依赖和 [Apple 加密文稿要求](https://developer.apple.com/cn/help/app-store-connect/reference/app-information/export-compliance-documentation-for-encryption/)核实加密分类，分发范围与加密分类分别判断。
 
 ## 验证与架构演进

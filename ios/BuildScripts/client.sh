@@ -12,12 +12,15 @@ env -u SDKROOT -u SWIFT_EXEC -u TOOLCHAINS -u SWIFT_MODULE_CACHE_PATH \
     xcrun --sdk macosx swift "$SRCROOT/BuildScripts/Icon.swift" "$SRCROOT/BuildScripts/Note.svg" "$catalog/AppIcon.png"
 
 tools="$SRCROOT/build/cloud"
+out="$SRCROOT/build/rust"
 if [[ "${CI_XCODE_CLOUD:-}" == TRUE || "${CI_XCODE_CLOUD:-}" == true ]]; then
     export CARGO_HOME="$tools/cargo" RUSTUP_HOME="$tools/rustup"
+    if [[ "$PLATFORM_NAME" == iphonesimulator && "$CONFIGURATION" == Debug ]]; then
+        out="${CI_DERIVED_DATA_PATH:-${PROJECT_TEMP_DIR:?}}/MelodyRust/${XCODE_VERSION_ACTUAL:?}"
+    fi
 fi
 cargo_home="${CARGO_HOME:-$HOME/.cargo}"
 rustup_home="${RUSTUP_HOME:-$HOME/.rustup}"
-out="$SRCROOT/build/rust"
 libraries=()
 for arch in $ARCHS; do
     case "$PLATFORM_NAME:$arch" in
