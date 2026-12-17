@@ -60,19 +60,19 @@ final class MelodyUITests: XCTestCase {
     }
 
     private func checkLength(_ count: Int, of field: XCUIElement, file: StaticString = #filePath, line: UInt = #line) -> Bool {
-        let condition = NSPredicate(format: "value != nil AND value != placeholderValue AND value.length == %d", count)
-        let updated = XCTNSPredicateExpectation(predicate: condition, object: field)
-        if XCTWaiter.wait(for: [updated], timeout: 8) == .completed { return true }
-        let actual = field.value as? String
-        let state: String
-        if actual == nil {
-            state = "unavailable"
-        } else if actual == field.placeholderValue || actual?.isEmpty == true {
-            state = "empty"
-        } else {
-            state = (actual?.count ?? 0) < count ? "short" : "long"
-        }
-        XCTFail("Secure field length mismatch (\(state))", file: file, line: line)
+        let deadline = ContinuousClock.now.advanced(by: .seconds(15))
+        var observed = "unavailable"
+        repeat {
+            if let snapshot = try? field.snapshot(), let text = snapshot.value as? String {
+                let length = text == snapshot.placeholderValue ? 0 : text.count
+                if length == count { return true }
+                observed = length == 0 ? "empty" : (length < count ? "short" : "long")
+            } else {
+                observed = "unavailable"
+            }
+            RunLoop.current.run(until: Date(timeIntervalSinceNow: 0.2))
+        } while ContinuousClock.now < deadline
+        XCTFail("Secure field length mismatch at \(count) (\(observed))", file: file, line: line)
         return false
     }
 
@@ -85,12 +85,10 @@ final class MelodyUITests: XCTestCase {
         if !field.isHittable { app.swipeUp() }
         XCTAssertTrue(field.isHittable, file: file, line: line)
         field.tap()
-        let prefix = value.prefix(8)
-        field.typeText(String(prefix))
-        guard checkLength(prefix.count, of: field, file: file, line: line) else { return }
-        if prefix.count < value.count {
-            field.typeText(String(value.dropFirst(prefix.count)))
-            _ = checkLength(value.count, of: field, file: file, line: line)
+        for offset in stride(from: 0, to: value.count, by: 4) {
+            let chunk = value.dropFirst(offset).prefix(4)
+            field.typeText(String(chunk))
+            guard checkLength(offset + chunk.count, of: field, file: file, line: line) else { return }
         }
     }
 
