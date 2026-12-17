@@ -462,6 +462,64 @@ pub(super) fn form_field(
         .child(input)
 }
 
+pub(super) struct Review {
+    pub key: String,
+    pub target: String,
+    pub effect: &'static str,
+    pub confirm: &'static str,
+}
+impl Review {
+    pub fn show(self, a: Ui, label: &str, apply: impl Fn() + 'static) -> View {
+        let open = a.confirmation.get() == self.key;
+        let compact = a.compact.get();
+        let size = move |v: View| {
+            if compact {
+                v.w_full()
+            } else {
+                v.min_w(px(148.))
+            }
+        };
+        let mut group = view().items_start().gap_2();
+        if !open {
+            return group.child(size(button(label, false, move || {
+                a.confirmation.set(self.key.clone())
+            })));
+        }
+        group = group.child(size(button(a.t("取消", "Cancel"), false, move || {
+            a.confirmation.set(String::new())
+        })));
+        let p = palette();
+        group.child(
+            panel()
+                .border_color(p.edge)
+                .child(heading(self.target))
+                .child(help(self.effect).text_color(p.ink))
+                .child(
+                    view().items_end().child(size(
+                        interactive(self.confirm, false, move || {
+                            if a.take_review(&self.key) {
+                                apply()
+                            }
+                        })
+                        .min_h(px(44.))
+                        .px_3()
+                        .py_2()
+                        .rounded(px(9.))
+                        .items_center()
+                        .justify_center()
+                        .border_1()
+                        .border_color(p.danger)
+                        .child(
+                            body(self.confirm)
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .text_color(p.danger),
+                        ),
+                    )),
+                ),
+        )
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::colors;

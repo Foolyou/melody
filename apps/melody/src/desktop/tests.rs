@@ -66,7 +66,10 @@ fn screen_data() -> Snapshot {
 
 #[component]
 fn TestWorkspace() -> impl IntoElement {
-    let (bus, events) = Bus::preview_events(screen_data());
+    let mut state = screen_data();
+    state.manager = true;
+    state.startup[1] = melody_engine::workstation::Startup::Enabled;
+    let (bus, events) = Bus::preview_events(state);
     let events = Arc::new(events);
     managed(
         app_window()
@@ -75,13 +78,21 @@ fn TestWorkspace() -> impl IntoElement {
             .default_size(size(px(1260.), px(800.)))
             .content(move || {
                 let events = events.clone();
+                on_key("ctrl+o", move |_| {
+                    bus.preview_update(|s| s.online = !s.online)
+                });
+                on_key("ctrl+i", move |_| {
+                    bus.preview_update(|s| s.manager = !s.manager)
+                });
                 on_key("ctrl+j", move |_| {
                     let sent = events()
                         .into_iter()
                         .filter(|event| {
                             matches!(
                                 event,
-                                Event::Submit(Action::Send { .. }) | Event::QueueMessage(_)
+                                Event::Submit(Action::Send { .. })
+                                    | Event::QueueMessage(_)
+                                    | Event::Service(_, _)
                             )
                         })
                         .count();
@@ -992,5 +1003,91 @@ fn shared_phone_roots_and_back() -> Result<(), String> {
         app.press("label:Back")?;
         app.wait_for("label:Work")?;
     }
+    Ok(())
+}
+
+#[test]
+fn lost_connection_needs_explicit_queue_and_recovery_keeps_the_draft() -> Result<(), String> {
+    let mut app = workspace()?;
+    app.press("Alto")?;
+    app.wait_for("id:composer")?;
+    app.type_text("id:composer", "Hand off")?;
+    app.press_key("ctrl+o")?;
+    app.wait_for("Queue offline")?;
+    let original = app.screen().layout("label:Queue offline")?.unwrap().bounds;
+    app.press("Queue offline")?;
+    app.wait_for("Confirm queue")?;
+    let confirm = app.screen().layout("label:Confirm queue")?.unwrap().bounds;
+    assert!(confirm.origin.x.0 + confirm.size.width.0 <= original.origin.x.0);
+    app.press_key("ctrl+o")?;
+    app.wait_for("Connection changed. Queue request cancelled. Your draft is unsent.")?;
+    app.wait_for_gone("Confirm queue", Duration::from_secs(1))?;
+    app.press_key("ctrl+enter")?;
+    app.press_key("ctrl+j")?;
+    app.wait_for("No submissions")?;
+    assert_eq!(app.screen().input_text("id:composer")?, Some("Hand off"));
+    app.press("Keep draft")?;
+    app.press_key("ctrl+o")?;
+    app.wait_for("Queue offline")?;
+    app.press("Queue offline")?;
+    app.press("Confirm queue")?;
+    app.press_key("ctrl+j")?;
+    app.wait_for("Sent once")?;
+    Ok(())
+}
+
+#[test]
+fn local_stop_must_move_to_confirmation_and_cannot_survive_a_restart() -> Result<(), String> {
+    let mut app = workspace()?;
+    app.press("Manage")?;
+    app.wait_for("Services")?;
+    app.press("Services")?;
+    app.wait_for("Stop Manager")?;
+    let stop = app.screen().layout("label:Stop Manager")?.unwrap().bounds;
+    app.press("Stop Manager")?;
+    app.wait_for("Stop local Manager")?;
+    let confirm = app
+        .screen()
+        .layout("label:Stop local Manager")?
+        .unwrap()
+        .bounds;
+    let cancel = app.screen().layout("label:Cancel")?.unwrap().bounds;
+    assert_eq!(cancel, stop);
+    assert!(confirm.origin.y.0 >= stop.origin.y.0 + stop.size.height.0);
+    app.press("Cancel")?;
+    app.press_key("ctrl+j")?;
+    app.wait_for("No submissions")?;
+    app.press("Stop Manager")?;
+    app.press_key("ctrl+i")?;
+    app.wait_for("Start")?;
+    app.press_key("ctrl+i")?;
+    app.wait_for("Stop Manager")?;
+    app.wait_for_gone("Stop local Manager", Duration::from_secs(1))?;
+    app.press("Stop Manager")?;
+    app.press("Stop local Manager")?;
+    app.press_key("ctrl+j")?;
+    app.wait_for("Sent once")?;
+    Ok(())
+}
+
+#[test]
+fn revocation_review_requires_a_fresh_grant_epoch() -> Result<(), String> {
+    let mut app = multi()?;
+    app.press("Manage")?;
+    app.wait_for("label:Devices")?;
+    app.press("label:Devices")?;
+    app.wait_for("Revoke access")?;
+    let old = app.screen().layout("label:Revoke access")?.unwrap().bounds;
+    app.press("Revoke access")?;
+    app.wait_for("Confirm revocation")?;
+    let confirm = app
+        .screen()
+        .layout("label:Confirm revocation")?
+        .unwrap()
+        .bounds;
+    assert!(confirm.origin.y.0 >= old.origin.y.0 + old.size.height.0);
+    app.press_key("ctrl+e")?;
+    app.wait_for("Revoke access")?;
+    app.wait_for_gone("Confirm revocation", Duration::from_secs(1))?;
     Ok(())
 }

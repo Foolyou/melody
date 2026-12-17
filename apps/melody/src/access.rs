@@ -153,8 +153,14 @@ pub(super) fn summary(a: Ui, v: &Book, access: &Grant) -> View {
             left.div_ceil(DAY),
             a.t("天内到期", "days or less left")
         )
+    } else if left >= 3600 {
+        format!(
+            "{} {}",
+            left.div_ceil(3600),
+            a.t("小时内到期", "h or less left")
+        )
     } else {
-        format!("{} {}", left.div_ceil(60), a.t("分钟后到期", "min left"))
+        format!("{} {}", left.div_ceil(60), a.t("分钟内到期", "min left"))
     };
     let mut column = view().gap_1().child(heading(format!("{role} · {until}")));
     if access.admin() {

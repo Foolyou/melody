@@ -183,35 +183,45 @@ fn editor(a: Ui, node: &Node, form: Form, agent: bool) -> View {
         a.confirmation.set(String::new());
     }));
     if form.resources != node.resources || form.preferred != node.preferred {
-        let key = format!("resources/{}/{}", form.space, form.node);
+        let key = format!(
+            "resources/{}/{}/{}",
+            form.space, form.node, node.resources.version
+        );
         let ready = a.confirmation.get() == key;
-        let label = if ready {
-            a.t("确认应用", "Confirm changes")
-        } else {
-            a.t("保存配置", "Save settings")
+        let validate = move || {
+            if a.label.get_untracked().trim().is_empty() {
+                return true;
+            }
+            a.alert.set(
+                a.t("请先添加或清空标签", "Add or clear the pending label first")
+                    .into(),
+            );
+            false
         };
-        buttons = buttons.child(button(label, true, move || {
-            if !a.label.get_untracked().trim().is_empty() {
-                a.alert.set(
-                    a.t("请先添加或清空标签", "Add or clear the pending label first")
-                        .into(),
-                );
-                return;
-            }
-            if !ready {
-                a.confirmation.set(key.clone());
-                return;
-            }
-            clear(a);
-            a.send(Event::Submit(Action::ConfigureNode {
-                node: form.node.clone(),
-                resources: form.resources.clone(),
-                preferred: form.preferred,
-            }));
-        }));
         if ready {
-            block = block.child(help(a.t("更改仅影响当前工作区。排队中且不再满足条件的任务会暂停。", "Applies to this space. Queued work that loses a required capability will be blocked.")));
+            let subject = format!("{} · {}", a.status.get().label(&form.space), node.name);
+            return block.child(buttons).child(panel()
+                .child(heading(subject))
+                .child(help(a.t("更改仅影响当前工作区。排队中且不再满足条件的任务会暂停。", "Applies to this space. Queued work that loses a required capability will be blocked.")))
+                .child(button(a.t("确认应用", "Confirm changes"),true,move||{
+                    if !validate() || !a.take_review(&key) {return;}
+                    clear(a);
+                    a.send(Event::Submit(Action::ConfigureNode {
+                        node: form.node.clone(),
+                        resources: form.resources.clone(),
+                        preferred: form.preferred,
+                    }));
+                })));
         }
+        buttons = buttons.child(button(
+            a.t("保存配置", "Save settings"),
+            true,
+            move || {
+                if validate() {
+                    a.confirmation.set(key.clone());
+                }
+            },
+        ));
     }
     block.child(buttons)
 }

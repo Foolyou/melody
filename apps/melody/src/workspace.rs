@@ -850,9 +850,9 @@ pub(super) fn connection(a: Ui, s: &Snapshot) -> View {
         a.t("正在核对连接与待办…", "Checking for updates…").into()
     } else {
         format!(
-            "{}  ·  {} s",
-            a.t("离线，上次同步距今", "Offline, last sync"),
-            now().saturating_sub(s.synced)
+            "{} · {}",
+            a.t("离线，上次同步", "Offline, last sync"),
+            ago(a, s.synced)
         )
     };
     let mut v = view().gap_1().child(help(line));
@@ -909,7 +909,7 @@ pub(super) fn connection(a: Ui, s: &Snapshot) -> View {
     }
     v
 }
-fn ago(a: Ui, time: u64) -> String {
+pub(super) fn ago(a: Ui, time: u64) -> String {
     let seconds = now().saturating_sub(time);
     if time == 0 {
         String::new()
@@ -2216,6 +2216,13 @@ fn composer(a: Ui, id: &str) -> View {
         });
     let send = move |queued: bool| {
         if composing.get_untracked()
+            || !a.confirmation.with_untracked(|k| {
+                if queued {
+                    k == "queue"
+                } else {
+                    !matches!(k.as_str(), "queue" | "keep-draft")
+                }
+            })
             || a.page.get_untracked() != Page::Workspace
             || a.selected.get_untracked() != session
         {
@@ -2231,7 +2238,7 @@ fn composer(a: Ui, id: &str) -> View {
         if snapshot.busy
             || snapshot.trust_failure
             || snapshot.syncing
-            || (!snapshot.online && !queued)
+            || snapshot.online == queued
             || (queued && s.turn.is_some())
             || s.archived
             || snapshot.generation != generation
@@ -2326,7 +2333,27 @@ fn composer(a: Ui, id: &str) -> View {
                         .flex_1()
                         .truncate(),
                 );
-            if composing.get() {
+            let queue = a.confirmation.get();
+            if matches!(queue.as_str(), "queue" | "keep-draft") {
+                let keep = button(a.t("保留草稿", "Keep draft"), false, move || {
+                    a.confirmation.set(String::new())
+                });
+                if !composing.get() && !disabled && !snap.online && queue == "queue" {
+                    let send = send.clone();
+                    let confirm = button(a.t("确认排队", "Confirm queue"), true, move || {
+                        send(true)
+                    });
+                    if narrow_pane(a) {
+                        return view()
+                            .gap_1()
+                            .p_1()
+                            .child(bottom)
+                            .child(row().child(confirm.flex_1()).child(keep.flex_1()));
+                    }
+                    bottom = bottom.child(confirm);
+                }
+                bottom = bottom.child(keep.min_w(px(132.)));
+            } else if composing.get() {
                 bottom = bottom.child(help(a.t("请先选词", "Finish typing")));
             } else if disabled {
                 let label = if blocked {
@@ -2351,20 +2378,11 @@ fn composer(a: Ui, id: &str) -> View {
                         .child(icon(Icon::Send, 17., p.soft)),
                 );
             } else if !snap.online {
-                let send = send.clone();
-                if a.confirmation.get() == "queue" {
-                    bottom = bottom.child(button(
-                        a.t("确认排队", "Confirm queue"),
-                        false,
-                        move || send(true),
-                    ));
-                } else {
-                    bottom = bottom.child(button(
-                        a.t("离线排队", "Queue offline"),
-                        false,
-                        move || a.confirmation.set("queue".into()),
-                    ));
-                }
+                bottom = bottom.child(button(
+                    a.t("离线排队", "Queue offline"),
+                    false,
+                    move || a.confirmation.set("queue".into()),
+                ));
             } else {
                 let send = send.clone();
                 bottom = bottom.child(
@@ -2428,6 +2446,11 @@ fn composer(a: Ui, id: &str) -> View {
                     )
                 } else if snap.syncing {
                     a.t("连接完成后可发送。", "Connect to send.")
+                } else if a.confirmation.get() == "keep-draft" {
+                    a.t(
+                        "连接状态已变化，已取消排队。草稿未发送。",
+                        "Connection changed. Queue request cancelled. Your draft is unsent.",
+                    )
                 } else if !snap.online && a.confirmation.get() == "queue" {
                     a.t(
                         "排队后将在恢复连接时提交。",

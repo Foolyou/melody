@@ -494,31 +494,31 @@ pub(super) fn details(a: Ui, v: &Book, s: &Session, device: &str) -> View {
     ));
     if grant.admin() && s.archived && v.can_remove(&s.id) {
         let id = s.id.clone();
-        let prompt = format!("delete/{}", s.id);
-        let yes = a.confirmation.get() == prompt;
-        content = content
-            .child(help(a.t(
-                "删除后所有已连接设备都会移除此会话。外部 Codex 记录不受影响。",
-                "Delete from synced devices. Original Codex data is retained.",
-            )))
-            .child(button(
-                if yes {
-                    a.t("确认从工作区删除", "Confirm deletion from space")
-                } else {
-                    a.t("删除已归档会话", "Delete archived conversation")
-                },
-                false,
-                move || {
-                    if yes {
-                        a.send(Event::Submit(Action::Delete {
-                            session: id.clone(),
-                        }));
-                        a.go(Page::Workspace);
-                    } else {
-                        a.confirmation.set(prompt.clone());
-                    }
-                },
+        let snapshot = a.status.get();
+        if !snapshot.online || snapshot.syncing || snapshot.trust_failure {
+            return content.child(help(
+                a.t("连接验证通过后可删除。", "Connect and verify to delete."),
             ));
+        }
+        let review = Review {
+            key: format!("delete/{}/{}/{}/{}", v.id, s.id, s.generation, s.updated),
+            target: format!("{} / {} / {}", v.name, v.projects[&s.project].name, s.title),
+            effect: a.t(
+                "删除后所有已连接设备都会移除此会话。外部 Codex 记录不受影响。",
+                "Deletes this conversation from synced devices. Original Codex data is retained.",
+            ),
+            confirm: a.t("确认从工作区删除", "Confirm deletion from space"),
+        };
+        content = content.child(review.show(
+            a,
+            a.t("删除已归档会话", "Delete archived conversation"),
+            move || {
+                a.send(Event::Submit(Action::Delete {
+                    session: id.clone(),
+                }));
+                a.go(Page::Workspace);
+            },
+        ));
     }
     content
 }

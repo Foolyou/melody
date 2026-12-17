@@ -1209,22 +1209,23 @@ fn clients(a: Ui, s: &Snapshot) -> View {
             .child(access::summary(a, v, grant));
         if !same && owner.admin() {
             card = card.child(visible_scope(a, v, &id));
-            let token = format!("revoke/{id}");
-            if !live {
+            if !live || s.syncing {
                 card = card.child(help(a.t(
                     "连接验证通过后可撤销。",
                     "Connect and verify to revoke access.",
                 )));
-            } else if a.confirmation.get() == token {
-                card=card.child(help(a.t("撤销会阻止此设备继续访问本工作区，已获取的内容无法收回。运行中的任务需单独核对。","This blocks future access to this workspace. Already downloaded data cannot be recalled. Check running tasks separately.")).text_color(palette().danger))
-                .child(row().flex_wrap().child(button(a.t("取消","Cancel"),false,move||a.confirmation.set(String::new())))
-                .child(button(a.t("确认撤销","Confirm revocation"),false,move||a.send(Event::Submit(Action::Revoke{device:id.clone()})))));
             } else {
-                card = card.child(view().items_start().child(button(
-                    a.t("撤销访问", "Revoke access"),
-                    false,
-                    move || a.confirmation.set(token.clone()),
-                )));
+                let review = Review {
+                    key: format!("revoke/{}/{id}/{}",v.id,v.epoch),
+                    target: format!("{} · {}",s.label(&v.id), grant.name),
+                    effect: a.t("撤销会阻止此设备继续访问本工作区，已获取的内容无法收回。运行中的任务需单独核对。",
+                        "This blocks future access to this workspace. Already downloaded data cannot be recalled. Check running tasks separately."),
+                    confirm: a.t("确认撤销","Confirm revocation"),
+                };
+                card =
+                    card.child(review.show(a, a.t("撤销访问", "Revoke access"), move || {
+                        a.send(Event::Submit(Action::Revoke { device: id.clone() }))
+                    }));
             }
         }
         content = content.child(card);
@@ -1251,37 +1252,46 @@ fn services(a: Ui, s: &Snapshot) -> View {
             )));
             continue;
         }
-        let line = row()
-            .justify_between()
-            .child(body(format!(
-                "{}  ·  {}",
-                label,
-                if running {
-                    a.t("运行中", "Running")
+        let line = row().justify_between().child(body(format!(
+            "{}  ·  {}",
+            label,
+            if running {
+                a.t("运行中", "Running")
+            } else {
+                a.t("已停止", "Stopped")
+            }
+        )));
+        if running {
+            let review = Review {
+                key: format!("service/{kind}/{startup:?}"),
+                target: format!("{} · {label}", a.t("本机服务", "Local services")),
+                effect: if kind == "server" {
+                    a.t("停止本机 Server 会中断通过它连接的设备。不会关闭登录自启。",
+                        "Stopping the local Server disconnects devices using it. Startup settings are unchanged.")
                 } else {
-                    a.t("已停止", "Stopped")
-                }
-            )))
-            .child(button(
-                if running {
-                    a.t("停止", "Stop")
+                    a.t("停止本机 Manager 会中断它正在处理的任务。已完成的操作不会撤回。登录自启设置不变。",
+                        "Stopping the local Manager interrupts its tasks. Completed actions remain. Startup settings are unchanged.")
+                },
+                confirm: if kind == "server" {
+                    a.t("确认停止 Server", "Stop local Server")
                 } else {
-                    a.t("启动", "Start")
+                    a.t("确认停止 Manager", "Stop local Manager")
                 },
-                false,
-                move || {
-                    if running && a.confirmation.get_untracked() != kind {
-                        a.confirmation.set(kind.into());
-                        a.alert.set(
-                            a.t("再次点击停止以确认。", "Select Stop again to confirm.")
-                                .into(),
-                        );
-                        return;
-                    }
-                    a.send(Event::Service(kind, !running))
+            };
+            local = local.child(line).child(review.show(
+                a,
+                if kind == "server" {
+                    a.t("停止 Server", "Stop Server")
+                } else {
+                    a.t("停止 Manager", "Stop Manager")
                 },
+                move || a.send(Event::Service(kind, false)),
             ));
-        local = local.child(line);
+        } else {
+            local = local.child(line.child(button(a.t("启动", "Start"), false, move || {
+                a.send(Event::Service(kind, true))
+            })));
+        }
         if startup == Startup::Conflict {
             local = local.child(help(a.t(
                 "自启项冲突，请检查本机设置。",
@@ -1307,10 +1317,7 @@ fn services(a: Ui, s: &Snapshot) -> View {
                 )),
         );
     }
-    column.child(local.child(help(a.t(
-        "停止服务会中断本机承担的连接或任务。请再次点击确认。",
-        "Stopping a service interrupts local connections or work. Press again to confirm.",
-    ))))
+    column.child(local)
 }
 fn history_controls(a: Ui) -> View {
     let s = a.status.get();
@@ -1344,14 +1351,14 @@ fn history_controls(a: Ui) -> View {
         }));
         if v.protected_at > 0 {
             card = card.child(help(format!(
-                "{} · {} s",
-                a.t("上次确认距今", "Last confirmed"),
-                now().saturating_sub(v.protected_at)
+                "{} · {}",
+                a.t("上次确认", "Last confirmed"),
+                workspace::ago(a, v.protected_at)
             )));
         }
         card=card.child(sub(format!("{} · {}",v.name,a.t("已归档会话保留期","Archived conversations"))))
             .child(help(a.t("到期后会从整个工作区删除。保留有草稿或未决任务的会话。","Expired conversations are deleted across this space. Pending work and drafts are kept.")));
-        if s.online {
+        if s.online && !s.trust_failure && !s.syncing {
             let mut options = row().flex_wrap();
             for (days, caption) in [
                 (0, a.t("永久", "Keep")),
@@ -1359,7 +1366,7 @@ fn history_controls(a: Ui) -> View {
                 (90, a.t("90 天", "90d")),
                 (365, a.t("一年", "1y")),
             ] {
-                let key = format!("expire/{}/{days}", v.id);
+                let key = format!("expire/{}/{days}/{}", v.id, v.retention_version);
                 let active = v.retention_days == days;
                 options = options.child(tab(caption, active, move || {
                     if !active {
@@ -1369,7 +1376,8 @@ fn history_controls(a: Ui) -> View {
             }
             card = card.child(options);
             for days in [0, 30, 90, 365] {
-                if a.confirmation.get() == format!("expire/{}/{days}", v.id) {
+                let key = format!("expire/{}/{days}/{}", v.id, v.retention_version);
+                if a.confirmation.get() == key {
                     let version = v.retention_version;
                     let caption = if days == 0 {
                         a.t("确认永久保留", "Confirm no expiry").to_string()
@@ -1380,9 +1388,18 @@ fn history_controls(a: Ui) -> View {
                             a.t("天后删除", "days then delete")
                         )
                     };
-                    card = card.child(button(&caption, true, move || {
-                        a.send(Event::Submit(Action::Retention { days, version }))
-                    }));
+                    card = card.child(
+                        row()
+                            .flex_wrap()
+                            .child(button(a.t("取消", "Cancel"), false, move || {
+                                a.confirmation.set(String::new())
+                            }))
+                            .child(button(&caption, true, move || {
+                                if a.take_review(&key) {
+                                    a.send(Event::Submit(Action::Retention { days, version }))
+                                }
+                            })),
+                    );
                 }
             }
         } else {

@@ -1364,7 +1364,7 @@ impl Worker {
                     ensure!(
                         !self.ui.trust_failure
                             && !self.ui.syncing
-                            && (self.ui.online || explicitly_queued)
+                            && self.ui.online != explicitly_queued
                             && !self
                                 .ui
                                 .sending

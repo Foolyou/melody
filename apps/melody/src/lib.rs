@@ -175,6 +175,42 @@ impl Ui {
         self.status
             .with_untracked(|s| self.bus.send(self.window_id, s, event));
     }
+    fn take_review(self, key: &str) -> bool {
+        if !self.confirmation.with_untracked(|k| k == key) {
+            return false;
+        }
+        self.confirmation.set(String::new());
+        let current = self.frame();
+        let shown = self.status.get_untracked();
+        let snapshot_key =
+            |s: &Snapshot| s.view.as_ref().map(|v| (v.id.clone(), v.epoch, v.revision));
+        let mut ready = current.unlocked
+            && !current.busy
+            && shown.generation == current.generation
+            && shown.device == current.device
+            && snapshot_key(&shown) == snapshot_key(&current);
+        #[cfg(windows)]
+        if key.starts_with("service/") {
+            return ready
+                && shown.server == current.server
+                && shown.manager == current.manager
+                && shown.startup == current.startup;
+        }
+        ready &= current.online
+            && !current.trust_failure
+            && !current.syncing
+            && current
+                .view
+                .as_ref()
+                .is_some_and(|v| v.grant(&current.device, now()).is_ok());
+        if !ready {
+            self.alert.set(
+                self.t("状态已变化，请重新核对。", "State changed. Review again.")
+                    .into(),
+            );
+        }
+        ready
+    }
     fn current_target(self, id: &str) -> Option<Target> {
         self.frame().view.as_ref()?.sessions.get(id).map(Target::at)
     }
@@ -436,6 +472,25 @@ impl Ui {
             return;
         }
         let switched = next.view.as_ref().map(|v| &v.id) != last.view.as_ref().map(|v| &v.id);
+        if next.trust_failure != last.trust_failure
+            || next.online != last.online
+            || next.view.as_ref().map(|v| v.epoch) != last.view.as_ref().map(|v| v.epoch)
+        {
+            self.confirmation.update(|key| match key.as_str() {
+                "queue" | "keep-draft" => *key = "keep-draft".into(),
+                _ => key.clear(),
+            });
+        }
+        #[cfg(windows)]
+        if (next.manager != last.manager
+            || next.server != last.server
+            || next.startup != last.startup)
+            && self
+                .confirmation
+                .with_untracked(|key| key.starts_with("service/"))
+        {
+            self.confirmation.set(String::new());
+        }
         if !next.unlocked {
             self.nav.clear();
             self.tabs.set(vec![]);

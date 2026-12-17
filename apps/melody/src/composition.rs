@@ -597,14 +597,22 @@ fn native_picker(a: Ui, project: &str) -> View {
             let mut list=view().gap_1();
             let Some((_,threads))=snapshot.discovered.as_ref().filter(|(p,_)|p==&scope) else {return list};
             if threads.is_empty(){return list.child(help(a.t("没有匹配的本机会话","No matching conversations")))}
-            list=list.child(help(a.t("确认后对本项目已授权的设备开放该会话文字。原客户端占用时只能查看。","Linking shares text with authorized project devices. Threads held by the original app remain read-only.")));
+            let Some(v) = &snapshot.view else { return list };
+            let Some(project) = v.projects.get(&scope) else { return list };
+            if !snapshot.online || snapshot.trust_failure || snapshot.syncing {
+                return list.child(help(a.t("连接验证通过后可关联。","Connect and verify to link threads.")));
+            }
             for item in threads {
-                let item=item.clone();let project=scope.clone();let key=format!("link/{}",item.id);
-                let confirm=a.confirmation.get()==key;
-                let title=if confirm{a.t("确认关联原会话","Confirm link").to_string()}else{item.title.clone()};
-                list=list.child(button(&title,confirm,move||{
-                    if confirm {a.send(Event::Attach(project.clone(),item.clone()));}else{a.confirmation.set(key.clone());}
-                }));
+                let review = Review {
+                    key: format!("link/{}/{}/{}/{}",v.id,scope,item.id,item.version),
+                    target: format!("{} / {} / {}", v.name,project.name,item.title),
+                    effect: a.t("确认后有权查看此项目的设备也能阅读这条 Codex 会话的文字。原客户端占用时只能查看。",
+                        "Linking shares the thread text with devices authorized for this project. Threads held by the original app remain read-only."),
+                    confirm: a.t("确认关联原会话","Confirm link"),
+                };
+                let pick = item.clone();
+                let directory = scope.clone();
+                list = list.child(review.show(a,&item.title,move||a.send(Event::Attach(directory.clone(),pick.clone()))));
             }
             list
         }))
