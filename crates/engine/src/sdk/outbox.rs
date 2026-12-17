@@ -15,7 +15,7 @@ impl Cache {
     fn change_queue(
         &mut self,
         db: &Store,
-        change: impl FnOnce(&mut Vec<Queued>) -> Result<()>,
+        change: impl FnOnce(&View, &mut Vec<Queued>) -> Result<()>,
     ) -> Result<()> {
         self.outbox = db.write(|db| {
             let mut state = self.header(db)?;
@@ -23,7 +23,7 @@ impl Cache {
                 state.view.epoch == self.view.epoch,
                 "workspace changed, refresh before retry"
             );
-            change(&mut state.outbox)?;
+            change(&state.view, &mut state.outbox)?;
             ensure!(
                 state.outbox.iter().all(|q| q
                     .cmd
@@ -39,11 +39,18 @@ impl Cache {
     }
 
     fn append(&mut self, db: &Store, cmd: Command, status: Delivery) -> Result<()> {
-        self.change_queue(db, |queue| {
+        self.change_queue(db, |view,queue| {
             ensure!(
                 !queue.iter().any(|q| q.cmd.id == cmd.id),
                 "repeated command"
             );
+            if let Action::Decide{session,approval,fingerprint,..}=&cmd.action {
+                ensure!(view.sessions.get(session)
+                    .and_then(|s|s.pending_approval(view.epoch,now()))
+                    .is_some_and(|a|a.id==*approval && a.fingerprint()==*fingerprint),
+                    "operation rejected; refresh before retry");
+                ensure!(!queue.iter().any(|item|item.status!=Delivery::Rejected && matches!(&item.cmd.action,Action::Decide{approval:id,..} if id==approval)), "decision pending");
+            }
             queue.push(Queued { cmd, status });
             Ok(())
         })
@@ -56,7 +63,7 @@ impl Cache {
         from: Delivery,
         to: Option<Delivery>,
     ) -> Result<()> {
-        self.change_queue(db, |queue| {
+        self.change_queue(db, |_, queue| {
             let position = queue.iter().position(|q| q.cmd.id == id);
             let Some(index) = position else {
                 ensure!(to.is_none(), "command no longer pending");
@@ -135,7 +142,7 @@ impl Sdk {
             .spaces
             .get_mut(&self.book.selected)
             .context("unknown space")?;
-        cache.change_queue(&self.store, |queue| {
+        cache.change_queue(&self.store, |_, queue| {
             queue.retain(|q| q.status != Delivery::Rejected);
             Ok(())
         })
@@ -263,5 +270,81 @@ impl Sdk {
             cache.transition(&self.store, &id, item.status, Some(Delivery::Rejected))?;
         }
         Ok(count)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::station::{Setup, Station};
+
+    #[test]
+    fn unresolved_approval_is_reserved_in_the_same_write_as_the_command() -> Result<()> {
+        let temp = tempfile::tempdir()?;
+        let mut ui = Sdk::create(&temp.path().join("app"), &id())?;
+        let manager = Station::create(
+            Store::create(&temp.path().join("station"), &id())?,
+            Setup {
+                root: temp.path().into(),
+                instance: "station".into(),
+                label: "Example".into(),
+                synthetic: true,
+                projects: vec![("Sample".into(), "sample".into())],
+                relay: None,
+                lan: None,
+            },
+            &ui.id(),
+        )?;
+        let mut view = manager.ledger.view.clone();
+        let at = now();
+        let session = view.sessions.values_mut().next().unwrap();
+        session.turn = Some("turn".into());
+        let request = session.decide("turn", "sample".into(), "example".into(), view.epoch, at)?;
+        let key = session.id.clone();
+        let approval = session.pending_approval(view.epoch, at).unwrap();
+        let fingerprint = approval.fingerprint();
+        assert!(
+            session
+                .pending_approval(view.epoch, approval.expires)
+                .is_none()
+        );
+        assert!(session.pending_approval(view.epoch + 1, at).is_none());
+        ui.trust_local(manager.route(), view)?;
+        let mut first = ui.current()?.clone();
+        let mut other = first.clone();
+        let decide = |fingerprint: String, allow| {
+            Command::new(
+                &ui.current().unwrap().view,
+                Action::Decide {
+                    session: key.clone(),
+                    approval: request.clone(),
+                    fingerprint,
+                    allow,
+                },
+                at,
+            )
+        };
+        assert!(
+            first
+                .append(&ui.store, decide(id(), true), Delivery::Unconfirmed)
+                .is_err()
+        );
+        let selected = decide(fingerprint.clone(), false);
+        first.append(&ui.store, selected.clone(), Delivery::Unconfirmed)?;
+        for allow in [false, true] {
+            assert!(
+                other
+                    .append(
+                        &ui.store,
+                        decide(fingerprint.clone(), allow),
+                        Delivery::Unconfirmed
+                    )
+                    .is_err()
+            );
+        }
+        let durable = other.header(&ui.store)?;
+        assert_eq!(durable.outbox.len(), 1);
+        assert_eq!(durable.outbox[0].cmd.id, selected.id);
+        Ok(())
     }
 }

@@ -551,14 +551,11 @@ impl View {
                 allow,
             } => {
                 let s = self.editable(g, session)?;
-                let a = s.approval.as_ref().context("already handled")?;
+                let a = s
+                    .pending_approval(epoch, at)
+                    .context("already handled or expired")?;
                 ensure!(
-                    s.state == State::Approval
-                        && &a.id == approval
-                        && a.epoch == epoch
-                        && a.expires > at
-                        && a.fingerprint() == *fingerprint
-                        && s.turn.as_ref() == Some(&a.turn),
+                    &a.id == approval && a.fingerprint() == *fingerprint,
                     "approval mismatch"
                 );
                 let verdict = if *allow { "Approved once" } else { "Denied" };

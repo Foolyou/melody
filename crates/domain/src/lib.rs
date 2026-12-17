@@ -283,6 +283,14 @@ impl Session {
         });
         self.updated = at;
     }
+    pub fn pending_approval(&self, epoch: u64, at: u64) -> Option<&Approval> {
+        self.approval.as_ref().filter(|a| {
+            self.state == State::Approval
+                && self.turn.as_ref() == Some(&a.turn)
+                && a.epoch == epoch
+                && a.expires > at
+        })
+    }
     pub fn unread(&self) -> bool {
         self.messages
             .iter()
