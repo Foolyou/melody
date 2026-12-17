@@ -19,6 +19,7 @@ const git = args => execFileSync('git', args, { encoding: 'utf8', maxBuffer: 64 
 
 function inputs(file) {
   if (!file || /[\r\n\\\uFFFD]/.test(file) || file.includes('..')) return names
+  if (file === 'scripts/test-mobile.py' || file === 'ci/mobile.test.py') return []
   if (/^(?:README\.md|AGENTS\.md|\.github\/pull_request_template\.md|docs\/.+\.md|docs\/icons\/[^/]+\.(png|svg))$/.test(file)) return []
   if (/^(?:packaging\/windows\/|scripts\/package-windows\.ps1$|ci\/(?:package|install)-test\.ps1$)/.test(file)) return ['windows_package']
   if (file === 'scripts/build-crypto-windows.ps1') return ['windows', 'windows_package', 'android_x86', 'android_arm']
@@ -62,6 +63,7 @@ export function scope(raw) {
       const file = fields[i++]
       if (!file || /[\r\n\\\uFFFD]/.test(file) || file.includes('..')) return unknown
       for (const id of triggered(file)) checks.add(id)
+      if (file === 'scripts/test-mobile.py') for (const device of mobile) devices.add(device)
       if (/^ios\/(?:Melody\/|Melody\.xcodeproj\/|BuildScripts\/)/.test(file)) devices.add('iPhone')
       if (/^(?:packaging\/android\/|scripts\/package-android\.ps1$)/.test(file)) devices.add('Android')
       if (/^(?:apps\/melody\/|crates\/(?:domain|engine|security|transport)\/(?:src\/|Cargo\.toml$)|Cargo\.(?:toml|lock)$)/.test(file)) {
@@ -153,7 +155,7 @@ async function decide(context) {
   output('check_ios',checks.includes('ios') || checks.includes('ios_device'))
   summary([
     (draft ? 'Draft feedback' : seed ? 'Dependency preparation' : 'Candidate') + ' ' + head + ' against ' + base,
-    ...(!seed ? [checks.length ? 'PR scope ' + checks.join(', ') : 'Documentation or icon previews only'] : []),
+    ...(!seed && checks.length ? ['PR scope ' + checks.join(', ')] : []),
     'Required checks ' + (required.join(', ') || 'scope and privacy'),
     ...(!seed && context.devices.length ? ['Local device review (not run by CI): ' + context.devices.join(', ') +
       '. Record the installed build and interactions separately. See docs/build.md.'] : []),

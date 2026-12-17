@@ -47,6 +47,8 @@ test('routine changes use device builds, risky or unidentified inputs keep the s
   }
   assert.deepEqual(scope(changes('M','scripts/package-android.ps1')),{checks:android,devices:['Android']})
   assert.deepEqual(scope(changes('M','docs/ios.md')),{checks:[],devices:[]})
+  assert.deepEqual(scope(changes('M','scripts/test-mobile.py','M','ci/mobile.test.py')),
+    {checks:[],devices:['Android','iPhone']})
   for (const file of ['crates/security/src/vault.rs','crates/engine/src/store.rs','crates/engine/src/ios.rs',
     'crates/engine/src/sdk.rs','crates/engine/src/history.rs','apps/melody/src/privacy.rs','Cargo.lock',
     'crates/engine/Cargo.toml','apps/melody/src/unrecognized.rs','ci/scope.mjs','.github/workflows/verify.yml']) {
@@ -251,7 +253,7 @@ test('CLI selects the documentation path and a working gate with actual commits'
     git('add','docs')
     git('commit','-m','Documentation')
     const result=run(process.execPath,[scope,base,git('rev-parse','HEAD')])
-    assert.match(result,/Documentation or icon previews only/)
+    assert.match(result,/Required checks scope and privacy/)
     const output=readFileSync(env.GITHUB_OUTPUT,'utf8').split('\n')
     const outputs=Object.fromEntries(output.filter(Boolean).map(line => line.split('=')))
     for (const id of all) assert.equal(JSON.parse(outputs.jobs)[id],false)

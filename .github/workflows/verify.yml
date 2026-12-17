@@ -55,6 +55,7 @@ jobs:
       - run: |
           git diff --check "$BASE_REV...$HEAD_REV"
           node --test ci/scope.test.mjs
+          python3 -IB ci/mobile.test.py
           node ci/privacy.mjs "$BASE_REV"
       - id: plan
         env:
