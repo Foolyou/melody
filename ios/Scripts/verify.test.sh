@@ -41,6 +41,10 @@ xcrun() {
 }
 export -f plutil xcodebuild xcrun
 verify=ios/Scripts/verify.sh
+other="$RUNNER_TEMP/not-a-test-build"
+mkdir -p "$other/Simulator/Build/Products"
+if MELODY_TEST_BUILD="$other" bash "$verify" simulator-test >/dev/null 2>&1; then exit 1; fi
+[[ -d "$other" && ! -e "$TRACE" ]]
 bash "$verify" simulator-build >/dev/null
 export MELODY_TEST_BUILD
 MELODY_TEST_BUILD="$(sed 's/^directory=//' "$GITHUB_OUTPUT")"
@@ -61,6 +65,10 @@ for failure in offline assertion empty plaintext; do
     fi
 done
 export CI_XCODEBUILD_ACTION=test-without-building CI_RESULT_BUNDLE_PATH="$RUNNER_TEMP/fixture"
+CI_XCODE_CLOUD=TRUE CI_PRIMARY_REPOSITORY_PATH="$RUNNER_TEMP" bash ios/ci_scripts/ci_post_clone.sh
+for phase in build-for-testing archive; do
+    CASE=empty CI_XCODEBUILD_ACTION="$phase" bash ios/ci_scripts/ci_post_xcodebuild.sh
+done
 bash ios/ci_scripts/ci_post_xcodebuild.sh >/dev/null
 if CASE=empty bash ios/ci_scripts/ci_post_xcodebuild.sh >/dev/null 2>&1; then exit 1; fi
 echo "Checked simulator reuse, bounded setup retry, diagnostics, test failure and storage rejection"
