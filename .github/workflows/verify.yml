@@ -144,7 +144,7 @@ jobs:
       - name: CLI, multiple Manager instances, security and SDK
         if: github.event_name == 'pull_request'
         shell: pwsh
-        run: ./scripts/test-windows.ps1 -Mode Test
+        run: ./scripts/test-windows.ps1 -Mode Test -Parallel
   windows_package:
     name: windows_package / ${{ fromJSON(needs.plan.outputs.keys).windows_package }}
     needs: [plan, windows_native]
