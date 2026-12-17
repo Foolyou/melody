@@ -3,7 +3,13 @@ import { createHash } from 'node:crypto'
 import { appendFileSync } from 'node:fs'
 import { pathToFileURL } from 'node:url'
 
-const platforms = { core: 'ubuntu-24.04', windows: 'windows-2025', android: 'ubuntu-24.04' }
+const platforms = {
+  core: 'ubuntu-24.04',
+  windows: 'windows-2025',
+  android: 'ubuntu-24.04',
+  ios: 'macos-26-intel',
+  ios_device: 'macos-26-intel'
+}
 const names = Object.keys(platforms)
 const sha = /^[a-f0-9]{40}$/
 
@@ -29,6 +35,9 @@ export function classify(raw) {
       required.add('windows')
     } else if (/^scripts\/(?:package-android\.ps1|build-crypto-android\.(?:ps1|sh)|install-ndk-android\.sh)$/.test(file)) {
       required.add('android')
+    } else if (file.startsWith('ios/')) {
+      required.add('ios')
+      required.add('ios_device')
     } else {
       return names
     }
@@ -36,10 +45,15 @@ export function classify(raw) {
   return [...required].sort()
 }
 
+function validScope(checks) {
+  return Array.isArray(checks) && checks.every(id => names.includes(id)) &&
+    checks.includes('ios') === checks.includes('ios_device')
+}
+
 export function accept(run, jobs, context) {
   const { repo, head, base, key, checks, time, current } = context
   const age = time - Date.parse(run.created_at)
-  if (!checks.length || !Number.isSafeInteger(run.id) || run.id >= current ||
+  if (!validScope(checks) || !checks.length || !Number.isSafeInteger(run.id) || run.id >= current ||
       run.status !== 'completed' || run.conclusion !== 'success' || run.event !== 'pull_request' ||
       run.path !== '.github/workflows/verify.yml' || run.head_sha !== head ||
       run.head_repository?.full_name !== repo || run.repository?.full_name !== repo ||
@@ -56,7 +70,7 @@ export function accept(run, jobs, context) {
 }
 
 export function passes(required, previous, results) {
-  if (!Array.isArray(required) || !required.every(id => names.includes(id))) return false
+  if (!validScope(required)) return false
   if (previous && (!/^[1-9][0-9]+$/.test(previous) || !required.length)) return false
   return names.every(id => results[id] === (required.includes(id) && !previous ? 'success' : 'skipped'))
 }

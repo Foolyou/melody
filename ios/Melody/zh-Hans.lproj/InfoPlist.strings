@@ -1,0 +1,2 @@
+"NSCameraUsageDescription" = "扫描工作站提供的一次性二维码，核对设备后配对。";
+"NSLocalNetworkUsageDescription" = "连接你指定的工作站以配对设备、跟进项目并处理审批。";

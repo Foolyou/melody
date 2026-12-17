@@ -1,20 +1,20 @@
 # Melody
 
-在 Windows 上同时推进多个 Codex 项目，离开电脑后用 Android 处理等待输入和审批的会话，再回到电脑查看同一轮工作的结果。
+在 Windows 上同时推进多个 Codex 项目，离开电脑后用 Android 或 iPhone 处理等待输入和审批的会话，再回到电脑查看同一轮工作的结果。
 
-当前为首版测试实现。Windows 安装包未做发布签名，Android 使用测试签名。先用虚构项目试用。正式发布条件见[首版实施与验收](https://github.com/Foolyou/melody/wiki/首版实施与验收)，当前进度见 [#3](https://github.com/Foolyou/melody/issues/3)。
+当前为首版测试实现。Windows 安装包未做发布签名，Android 使用测试签名。[iPhone](docs/ios.md) 通过 TestFlight 内测。先用虚构项目试用。正式发布条件见[首版实施与验收](https://github.com/Foolyou/melody/wiki/首版实施与验收)，当前进度见 [#3](https://github.com/Foolyou/melody/issues/3)。
 
 ## 先跑通两个项目
 
 1. 安装 Windows x64 包，打开 Melody。为这个客户端创建至少 10 个字符的主密码。另一个设备会独立设置自己的主密码。
-2. 选择「创建工作站」。希望同一局域网里的 Android 接入时，先开启「允许局域网接入」。可点「用两个虚构项目体验」熟悉界面。要用实际 Codex，在尚未初始化的工作站中每行填一个允许它访问的测试目录，再点「创建工作站」。真实执行需要可用且已登录的 `codex.exe` 和受支持的 Windows 执行隔离环境。
-3. 在 Windows 的「管理」里选择「添加设备」。在 Android 点「连接已有工作站」，扫码或输入一次性邀请码，点「请求加入」。短暂切到其他应用再返回可继续填写。锁定、过期或进程被回收时需重新获取邀请码。
-4. 在两端比对 Android 显示的设备指纹。核对项目、能力、有效期后，选择「仅查看」或「授予操作权限」。处理审批需要后者。仅将管理员权限授予自己信任的管理设备。
-5. 打开两个项目，分别发起工作。在 Android「收件箱」核对 Space、项目、执行设备、操作和工作目录，再批准一次或拒绝。若显示待确认，恢复连接后核对原记录，避免重复提交。回到 Windows 打开原会话查看结果。
+2. 选择「创建工作站」。希望同一局域网里的手机接入时，先开启「允许局域网接入」。可点「用两个虚构项目体验」熟悉界面。要用实际 Codex，在尚未初始化的工作站中每行填一个允许它访问的测试目录，再点「创建工作站」。真实执行需要可用且已登录的 `codex.exe` 和受支持的 Windows 执行隔离环境。
+3. 在 Windows 的「管理」里选择「添加设备」。在手机点「连接已有工作站」，扫码或输入一次性邀请码，点「请求加入」。短暂切到其他应用再返回可继续填写。锁定、过期或进程被回收时需重新获取邀请码。
+4. 在两端比对手机显示的设备指纹。核对项目、能力、有效期后，选择「仅查看」或「授予操作权限」。处理审批需要后者。仅将管理员权限授予自己信任的管理设备。
+5. 打开两个项目，分别发起工作。在手机「收件箱」核对 Space、项目、执行设备、操作和工作目录，再批准一次或拒绝。若显示待确认，恢复连接后核对原记录，避免重复提交。回到 Windows 打开原会话查看结果。
 
 在虚构项目里发送「请审批生成测试报告」。演示执行器只变更隔离的示例记录。可在手机批准后查看报告结果，或选择拒绝并核对会话显示已停止。
 
-已有工作站时，Windows 也可直接选择「连接已有工作站」。Android 只作为客户端使用。管理页能查看授权内的设备和连接，用户持有的权限决定能否管理设备。手机不能远程启停主机服务或浏览主机文件。
+已有工作站时，Windows 也可直接选择「连接已有工作站」。Android 和 iPhone 只作为客户端使用。管理页能查看授权内的设备和连接，用户持有的权限决定能否管理设备。手机不能远程启停主机服务或浏览主机文件。
 
 ## Windows 工作区
 
@@ -58,7 +58,9 @@
 
 ## 构建与验证
 
-应用与服务采用 Rust 工作区，Windows 和 Android 使用 NSH。构建入口与依赖版本见[验证工作流](.github/workflows/verify.yml)。Windows 安装包由 [package-windows.ps1](scripts/package-windows.ps1) 生成，Android 两种 ABI 分别由 [package-android.ps1](scripts/package-android.ps1) 打包和签名。常规测试使用专用 Android 模拟器。获得明确授权后可单独复验指定真机。按目标 ABI 选择 APK，分开记录打包、安装和实际运行结果。
+应用与服务采用 Rust 工作区，Windows、Android 和 iPhone 使用 NSH。构建入口与依赖版本见[验证工作流](.github/workflows/verify.yml)。Windows 安装包由 [package-windows.ps1](scripts/package-windows.ps1) 生成，Android 两种 ABI 分别由 [package-android.ps1](scripts/package-android.ps1) 打包和签名。常规测试使用专用 Android 模拟器。获得明确授权后可单独复验指定真机。按目标 ABI 选择 APK，分开记录打包、安装和实际运行结果。
+
+iOS 复用同一工作流，在独立模拟器测试交互并验证未签名的 arm64 归档。内部签名与真机复验步骤见 [iPhone 客户端](docs/ios.md)。
 
 [候选验收记录](docs/verification.md) · [真机与公网复验](docs/public-transport.md) · [通信协议](docs/wire.md) · [需求 Wiki](https://github.com/Foolyou/melody/wiki) · [提出变更](https://github.com/Foolyou/melody/issues/new/choose) · [查看 PR](https://github.com/Foolyou/melody/pulls) · [协作规约](AGENTS.md)
 

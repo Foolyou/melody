@@ -13,11 +13,15 @@ pub struct VaultHeader {
     wrapped: Vec<u8>,
 }
 impl VaultHeader {
-    pub fn protect(password: &str, key: &[u8; 32]) -> Result<Self> {
+    pub fn validate_password(password: &str) -> Result<()> {
         ensure!(
             password.chars().count() >= 10 && password.len() <= 1024,
             "use at least ten characters"
         );
+        Ok(())
+    }
+    pub fn protect(password: &str, key: &[u8; 32]) -> Result<Self> {
+        Self::validate_password(password)?;
         let mut this = Self {
             version: 1,
             salt: random(),

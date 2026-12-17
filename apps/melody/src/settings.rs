@@ -112,7 +112,7 @@ pub(super) fn setup(a: Ui) -> View {
                 .child(link(a.t("管理", "Manage"), move || a.go(Page::Manage))),
         );
     view().flex_1().child(
-        scroll()
+        form_scroll()
             .flex_1()
             .child(view().w_full().pt_5().items_center().child(content)),
     )
@@ -144,7 +144,7 @@ pub(super) fn page(a: Ui, page: Page) -> View {
         _ => inner.child(preferences(a)),
     };
     view().flex_1().child(bar).child(
-        scroll()
+        form_scroll()
             .flex_1()
             .child(view().w_full().items_center().child(inner)),
     )
@@ -163,6 +163,10 @@ fn pair(a: Ui) -> View {
     {
         card = card.child(super::camera::scanner(a));
     }
+    #[cfg(target_os = "ios")]
+    {
+        card = card.child(super::ios::scanner(a));
+    }
     card = card
         .child(field(
             a,
@@ -173,10 +177,24 @@ fn pair(a: Ui) -> View {
         .child(link(
             a.t("粘贴邀请码", "Paste invitation"),
             move || {
-                drop(spawn(async move {
-                    let code = clipboard_text().await;
-                    a.code.set(code.trim().to_owned());
-                }));
+                let generation = a.bus.snapshot().generation;
+                a.invitation.read(
+                    async { Zeroizing::new(clipboard_text().await) },
+                    move |code| {
+                        let current = a.bus.snapshot();
+                        if current.unlocked
+                            && current.generation == generation
+                            && a.page.get_untracked() == Page::Pair
+                        {
+                            a.alert.set(String::new());
+                            if code.trim().len() <= 512 {
+                                a.code.set(code.trim().to_owned());
+                            } else {
+                                a.alert.set(a.t("邀请码过长", "Invitation too long").into());
+                            }
+                        }
+                    },
+                );
             },
         ))
         .child(dynamic(move || {
@@ -188,6 +206,9 @@ fn pair(a: Ui) -> View {
             } else {
                 button(a.t("请求加入", "Request access"), true, move || {
                     if !a.bus.snapshot().busy {
+                        #[cfg(target_os = "ios")]
+                        dismiss_keyboard();
+                        a.invitation.cancel();
                         a.send(Event::Pair(Zeroizing::new(a.code.get_untracked())))
                     }
                 })

@@ -16,9 +16,15 @@ prost.workspace = true
 zeroize.workspace = true
 tokio.workspace = true
 melody-transport.workspace = true
-rusqlite = { version = "0.44", features = ["bundled-sqlcipher-vendored-openssl"] }
 dirs = "6"
 qrcode = { version = "0.14", default-features = false }
+
+[target.'cfg(not(target_os="ios"))'.dependencies]
+rusqlite = { version = "0.44", features = ["bundled-sqlcipher-vendored-openssl"] }
+
+[target.'cfg(target_os="ios")'.dependencies]
+rusqlite = { version = "0.44", features = ["bundled-sqlcipher"] }
+security-framework = "3.7"
 
 [target.'cfg(windows)'.dependencies]
 dunce = "1.0.5"

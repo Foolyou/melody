@@ -379,6 +379,7 @@ impl Bus {
                 }
             }
             let pairing = matches!(event, Event::Pair(_));
+            let unlocking = matches!(event, Event::Unlock(_));
             let quiet = local || refresh || matches!(event, Event::Load(_));
             if !quiet {
                 task.ui.busy = true;
@@ -405,22 +406,34 @@ impl Bus {
             let changed = match result {
                 Ok(v) => v,
                 Err(err) => {
-                    if err.to_string() == "device authorization unavailable" {
+                    let reason = err.to_string();
+                    if reason == "device authorization unavailable" {
                         self.lock();
                         continue;
                     }
-                    let failed_trust = melody_engine::link::trust_error(&err);
+                    let local_key_error = unlocking
+                        && matches!(
+                            reason.as_str(),
+                            "incorrect password or damaged database" | "device key unavailable"
+                        );
+                    let failed_trust = !local_key_error && melody_engine::link::trust_error(&err);
                     let invalid = !pairing && failed_trust;
                     if pairing && let Some(sdk) = task.sdk.as_mut() {
                         sdk.cancel_join();
                     }
-                    let status = match err.to_string().as_str() {
+                    let status = match reason.as_str() {
                         _ if pairing && failed_trust => {
                             "邀请校验失败，未加入 · Invitation rejected"
                         }
                         _ if invalid => "身份或记录异常，已阻断 · Trust check failed",
                         "incorrect password or damaged database" | "unlock required" => {
                             "请检查主密码和本机数据 · Check password"
+                        }
+                        "device key unavailable" => "无法访问本机设备密钥 · Device key unavailable",
+                        "cannot create private file"
+                        | "cannot set database key"
+                        | "SQLCipher unavailable" => {
+                            "无法使用本机加密存储 · Device storage unavailable"
                         }
                         "use at least ten characters" => {
                             "主密码至少 10 个字符 · Use 10 or more characters"
@@ -526,13 +539,14 @@ impl Bus {
         let epoch = self.epoch.fetch_add(1, Ordering::AcqRel) + 1;
         self.cancel.send_replace(epoch);
         let revision = frames[&0].revision + 1;
+        let exists = frames[&0].exists;
         frames.clear();
         frames.insert(
             0,
             Arc::new(Snapshot {
                 revision,
                 generation: epoch,
-                exists: true,
+                exists,
                 ..Default::default()
             }),
         );
@@ -937,9 +951,13 @@ impl Worker {
             }
             Event::ClearInvite => self.ui.invite = None,
             Event::Pair(code) => {
-                let done = sdk
-                    .begin_join(&code, if cfg!(windows) { "Windows" } else { "Android" })
-                    .await?;
+                let device = match std::env::consts::OS {
+                    "windows" => "Windows",
+                    "android" => "Android",
+                    "ios" => "iPhone",
+                    _ => "Melody",
+                };
+                let done = sdk.begin_join(&code, device).await?;
                 if done {
                     self.ui.trust_failure = false;
                     self.ui.problem = "";
@@ -1334,6 +1352,57 @@ mod tests {
         assert!(!locked.unlocked && locked.view.is_none() && locked.local.is_empty());
         assert!(locked.state.contains("not be saved"));
         Ok(())
+    }
+    #[cfg(windows)]
+    #[tokio::test]
+    async fn wrong_master_password_stays_locked_without_reporting_a_remote_trust_failure()
+    -> Result<()> {
+        let root = tempfile::tempdir()?;
+        let password = Zeroizing::new(melody_engine::domain::id());
+        let mut task = Worker::new(root.path().into());
+        task.process(Event::Unlock(password.clone())).await?;
+        task.reset();
+        let (bus, events, cancelled) = Bus::channel(task.ui.clone());
+        let send = |secret| bus.send(0, &bus.snapshot(), Event::Unlock(secret));
+        send(Zeroizing::new(melody_engine::domain::id()));
+        let exercise = async {
+            loop {
+                let blocked = bus.snapshot();
+                if !blocked.busy && !blocked.state.is_empty() {
+                    assert!(blocked.exists && !blocked.unlocked);
+                    assert!(!blocked.trust_failure);
+                    assert!(blocked.state.ends_with("Check password"));
+                    break;
+                }
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+            send(password);
+            while !bus.snapshot().unlocked {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+            assert!(!bus.snapshot().trust_failure);
+        };
+        tokio::select! {
+            _ = bus.run(task, events, cancelled) => anyhow::bail!("worker stopped"),
+            result = tokio::time::timeout(Duration::from_secs(25), exercise) => result?,
+        }
+        Ok(())
+    }
+    #[test]
+    fn locking_during_setup_preserves_the_vault_state_and_discards_pending_work() {
+        for exists in [false, true] {
+            let (bus, _, _) = Bus::channel(Snapshot {
+                exists,
+                busy: true,
+                ..Default::default()
+            });
+            let before = bus.snapshot();
+            bus.lock();
+            let locked = bus.snapshot();
+            assert_eq!(locked.exists, exists);
+            assert!(!locked.unlocked && !locked.busy);
+            assert_ne!(locked.generation, before.generation);
+        }
     }
     #[test]
     fn pending_ui_actions_are_bound_to_the_rendered_generation_and_space() {

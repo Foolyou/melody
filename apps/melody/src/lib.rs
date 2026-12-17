@@ -6,6 +6,8 @@ mod controls;
 mod delegation;
 #[cfg(windows)]
 mod desktop;
+#[cfg(target_os = "ios")]
+mod ios;
 #[cfg(target_os = "android")]
 mod network;
 mod planning;
@@ -72,6 +74,42 @@ struct Navigation {
     split: Option<Destination>,
 }
 #[derive(Clone, Copy)]
+struct InvitationInput {
+    owner: Owner,
+    revision: Stored<u64>,
+}
+
+impl InvitationInput {
+    fn new() -> Self {
+        Self {
+            owner: Owner::current(),
+            revision: stored(0),
+        }
+    }
+
+    fn cancel(self) {
+        self.revision.with(|n| *n = n.wrapping_add(1));
+    }
+
+    fn read<T: 'static>(
+        self,
+        source: impl Future<Output = T> + 'static,
+        apply: impl FnOnce(T) + 'static,
+    ) {
+        self.cancel();
+        let revision = self.revision.get();
+        self.owner.run(|| {
+            drop(spawn(async move {
+                let result = source.await;
+                if self.revision.get() == revision {
+                    apply(result);
+                }
+            }))
+        });
+    }
+}
+
+#[derive(Clone, Copy)]
 struct Ui {
     bus: &'static Bus,
     window_id: u64,
@@ -102,6 +140,7 @@ struct Ui {
     label: Signal<String>,
     query: Signal<String>,
     code: Signal<String>,
+    invitation: InvitationInput,
     scanner: Signal<u8>,
     pin: Signal<String>,
     confirm: Signal<String>,
@@ -124,15 +163,12 @@ impl Ui {
         self.status
             .with_untracked(|s| self.bus.send(self.window_id, s, event));
     }
+    fn current_target(self, id: &str) -> Option<Target> {
+        self.frame().view.as_ref()?.sessions.get(id).map(Target::at)
+    }
     fn edit(self, id: &str, text: String, target: Option<Target>) {
         self.bus.touch();
-        let Some(target) = target.or_else(|| {
-            self.frame()
-                .view
-                .as_ref()
-                .and_then(|v| v.sessions.get(id))
-                .map(Target::at)
-        }) else {
+        let Some(target) = target.or_else(|| self.current_target(id)) else {
             return;
         };
         self.message.set(text.clone());
@@ -264,6 +300,7 @@ impl Ui {
             self.confirmation.set(String::new());
         }
         if p != Page::Pair {
+            self.invitation.cancel();
             self.scanner.set(0);
             self.code.set(String::new());
         }
@@ -287,6 +324,7 @@ impl Ui {
         }
     }
     fn erase(self) {
+        self.invitation.cancel();
         for s in [
             self.pin,
             self.confirm,
@@ -325,7 +363,7 @@ impl Ui {
         self.status.set(self.frame());
     }
     fn back(self) -> bool {
-        #[cfg(target_os = "android")]
+        #[cfg(any(target_os = "android", target_os = "ios"))]
         if keyboard_height().0 > 0.0 {
             dismiss_keyboard();
             return true;
@@ -377,7 +415,7 @@ impl Ui {
                 }
             }
         }
-        if (!next.unlocked && last.unlocked) || switched {
+        if (!next.unlocked && (last.unlocked || last.generation != next.generation)) || switched {
             self.erase();
         }
         if switched && let Some(navigation) = self.pending.get_untracked() {
@@ -437,6 +475,12 @@ impl Ui {
         self.status.set(next);
     }
 }
+#[cfg(target_os = "ios")]
+fn surface() -> impl IntoElement {
+    surface_on(ios::bus(), 0)
+}
+
+#[cfg(not(target_os = "ios"))]
 fn surface() -> impl IntoElement {
     #[cfg(windows)]
     let base = std::env::var_os("MELODY_HOME")
@@ -475,7 +519,9 @@ fn surface_on(bus: &'static Bus, slot: u8) -> impl IntoElement {
         #[cfg(windows)]
         compact: desktop::compact(),
         #[cfg(not(windows))]
-        compact: computed(|| cfg!(target_os = "android") || window().width < px(780.)),
+        compact: computed(|| {
+            cfg!(any(target_os = "ios", target_os = "android")) || window().width < px(780.)
+        }),
         tabs: signal(Vec::new()),
         pending: signal(None),
         timeline: signal(false),
@@ -491,6 +537,7 @@ fn surface_on(bus: &'static Bus, slot: u8) -> impl IntoElement {
         label: signal(String::new()),
         query: signal(String::new()),
         code: signal(String::new()),
+        invitation: InvitationInput::new(),
         scanner: signal(0),
         pin: signal(String::new()),
         confirm: signal(String::new()),
@@ -506,6 +553,7 @@ fn surface_on(bus: &'static Bus, slot: u8) -> impl IntoElement {
     camera::permission(app);
     let code_started = signal(0u64);
     effect(move || {
+        app.invitation.cancel();
         if app.code.get().is_empty() {
             code_started.set(0)
         } else if code_started.get_untracked() == 0 {
@@ -515,6 +563,8 @@ fn surface_on(bus: &'static Bus, slot: u8) -> impl IntoElement {
     let hidden = signal(0u64);
     let _refresh = set_interval(Duration::from_millis(16), move || {
         app.tick();
+        #[cfg(target_os = "ios")]
+        ios::uncover(app);
         let entered = code_started.get_untracked();
         if entered != 0 && now().saturating_sub(entered) >= 300 {
             app.code.set(String::new());
@@ -526,14 +576,14 @@ fn surface_on(bus: &'static Bus, slot: u8) -> impl IntoElement {
         }
         if app.bus.snapshot().unlocked {
             let inactive = hidden.get_untracked();
-            if (!cfg!(target_os = "android") && bus.idle() >= 900)
+            if (!cfg!(any(target_os = "ios", target_os = "android")) && bus.idle() >= 900)
                 || (inactive != 0 && now().saturating_sub(inactive) >= 300)
             {
                 app.lock();
             }
         }
     });
-    if cfg!(target_os = "android") {
+    if cfg!(any(target_os = "ios", target_os = "android")) {
         effect(move || {
             if lifecycle() == Lifecycle::Active {
                 #[cfg(target_os = "android")]
@@ -547,6 +597,7 @@ fn surface_on(bus: &'static Bus, slot: u8) -> impl IntoElement {
                 hidden.set(now());
             }
         });
+        #[cfg(target_os = "android")]
         on_back_press(move || app.back());
     }
     on_key("ctrl+l", move |_| app.lock());
@@ -555,10 +606,12 @@ fn surface_on(bus: &'static Bus, slot: u8) -> impl IntoElement {
         app.back();
     });
     let open = computed(move || app.status.with(|m| m.unlocked));
-    let obscured =
-        computed(move || cfg!(target_os = "android") && lifecycle() != Lifecycle::Active);
+    let exists = computed(move || app.status.with(|m| m.exists));
+    let obscured = computed(move || {
+        cfg!(any(target_os = "ios", target_os = "android")) && lifecycle() != Lifecycle::Active
+    });
     let surface = view().flex_1().bg(move || palette().base).p_safe_area();
-    #[cfg(target_os = "android")]
+    #[cfg(any(target_os = "ios", target_os = "android"))]
     let surface = surface.pb(|| px(safe_area().bottom.0.max(keyboard_height().0)));
     surface.child(dynamic(move || {
         if obscured.get() {
@@ -569,13 +622,12 @@ fn surface_on(bus: &'static Bus, slot: u8) -> impl IntoElement {
                 .child(brand());
         }
         if !open.get() {
-            return unlock(app);
+            return unlock(app, exists.get());
         }
         view().flex_1().child(dynamic(move || frame(app)))
     }))
 }
-fn unlock(a: Ui) -> View {
-    let exists = a.status.get_untracked().exists;
+fn unlock(a: Ui, exists: bool) -> View {
     let mut panel = view().w_full().max_w(px(400.)).gap_3().p_5();
     panel = panel
         .child(brand())
@@ -614,6 +666,8 @@ fn unlock(a: Ui) -> View {
         if a.bus.snapshot().busy {
             return;
         }
+        #[cfg(target_os = "ios")]
+        dismiss_keyboard();
         a.send(Event::Unlock(pass));
         a.pin.set(String::new());
         a.confirm.set(String::new());
@@ -633,7 +687,7 @@ fn unlock(a: Ui) -> View {
             a.zh.update(|v| *v = !*v)
         }));
     view().flex_1().child(
-        scroll()
+        form_scroll()
             .flex_1()
             .child(view().w_full().items_center().pt_12().child(panel)),
     )

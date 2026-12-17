@@ -852,6 +852,11 @@ fn composer(a: Ui, id: &str) -> View {
     let pointer = id.to_string();
     let session = id.to_owned();
     let draft = session.clone();
+    let commit = session.clone();
+    let composing = signal(false);
+    let pending = stored(None::<Zeroizing<String>>);
+    let initial = stored(None::<Target>);
+    let generation = a.frame().generation;
     let p = palette();
     let input = text_input(a.t("输入消息或补充要求", "Write a message"))
         .flex_1()
@@ -874,10 +879,40 @@ fn composer(a: Ui, id: &str) -> View {
         .test_id("composer")
         .placeholder_color(p.soft)
         .value(move || a.message.get())
+        .on_composition_change(move |event: &Composition| {
+            if event.composing {
+                a.bus.touch();
+                if !composing.get_untracked() {
+                    initial.replace(
+                        a.anchor
+                            .get_untracked()
+                            .or_else(|| a.current_target(&commit)),
+                    );
+                }
+            }
+            composing.set(event.composing);
+            if !event.composing {
+                let target = initial.replace(None);
+                if let (Some(text), Some(target)) = (pending.replace(None), target)
+                    && a.frame().generation == generation
+                    && a.selected.get_untracked() == commit
+                    && text.as_str() != a.message.get_untracked()
+                {
+                    a.edit(&commit, text.to_string(), Some(target));
+                }
+            }
+        })
         .on_change(move |s: &str| {
-            a.edit(&draft, s.into(), a.anchor.get_untracked());
+            if composing.get_untracked() {
+                pending.replace(Some(Zeroizing::new(s.to_owned())));
+            } else {
+                a.edit(&draft, s.into(), a.anchor.get_untracked());
+            }
         });
     let send = move || {
+        if composing.get_untracked() {
+            return;
+        }
         let snapshot = a.frame();
         if snapshot.busy {
             return;
@@ -916,11 +951,20 @@ fn composer(a: Ui, id: &str) -> View {
     };
     view()
         .child(dynamic(move || draft_actions(a, &pointer)))
-        .child(row().px_3().pb_3().pt_1().child(input).child(button(
-            a.t("发送", "Send"),
-            true,
-            send,
-        )))
+        .child(
+            row()
+                .px_3()
+                .pb_3()
+                .pt_1()
+                .child(input)
+                .child(dynamic(move || {
+                    if composing.get() {
+                        view().px_2().child(help(a.t("请先选词", "Finish typing")))
+                    } else {
+                        button(a.t("发送", "Send"), true, send.clone())
+                    }
+                })),
+        )
 }
 pub(super) fn edit(a: Ui, page: Page) -> View {
     let snapshot = a.status.get_untracked();
@@ -980,7 +1024,7 @@ pub(super) fn edit(a: Ui, page: Page) -> View {
         }
     }
     view().flex_1().child(
-        scroll()
+        form_scroll()
             .flex_1()
             .child(view().items_center().w_full().child(content)),
     )

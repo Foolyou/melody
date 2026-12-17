@@ -112,6 +112,53 @@ fn tab_focus_and_enter_collapse_in_both_themes() -> Result<(), String> {
     Ok(())
 }
 
+#[component]
+fn PairingPrompt() -> impl IntoElement {
+    app_window().id("main").content(|| {
+        let input = InvitationInput::new();
+        let shown = signal(false);
+        let status = signal("Empty");
+        let reply = stored(None::<tokio::sync::oneshot::Sender<()>>);
+        view()
+            .flex_1()
+            .child(dynamic(move || title(status.get())))
+            .child(dynamic(move || {
+                if shown.get() {
+                    return view()
+                        .child(button("Leave", false, move || input.cancel()))
+                        .child(button("Respond", false, move || {
+                            let _ = reply.replace(None).unwrap().send(());
+                            shown.set(false);
+                        }));
+                }
+                button("Request", false, move || {
+                    let (send, receive) = tokio::sync::oneshot::channel();
+                    reply.replace(Some(send));
+                    shown.set(true);
+                    input.read(receive, move |_| status.set("Delivered"));
+                })
+            }))
+    })
+}
+
+#[test]
+fn pairing_response_survives_a_rebuilt_form_but_not_cancellation() -> Result<(), String> {
+    let mut app = Headless::start(EngineConfig::new(Root::of::<PairingPrompt>()))
+        .map_err(|e| e.to_string())?;
+    app.wait_for("Request")?;
+    app.press("Request")?;
+    app.wait_for("Leave")?;
+    app.press("Leave")?;
+    app.press("Respond")?;
+    app.wait_for("Request")?;
+    app.wait(Duration::from_millis(75))?;
+    assert!(app.screen().texts().contains(&"Empty"));
+    app.press("Request")?;
+    app.wait_for("Respond")?;
+    app.press("Respond")?;
+    app.wait_for("Delivered")
+}
+
 #[test]
 fn sidebar_project_and_window_shortcuts() -> Result<(), String> {
     let mut app = workspace()?;
@@ -129,6 +176,27 @@ fn sidebar_project_and_window_shortcuts() -> Result<(), String> {
     app.press_key("ctrl+l")?;
     app.wait_for("Unlock")?;
     app.wait_for_gone("Rehearsal", Duration::from_secs(2))?;
+    Ok(())
+}
+
+#[test]
+fn marked_text_must_be_confirmed_before_sending() -> Result<(), String> {
+    let mut app = workspace()?;
+    let input = "id:composer";
+    app.press("Alto")?;
+    app.wait_for(input)?;
+    app.type_text(input, "one\u{2006}two ")?;
+    app.compose(input, "ni\u{2006}hao")?;
+    app.wait_for("Finish typing")?;
+    assert!(!app.screen().texts().contains(&"Send"));
+    app.compose(input, "")?;
+    app.wait_for("Send")?;
+    assert_eq!(app.screen().input_text(input)?, Some("one\u{2006}two "));
+    app.compose(input, "ni")?;
+    app.wait_for("Finish typing")?;
+    app.type_text(input, "你")?;
+    app.wait_for("Send")?;
+    assert_eq!(app.screen().input_text(input)?, Some("one\u{2006}two 你"));
     Ok(())
 }
 
