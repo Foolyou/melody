@@ -22,36 +22,46 @@ final class InvitationCamera: NSObject, DataScannerViewControllerDelegate {
         Task { @MainActor in
             let granted = await AVCaptureDevice.requestAccess(for: .video)
             guard ticket == id else { return }
-            guard granted, DataScannerViewController.isAvailable,
-                  let scene = UIApplication.shared.connectedScenes.compactMap({ $0 as? UIWindowScene })
-                    .first(where: { $0.activationState == .foregroundActive }),
-                  let presenter = scene.keyWindow?.rootViewController,
-                  presenter.presentedViewController == nil else {
+            guard granted else {
                 cancel()
                 return
             }
-            let camera = DataScannerViewController(
-                recognizedDataTypes: [.barcode(symbologies: [.qr])],
-                qualityLevel: .accurate, recognizesMultipleItems: false,
-                isHighFrameRateTrackingEnabled: false, isHighlightingEnabled: true
-            )
-            scanner = camera
-            camera.delegate = self
-            camera.modalPresentationStyle = .fullScreen
-            let close = UIButton(type: .close)
-            close.translatesAutoresizingMaskIntoConstraints = false
-            close.addTarget(self, action: #selector(cancel), for: .touchUpInside)
-            camera.overlayContainerView.addSubview(close)
-            NSLayoutConstraint.activate([
-                close.topAnchor.constraint(equalTo: camera.overlayContainerView.safeAreaLayoutGuide.topAnchor, constant: 16),
-                close.trailingAnchor.constraint(equalTo: camera.overlayContainerView.safeAreaLayoutGuide.trailingAnchor, constant: -16),
-                close.widthAnchor.constraint(equalToConstant: 48),
-                close.heightAnchor.constraint(equalToConstant: 48)
-            ])
-            presenter.present(camera, animated: true) {
-                guard self.ticket == id else { return }
-                do { try camera.startScanning() } catch { self.cancel() }
-            }
+            presentWhenActive()
+        }
+    }
+
+    func presentWhenActive() {
+        guard let id = ticket, scanner == nil, ClientLifetime.shared.canPresent,
+              AVCaptureDevice.authorizationStatus(for: .video) == .authorized,
+              let scene = UIApplication.shared.connectedScenes.compactMap({ $0 as? UIWindowScene })
+                .first(where: { $0.activationState == .foregroundActive }) else { return }
+        guard DataScannerViewController.isAvailable,
+              let presenter = scene.keyWindow?.rootViewController,
+              presenter.presentedViewController == nil else {
+            cancel()
+            return
+        }
+        let camera = DataScannerViewController(
+            recognizedDataTypes: [.barcode(symbologies: [.qr])],
+            qualityLevel: .accurate, recognizesMultipleItems: false,
+            isHighFrameRateTrackingEnabled: false, isHighlightingEnabled: true
+        )
+        scanner = camera
+        camera.delegate = self
+        camera.modalPresentationStyle = .fullScreen
+        let close = UIButton(type: .close)
+        close.translatesAutoresizingMaskIntoConstraints = false
+        close.addTarget(self, action: #selector(cancel), for: .touchUpInside)
+        camera.overlayContainerView.addSubview(close)
+        NSLayoutConstraint.activate([
+            close.topAnchor.constraint(equalTo: camera.overlayContainerView.safeAreaLayoutGuide.topAnchor, constant: 16),
+            close.trailingAnchor.constraint(equalTo: camera.overlayContainerView.safeAreaLayoutGuide.trailingAnchor, constant: -16),
+            close.widthAnchor.constraint(equalToConstant: 48),
+            close.heightAnchor.constraint(equalToConstant: 48)
+        ])
+        presenter.present(camera, animated: true) {
+            guard self.ticket == id else { return }
+            do { try camera.startScanning() } catch { self.cancel() }
         }
     }
 

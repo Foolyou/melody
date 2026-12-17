@@ -102,28 +102,27 @@ unsafe extern "C" fn melody_scanned(id: u64, bytes: *const u8, size: usize) {
 
 pub(super) fn scanner(a: Ui) -> View {
     button(a.t("扫描二维码", "Scan QR code"), false, move || {
-        if a.scanner.get_untracked() != 0 || !a.bus.snapshot().unlocked {
+        let frame = a.bus.snapshot();
+        let mut pending = SCAN.lock().unwrap();
+        if !frame.unlocked || screen_locked() || pending.is_some() {
             return;
         }
-        let generation = a.bus.snapshot().generation;
+        let generation = frame.generation;
         let id = NEXT.fetch_add(1, Ordering::Relaxed);
         let (result, incoming) = oneshot::channel();
-        *SCAN.lock().unwrap() = Some(Scan { id, result });
-        a.scanner.set(1);
+        *pending = Some(Scan { id, result });
+        drop(pending);
         a.alert.set(String::new());
         unsafe { melody_scan(id) };
-        drop(spawn(async move {
-            let code = incoming.await;
+        a.invitation.read(incoming, move |code| {
             let frame = a.bus.snapshot();
             if !frame.unlocked
                 || frame.generation != generation
                 || a.page.get_untracked() != Page::Pair
-                || a.scanner.get_untracked() != 1
                 || NEXT.load(Ordering::Relaxed) != id + 1
             {
                 return;
             }
-            a.scanner.set(0);
             if let Ok(Some(code)) = code {
                 a.code.set(code.to_string());
                 a.alert.set(
@@ -142,6 +141,6 @@ pub(super) fn scanner(a: Ui) -> View {
                     .into(),
                 );
             }
-        }));
+        });
     })
 }

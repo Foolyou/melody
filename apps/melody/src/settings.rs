@@ -178,23 +178,23 @@ fn pair(a: Ui) -> View {
             a.t("粘贴邀请码", "Paste invitation"),
             move || {
                 let generation = a.bus.snapshot().generation;
-                let paste = a.invalidate_paste();
-                drop(spawn(async move {
-                    let code = Zeroizing::new(clipboard_text().await);
-                    let current = a.bus.snapshot();
-                    if current.unlocked
-                        && current.generation == generation
-                        && a.paste.get_untracked() == paste
-                        && a.page.get_untracked() == Page::Pair
-                    {
-                        a.alert.set(String::new());
-                        if code.trim().len() <= 512 {
-                            a.code.set(code.trim().to_owned());
-                        } else {
-                            a.alert.set(a.t("邀请码过长", "Invitation too long").into());
+                a.invitation.read(
+                    async { Zeroizing::new(clipboard_text().await) },
+                    move |code| {
+                        let current = a.bus.snapshot();
+                        if current.unlocked
+                            && current.generation == generation
+                            && a.page.get_untracked() == Page::Pair
+                        {
+                            a.alert.set(String::new());
+                            if code.trim().len() <= 512 {
+                                a.code.set(code.trim().to_owned());
+                            } else {
+                                a.alert.set(a.t("邀请码过长", "Invitation too long").into());
+                            }
                         }
-                    }
-                }));
+                    },
+                );
             },
         ))
         .child(dynamic(move || {
@@ -208,7 +208,7 @@ fn pair(a: Ui) -> View {
                     if !a.bus.snapshot().busy {
                         #[cfg(target_os = "ios")]
                         dismiss_keyboard();
-                        a.invalidate_paste();
+                        a.invitation.cancel();
                         a.send(Event::Pair(Zeroizing::new(a.code.get_untracked())))
                     }
                 })

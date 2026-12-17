@@ -85,7 +85,12 @@ final class ClientLifetime: NSObject {
         guard available else { return }
         let expired = hiddenSince.map { $0.duration(to: .now) >= .seconds(300) } ?? false
         hiddenSince = nil
+        if expired { InvitationCamera.shared.cancel() }
         melody_resume(ticket, expired)
+    }
+
+    var canPresent: Bool {
+        curtain == nil && UIApplication.shared.isProtectedDataAvailable
     }
 
     func reveal(_ id: UInt64) {
@@ -93,6 +98,7 @@ final class ClientLifetime: NSObject {
               curtain?.windowScene?.activationState == .foregroundActive else { return }
         curtain?.isHidden = true
         curtain = nil
+        InvitationCamera.shared.presentWhenActive()
     }
 }
 

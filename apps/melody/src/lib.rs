@@ -74,6 +74,42 @@ struct Navigation {
     split: Option<Destination>,
 }
 #[derive(Clone, Copy)]
+struct InvitationInput {
+    owner: Owner,
+    revision: Stored<u64>,
+}
+
+impl InvitationInput {
+    fn new() -> Self {
+        Self {
+            owner: Owner::current(),
+            revision: stored(0),
+        }
+    }
+
+    fn cancel(self) {
+        self.revision.with(|n| *n = n.wrapping_add(1));
+    }
+
+    fn read<T: 'static>(
+        self,
+        source: impl Future<Output = T> + 'static,
+        apply: impl FnOnce(T) + 'static,
+    ) {
+        self.cancel();
+        let revision = self.revision.get();
+        self.owner.run(|| {
+            drop(spawn(async move {
+                let result = source.await;
+                if self.revision.get() == revision {
+                    apply(result);
+                }
+            }))
+        });
+    }
+}
+
+#[derive(Clone, Copy)]
 struct Ui {
     bus: &'static Bus,
     window_id: u64,
@@ -104,7 +140,7 @@ struct Ui {
     label: Signal<String>,
     query: Signal<String>,
     code: Signal<String>,
-    paste: Signal<u64>,
+    invitation: InvitationInput,
     scanner: Signal<u8>,
     pin: Signal<String>,
     confirm: Signal<String>,
@@ -259,11 +295,6 @@ impl Ui {
         self.go(Page::Compose);
         self.new_bot.set(bot.to_owned());
     }
-    fn invalidate_paste(self) -> u64 {
-        let next = self.paste.get_untracked().wrapping_add(1);
-        self.paste.set(next);
-        next
-    }
     fn go(self, p: Page) {
         self.bus.touch();
         self.new_bot.set(String::new());
@@ -272,7 +303,7 @@ impl Ui {
             self.confirmation.set(String::new());
         }
         if p != Page::Pair {
-            self.invalidate_paste();
+            self.invitation.cancel();
             self.scanner.set(0);
             self.code.set(String::new());
         }
@@ -296,7 +327,7 @@ impl Ui {
         }
     }
     fn erase(self) {
-        self.invalidate_paste();
+        self.invitation.cancel();
         for s in [
             self.pin,
             self.confirm,
@@ -509,7 +540,7 @@ fn surface_on(bus: &'static Bus, slot: u8) -> impl IntoElement {
         label: signal(String::new()),
         query: signal(String::new()),
         code: signal(String::new()),
-        paste: signal(0),
+        invitation: InvitationInput::new(),
         scanner: signal(0),
         pin: signal(String::new()),
         confirm: signal(String::new()),
@@ -525,7 +556,7 @@ fn surface_on(bus: &'static Bus, slot: u8) -> impl IntoElement {
     camera::permission(app);
     let code_started = signal(0u64);
     effect(move || {
-        app.invalidate_paste();
+        app.invitation.cancel();
         if app.code.get().is_empty() {
             code_started.set(0)
         } else if code_started.get_untracked() == 0 {
