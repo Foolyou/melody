@@ -90,8 +90,6 @@ export function passes(context, previous, results, apple) {
   if (!previous || typeof previous !== 'object' || Array.isArray(previous) ||
       Object.keys(previous).some(id => !trusted || !required.includes(id)) ||
       !Array.isArray(required) || required.some(id => !names.includes(id))) return false
-  const shared = ['windows','windows_package'].every(id => required.includes(id) && !previous[id])
-  if (results.windows_native !== (shared ? 'success' : 'skipped')) return false
   const route = required.includes('ios') && !previous.ios && !seed
   if (results.apple !== (route ? 'success' : 'skipped') || (apple && (!route || !trusted))) return false
   return names.every(id => {
@@ -134,7 +132,7 @@ export function jobTiming(jobs) {
   const rows = []
   for (const job of jobs) {
     const role = job.name.split(' / ')[0]
-    if (![...names,'Scope and privacy','Shared Windows OpenSSL','iPhone test provider'].includes(role) ||
+    if (![...names,'Scope and privacy','iPhone test provider'].includes(role) ||
         !job.runner_id || !job.completed_at || !job.steps?.length) continue
     const wait = Date.parse(job.started_at) - Date.parse(job.created_at)
     const elapsed = Date.parse(job.completed_at) - Date.parse(job.started_at)

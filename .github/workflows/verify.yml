@@ -99,25 +99,10 @@ jobs:
         run: |
           cargo test --locked --no-default-features -p melody -p melody-domain -p melody-security -p melody-transport
           target/debug/melody --json --home "$RUNNER_TEMP/example" server init
-  windows_native:
-    name: Shared Windows OpenSSL
-    needs: plan
-    if: fromJSON(needs.plan.outputs.jobs).windows && fromJSON(needs.plan.outputs.jobs).windows_package
-    runs-on: windows-2025
-    timeout-minutes: 25
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
-        with:
-          ref: ${{ env.HEAD_REV }}
-          persist-credentials: false
-      - if: env.SAME_REPO == 'true'
-        uses: ./.github/actions/windows-dependencies
   windows:
     name: windows / ${{ fromJSON(needs.plan.outputs.keys).windows }}
-    needs: [plan, windows_native]
-    if: >-
-      !cancelled() && needs.plan.result == 'success' && fromJSON(needs.plan.outputs.jobs).windows &&
-      (needs.windows_native.result == 'success' || needs.windows_native.result == 'skipped')
+    needs: plan
+    if: fromJSON(needs.plan.outputs.jobs).windows
     runs-on: windows-2025
     timeout-minutes: 55
     steps:
@@ -147,10 +132,8 @@ jobs:
         run: ./scripts/test-windows.ps1 -Mode Test -Parallel
   windows_package:
     name: windows_package / ${{ fromJSON(needs.plan.outputs.keys).windows_package }}
-    needs: [plan, windows_native]
-    if: >-
-      !cancelled() && needs.plan.result == 'success' && fromJSON(needs.plan.outputs.jobs).windows_package &&
-      (needs.windows_native.result == 'success' || needs.windows_native.result == 'skipped')
+    needs: plan
+    if: fromJSON(needs.plan.outputs.jobs).windows_package
     runs-on: windows-2025
     timeout-minutes: 55
     steps:
@@ -295,7 +278,7 @@ jobs:
   gate:
     name: ${{ github.event_name == 'push' && 'Dependency preparation' || github.event.pull_request.draft && 'Draft feedback' || 'Verification' }}
     runs-on: ubuntu-24.04
-    needs: [plan, core, windows_native, windows, windows_package, android_x86, android_arm, apple, ios, ios_device]
+    needs: [plan, core, windows, windows_package, android_x86, android_arm, apple, ios, ios_device]
     if: always()
     permissions:
       contents: read

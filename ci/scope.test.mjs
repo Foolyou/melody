@@ -123,8 +123,8 @@ test('rechecks every proof at the gate and falls back on missing or partial evid
   assert.deepEqual(await previousJobs(context,async () => ({workflow_runs:[run],total_count:jobs.length,jobs:jobs.slice(1)})),{})
 })
 
-const skipped = Object.fromEntries([...all,'apple','windows_native'].map(id => [id,'skipped']))
-const success = Object.fromEntries([...all,'apple','windows_native'].map(id => [id,'success']))
+const skipped = Object.fromEntries([...all,'apple'].map(id => [id,'skipped']))
+const success = Object.fromEntries([...all,'apple'].map(id => [id,'success']))
 test('only the independently computed scope can pass a draft, candidate or warm-up gate', () => {
   assert.equal(passes({...context,required:[]},{},skipped),true)
   assert.equal(passes(context,evidence,skipped),true)
@@ -135,12 +135,21 @@ test('only the independently computed scope can pass a draft, candidate or warm-
   assert.equal(passes({...context,trusted:false},evidence,skipped),false)
   assert.equal(passes({...context,seed:true},{},{...success,apple:'skipped'}),true)
   assert.equal(passes({...context,required:['ios']},{},{...skipped,apple:'success',ios:'success'}),true)
+  for (const id of ['windows','windows_package']) {
+    const partial={...context,required:[id]}
+    assert.equal(passes(partial,{},{...skipped,[id]:'success'}),true)
+    assert.equal(passes(partial,{},skipped),false)
+    const previous={...evidence}
+    delete previous[id]
+    assert.equal(passes(context,previous,{...skipped,[id]:'success'}),true)
+    assert.equal(passes(context,previous,skipped),false)
+  }
   assert.equal(passes({...context,required:apple},{},{...skipped,apple:'success',ios:'success'}),false)
   assert.equal(passes({...context,required:['new']},{},skipped),false)
   assert.equal(passes(context,{new:1},success),false)
   assert.equal(passes(context,{ios:evidence.ios},skipped),false)
   for (const result of ['cancelled','failure',undefined,'skipped']) {
-    for (const id of [...all,'apple','windows_native']) assert.equal(passes(context,{},{...success,[id]:result}),false)
+    for (const id of [...all,'apple']) assert.equal(passes(context,{},{...success,[id]:result}),false)
   }
 })
 
