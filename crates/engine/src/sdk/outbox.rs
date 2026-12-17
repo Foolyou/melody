@@ -402,6 +402,22 @@ mod tests {
         assert!(!record.allowed);
         assert_eq!(record.approval.fingerprint(), fingerprint);
         assert_eq!(record.receipt.command, receipt.command);
+        stored.decisions = (1..=105)
+            .map(|version| {
+                let mut item = record.clone();
+                item.receipt.version = version;
+                item.receipt.command = id();
+                item
+            })
+            .collect();
+        stored.trim_decisions();
+        assert_eq!(stored.decisions.len(), 100);
+        assert_eq!(stored.decisions[0].receipt.version, 105);
+        assert_eq!(stored.decisions[99].receipt.version, 6);
+        let mut rotated = first.header(&ui.store)?;
+        rotated.view.epoch += 1;
+        rotated.trim_decisions();
+        assert!(rotated.decisions.is_empty());
         stored.history_from = at + 1;
         stored.trim_decisions();
         assert!(stored.decisions.is_empty());

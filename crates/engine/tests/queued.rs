@@ -138,6 +138,15 @@ async fn queued_posts_are_opaque_rechecked_and_recover_original_receipts() -> Re
     let first = phone.enqueue(action.clone())?;
     assert_eq!(phone.current()?.outbox[0].status, Delivery::Local);
     let second = phone.enqueue(action.clone())?;
+    assert_eq!(phone.check_receipts().await?, 0);
+    assert_eq!(phone.current()?.outbox.len(), 2);
+    assert!(
+        phone
+            .current()?
+            .outbox
+            .iter()
+            .all(|q| q.status == Delivery::Local)
+    );
     assert_eq!(phone.stage_pending().await?, 2);
     assert_eq!(phone.stage_pending().await?, 0);
     drop(phone);
