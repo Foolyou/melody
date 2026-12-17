@@ -538,6 +538,34 @@ pub(super) fn compose(a: Ui, v: &Book, device: &str) -> View {
     let mut content = view()
         .gap_3()
         .child(field(a, a.query, a.t("会话名称", "Title"), false));
+    if admin && assigned.is_none() {
+        for node in v
+            .nodes
+            .values()
+            .filter(|n| n.usable().contains("project:open") && !v.verifiers.contains_key(&n.id))
+        {
+            let directory = signal(String::new());
+            let id = node.id.clone();
+            let label = format!("{} · {}", a.t("打开工作目录", "Open folder"), node.platform);
+            content = content.child(panel()
+                .child(help(a.t("首次打开时，会话名称也用作项目名称。请输入目标电脑上已有目录的绝对路径。","Enter an existing absolute path on the selected computer. The session title also names the new project.")))
+                .child(field(a, directory, a.t("工作目录绝对路径","Absolute folder path"),false))
+                .child(button(&label, true, move || {
+                    let name = a.query.get_untracked();
+                    let path = directory.get_untracked();
+                    if name.trim().is_empty() || path.trim().is_empty() {
+                        a.alert.set(a.t("请填写会话名称和工作目录","Enter a title and folder").into());
+                        return;
+                    }
+                    let state = a.status.get_untracked();
+                    if !state.online || state.trust_failure || !state.view.as_ref().and_then(|v| v.nodes.get(&id)).is_some_and(|n|n.current(now())) {
+                        a.alert.set(a.t("请先连接目标电脑","Connect to the target computer first").into());
+                        return;
+                    }
+                    a.send(Event::Submit(Action::OpenProject {node:id.clone(), directory:path, name}))
+                })));
+        }
+    }
     for p in v
         .projects
         .values()

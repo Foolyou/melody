@@ -2,6 +2,14 @@ use super::*;
 use nsh_core::element::ImageSrc;
 use qrcode::QrCode;
 
+#[cfg(windows)]
+fn prepared_manager(a: Ui) -> Option<View> {
+    let id = melody_engine::workstation::Instance::prepared()?;
+    Some(panel()
+        .child(sub(a.t("待导入的配置","Pending configuration")))
+        .child(help(a.t("使用已准备的连接配置，为每个 Manager 添加独立工作区。管理员可指定项目目录。请只导入自己发起的配置。","Import a separate workspace for each configured Manager. Owners can open project folders. Proceed only if you requested this configuration.")))
+        .child(button(a.t("添加 Manager","Add Manager"),true,move ||a.send(Event::Enroll(id.clone())))))
+}
 pub(super) fn setup(a: Ui) -> View {
     let mut content = view()
         .w_full()
@@ -13,6 +21,9 @@ pub(super) fn setup(a: Ui) -> View {
     #[cfg(windows)]
     {
         let p = palette();
+        if let Some(card) = prepared_manager(a) {
+            content = content.child(card);
+        }
         content = content.child(
             panel()
                 .child(title(a.t("创建工作站", "Create a workstation")))
@@ -245,6 +256,9 @@ fn devices(a: Ui, s: Arc<Snapshot>) -> View {
     #[cfg(windows)]
     {
         use melody_engine::workstation::Startup;
+        if let Some(card) = prepared_manager(a) {
+            column = column.child(card);
+        }
         let mut local = panel().child(sub(a.t("本机服务", "Local services")));
         for (kind, label, running, startup) in [
             ("server", "Server", s.server, s.startup[0]),

@@ -39,6 +39,8 @@ pub enum Event {
     Draft(String, Edit),
     Load(String),
     #[cfg(windows)]
+    Enroll(String),
+    #[cfg(windows)]
     Setup {
         projects: Vec<PathBuf>,
         sample: bool,
@@ -887,6 +889,12 @@ impl Worker {
                 changed = false;
             }
             #[cfg(windows)]
+            Event::Enroll(id) => {
+                instance.enroll(sdk, &id).await?;
+                self.last_check = 0;
+                self.ui.state = "已导入工作区 · Workspaces imported";
+            }
+            #[cfg(windows)]
             Event::Setup {
                 projects,
                 sample,
@@ -1024,7 +1032,7 @@ impl Worker {
                         melody_engine::domain::checksum(text.as_bytes()),
                         receipt,
                     ));
-                } else if let Action::Create { .. } = a {
+                } else if let Action::Create { .. } | Action::OpenProject { .. } = a {
                     self.ui.created = created;
                 }
                 if local {

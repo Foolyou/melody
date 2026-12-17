@@ -11,8 +11,10 @@ use std::{
     process::ExitCode,
 };
 
-#[cfg(feature = "workstation")]
+#[cfg(all(windows, feature = "workstation"))]
 mod desktop;
+#[cfg(all(target_os = "linux", feature = "workstation"))]
+mod linux;
 mod output;
 
 #[derive(Parser)]
@@ -37,6 +39,11 @@ struct Args {
 }
 #[derive(Subcommand)]
 enum Commands {
+    #[cfg(all(target_os = "linux", feature = "workstation"))]
+    Manager {
+        #[command(subcommand)]
+        action: linux::Manager,
+    },
     Server {
         #[command(subcommand)]
         action: Server,
@@ -44,7 +51,7 @@ enum Commands {
     Completions {
         shell: clap_complete::Shell,
     },
-    #[cfg(feature = "workstation")]
+    #[cfg(all(windows, feature = "workstation"))]
     #[command(flatten)]
     Work(desktop::Work),
 }
@@ -69,7 +76,7 @@ enum Server {
         #[arg(long,value_parser=["auto","quic","wss"],default_value="auto")]
         mode: String,
     },
-    #[cfg(feature = "workstation")]
+    #[cfg(all(windows, feature = "workstation"))]
     #[command(flatten)]
     Control(desktop::Control),
 }
@@ -148,9 +155,9 @@ async fn server(config: &Config, action: Server) -> Result<()> {
                 "服务端已就绪",
                 json!({"state":"ready","port":listener.address.port(),"transports":["quic","wss"]}),
             );
-            #[cfg(feature = "workstation")]
+            #[cfg(all(windows, feature = "workstation"))]
             desktop::serve_control(config, "server", &listener).await?;
-            #[cfg(not(feature = "workstation"))]
+            #[cfg(not(all(windows, feature = "workstation")))]
             while listener.healthy() {
                 tokio::time::sleep(std::time::Duration::from_secs(1)).await;
             }
@@ -182,7 +189,7 @@ async fn server(config: &Config, action: Server) -> Result<()> {
             times.sort_unstable();
             config.print("Connected","连接正常",json!({"state":"connected","path":conn.path(),"n":samples,"p50_us":times[(samples*50).div_ceil(100) as usize-1],"p95_us":times[(samples*95).div_ceil(100) as usize-1]}));
         }
-        #[cfg(feature = "workstation")]
+        #[cfg(all(windows, feature = "workstation"))]
         Server::Control(cmd) => desktop::control(config, "server", cmd).await?,
     }
     Ok(())
@@ -212,15 +219,17 @@ async fn launch(args: Args, zh: bool) -> Result<()> {
         zh,
     };
     match args.command {
+        #[cfg(all(target_os = "linux", feature = "workstation"))]
+        Some(Commands::Manager { action }) => linux::work(&config, action).await?,
         Some(Commands::Server { action }) => server(&config, action).await?,
         Some(Commands::Completions { shell }) => {
             clap_complete::generate(shell, &mut Args::command(), "melody", &mut io::stdout())
         }
-        #[cfg(feature = "workstation")]
+        #[cfg(all(windows, feature = "workstation"))]
         Some(Commands::Work(cmd)) => desktop::work(&config, cmd).await?,
-        #[cfg(feature = "workstation")]
+        #[cfg(all(windows, feature = "workstation"))]
         None => desktop::start(&config).await?,
-        #[cfg(not(feature = "workstation"))]
+        #[cfg(not(all(windows, feature = "workstation")))]
         None => {
             let _ = config.interactive;
             Args::command().print_help()?;

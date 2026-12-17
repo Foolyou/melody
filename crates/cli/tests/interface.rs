@@ -38,7 +38,7 @@ fn shells_and_localized_commands() {
 }
 
 #[test]
-#[cfg(feature = "workstation")]
+#[cfg(all(windows, feature = "workstation"))]
 fn locked_status_and_scripts_are_separate() {
     let path = tempfile::tempdir().unwrap();
     let home = path.path().to_str().unwrap();
@@ -57,6 +57,25 @@ fn locked_status_and_scripts_are_separate() {
         assert_eq!(err.status.code(), Some(3));
         assert!(err.stdout.is_empty());
     }
+}
+
+#[cfg(all(target_os = "linux", feature = "workstation"))]
+#[test]
+fn linux_manager_requires_explicit_opt_in_and_a_private_service_credential() {
+    let dir = tempfile::tempdir().unwrap();
+    let home = dir.path().to_str().unwrap();
+    let rejected = cli(&[
+        "--json", "--home", home, "manager", "init", "--out", "unused",
+    ]);
+    assert_eq!(rejected.status.code(), Some(2));
+    let missing = Command::new(env!("CARGO_BIN_EXE_melody"))
+        .env_remove("CREDENTIALS_DIRECTORY")
+        .args(["--json", "--home", home, "manager", "run"])
+        .output()
+        .unwrap();
+    assert!(!missing.status.success() && missing.stdout.is_empty());
+    assert!(!String::from_utf8_lossy(&missing.stderr).contains(home));
+    assert!(dir.path().read_dir().unwrap().next().is_none());
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
