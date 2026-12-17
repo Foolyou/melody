@@ -1,10 +1,17 @@
 [CmdletBinding()]
 param(
     [Parameter(Mandatory)] [ValidateSet('x86_64','arm64-v8a')] [string] $Abi,
-    [string] $Apk = (Join-Path $PSScriptRoot "../artifacts/Melody-android-$Abi-test.apk")
+    [string] $Apk = (Join-Path $PSScriptRoot "../artifacts/Melody-android-$Abi-test.apk"),
+    [ValidatePattern('^[0-9a-fA-F]{64}$')] [string] $ExpectedSha256
 )
 $ErrorActionPreference = 'Stop'
 $Apk = (Resolve-Path -LiteralPath $Apk).Path
+if ($PSBoundParameters.ContainsKey('ExpectedSha256')) {
+    if ((Get-FileHash -LiteralPath $Apk -Algorithm SHA256).Hash -ne $ExpectedSha256) {
+        throw 'APK differs from the recorded build'
+    }
+    'Verified APK against the recorded build digest'
+}
 $zip = [IO.Compression.ZipFile]::OpenRead($Apk)
 try {
     $platforms = @($zip.Entries | ForEach-Object {
