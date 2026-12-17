@@ -1,0 +1,57 @@
+name: Android ABI verification
+description: Build and verify one test APK on an isolated runner
+inputs:
+  abi:
+    description: NSH Android ABI
+    required: true
+  target:
+    description: Rust target
+    required: true
+runs:
+  using: composite
+  steps:
+    - name: Install pinned Android build tools
+      shell: bash
+      env:
+        TARGET: ${{ inputs.target }}
+      run: |
+        rustup target add "$TARGET"
+        "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --install 'platforms;android-35' 'build-tools;35.0.0'
+        bash scripts/install-ndk-android.sh
+        echo "ANDROID_NDK_HOME=$ANDROID_HOME/ndk/27.1.12297006" >> "$GITHUB_ENV"
+        cd "$RUNNER_TEMP"
+        curl --fail --location --retry 3 -o nsh.tar.gz https://github.com/longbridge/nsh/releases/download/v0.9.0/nsh-linux-x86_64.tar.gz
+        echo 'd6fd87bed647299bafbe81da9b1f5d65a035e4c8af420a237c285cbd632cd200  nsh.tar.gz' | sha256sum --check
+        mkdir -p tools
+        tar -xzf nsh.tar.gz -C tools
+        dirname "$(find "$RUNNER_TEMP/tools" -type f -name nsh -print -quit)" >> "$GITHUB_PATH"
+    - id: rust
+      uses: ./.github/actions/build-cache
+      with:
+        lane: ${{ github.job }}
+        phase: restore
+    - id: native
+      uses: ./.github/actions/build-cache
+      with:
+        lane: ${{ github.job }}_crypto
+        phase: restore
+    - name: Prepare locked native libraries
+      shell: pwsh
+      env:
+        TARGET: ${{ inputs.target }}
+      run: ./scripts/build-crypto-android.ps1 -Target $env:TARGET
+    - if: steps.native.outputs.hit != 'true'
+      uses: ./.github/actions/build-cache
+      with:
+        lane: ${{ github.job }}_crypto
+        phase: save
+    - name: Package and verify test ABI, signature, permissions and paths
+      shell: pwsh
+      env:
+        ABI: ${{ inputs.abi }}
+      run: ./scripts/package-android.ps1 -Abi $env:ABI
+    - if: steps.rust.outputs.hit != 'true'
+      uses: ./.github/actions/build-cache
+      with:
+        lane: ${{ github.job }}
+        phase: save

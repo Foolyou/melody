@@ -1,32 +1,46 @@
 name: Melody verification
+run-name: ${{ github.event_name == 'pull_request' && format('Verify PR {0} against {1}', github.event.pull_request.number, github.event.pull_request.base.sha) || 'Prepare main dependencies' }}
 on:
   pull_request:
     branches: [main]
-    types: [opened, synchronize, reopened, ready_for_review]
+    types: [opened, synchronize, reopened, ready_for_review, converted_to_draft]
+  push:
+    branches: [main]
+    paths:
+      - 'Cargo.lock'
+      - '**/Cargo.toml'
+      - 'rust-toolchain.toml'
+      - 'packaging/android/runner.lock'
+      - 'scripts/build-crypto-*'
+      - 'scripts/install-ndk-android.sh'
+      - 'ci/cache.mjs'
+      - '.github/actions/**'
+      - '.github/workflows/verify.yml'
 permissions:
   contents: read
 concurrency:
-  group: verify-${{ github.event.pull_request.number }}
+  group: verify-${{ github.event.pull_request.number || github.ref }}
   cancel-in-progress: true
 env:
   CARGO_TERM_COLOR: never
   CARGO_BUILD_JOBS: '4'
-  HEAD_REV: ${{ github.event.pull_request.head.sha }}
-  BASE_REV: ${{ github.event.pull_request.base.sha }}
+  HEAD_REV: ${{ github.event.pull_request.head.sha || github.sha }}
+  BASE_REV: ${{ github.event.pull_request.base.sha || github.event.before }}
+  PR_NUMBER: ${{ github.event.pull_request.number || '0' }}
+  DRAFT: ${{ github.event.pull_request.draft && 'true' || 'false' }}
+  SAME_REPO: ${{ github.event_name == 'push' || github.event.pull_request.head.repo.full_name == github.repository }}
 jobs:
   plan:
     name: Scope and privacy
     runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+      actions: read
     timeout-minutes: 6
     outputs:
-      key: ${{ steps.plan.outputs.key }}
-      required: ${{ steps.plan.outputs.required }}
-      prior: ${{ steps.plan.outputs.prior }}
-      core: ${{ steps.plan.outputs.core }}
-      windows: ${{ steps.plan.outputs.windows }}
-      android: ${{ steps.plan.outputs.android }}
-      ios: ${{ steps.plan.outputs.ios }}
-      ios_device: ${{ steps.plan.outputs.ios_device }}
+      jobs: ${{ steps.plan.outputs.jobs }}
+      keys: ${{ steps.plan.outputs.keys }}
+      previous: ${{ steps.plan.outputs.previous }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
@@ -39,12 +53,17 @@ jobs:
           node ci/privacy.mjs "$BASE_REV"
       - id: plan
         env:
-          SAME_REPO: ${{ github.event.pull_request.head.repo.full_name == github.repository }}
+          GH_TOKEN: ${{ github.token }}
         run: node ci/scope.mjs "$BASE_REV" "$HEAD_REV"
+      - name: Check iOS project, test contracts and simulator retries
+        if: steps.plan.outputs.check_ios == 'true'
+        run: |
+          python3 -B ios/Scripts/check.py
+          bash ios/Scripts/verify.test.sh
   core:
-    name: core / ${{ needs.plan.outputs.key }}
+    name: core / ${{ fromJSON(needs.plan.outputs.keys).core }}
     needs: plan
-    if: needs.plan.outputs.core == 'true'
+    if: fromJSON(needs.plan.outputs.jobs).core
     runs-on: ubuntu-24.04
     timeout-minutes: 18
     steps:
@@ -52,131 +71,214 @@ jobs:
         with:
           ref: ${{ env.HEAD_REV }}
           persist-credentials: false
-      - name: Format, portable contracts and headless Server
+      - id: rust
+        uses: ./.github/actions/build-cache
+        with:
+          lane: core
+          phase: restore
+      - name: Format, lint and compile portable contracts
         run: |
-          rustc -Vv
           cargo fmt --all --check
-          cargo test --locked --no-default-features -p melody -p melody-domain -p melody-security -p melody-transport
-          cargo clippy --locked --all-targets --no-default-features -p melody -p melody-domain -p melody-security -p melody-transport -- -D warnings
+          packages=(--locked --no-default-features -p melody -p melody-domain -p melody-security -p melody-transport)
+          cargo test "${packages[@]}" --no-run
+          cargo clippy "${packages[@]}" --all-targets -- -D warnings
           cargo build --locked --no-default-features -p melody
+      - if: steps.rust.outputs.hit != 'true'
+        uses: ./.github/actions/build-cache
+        with:
+          lane: core
+          phase: save
+      - name: Test portable contracts and headless Server
+        if: github.event_name == 'pull_request'
+        run: |
+          cargo test --locked --no-default-features -p melody -p melody-domain -p melody-security -p melody-transport
           target/debug/melody --json --home "$RUNNER_TEMP/example" server init
   windows:
-    name: windows / ${{ needs.plan.outputs.key }}
+    name: windows / ${{ fromJSON(needs.plan.outputs.keys).windows }}
     needs: plan
-    if: needs.plan.outputs.windows == 'true'
+    if: fromJSON(needs.plan.outputs.jobs).windows
     runs-on: windows-2025
-    timeout-minutes: 65
+    timeout-minutes: 55
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           ref: ${{ env.HEAD_REV }}
           persist-credentials: false
-      - name: Prepare locked SQLCipher dependencies
+      - id: rust
+        uses: ./.github/actions/build-cache
+        with:
+          lane: windows
+          phase: restore
+      - uses: ./.github/actions/windows-dependencies
+      - name: Lint and compile workspace tests
         shell: pwsh
         run: |
-          rustc -Vv
-          ./scripts/build-crypto-windows.ps1
-          "X86_64_PC_WINDOWS_MSVC_OPENSSL_DIR=$env:X86_64_PC_WINDOWS_MSVC_OPENSSL_DIR" >> $env:GITHUB_ENV
-          'X86_64_PC_WINDOWS_MSVC_OPENSSL_NO_VENDOR=1' >> $env:GITHUB_ENV
-          'X86_64_PC_WINDOWS_MSVC_OPENSSL_STATIC=1' >> $env:GITHUB_ENV
+          ./scripts/test-windows.ps1 -Mode Lint
+          ./scripts/test-windows.ps1 -Mode Compile
+      - if: steps.rust.outputs.hit != 'true'
+        uses: ./.github/actions/build-cache
+        with:
+          lane: windows
+          phase: save
       - name: CLI, multiple Manager instances, security and SDK
+        if: github.event_name == 'pull_request'
         shell: pwsh
-        run: |
-          cargo clippy --locked --workspace --all-targets -- -D warnings -A linker-messages
-          if ($LASTEXITCODE) { throw 'Lint failed' }
-          cargo test --locked --workspace
-          if ($LASTEXITCODE) { throw 'Tests failed' }
-      - name: Build and test disposable per-user installation
-        shell: pwsh
-        run: |
-          $tool = Join-Path $env:RUNNER_TEMP 'inno.exe'
-          Invoke-WebRequest 'https://github.com/jrsoftware/issrc/releases/download/is-7_1_1/innosetup-7.1.1-x64.exe' -OutFile $tool
-          if ((Get-FileHash $tool).Hash -ne '8a5a6711c3766a6e5fb74f280ba0e3551e719ce94538d901fdbd1f8f9920b3f0') { throw 'Invalid installer tool' }
-          $dir = Join-Path $env:RUNNER_TEMP 'compiler'
-          $job = Start-Process $tool -WindowStyle Hidden -PassThru -Wait -ArgumentList @('/VERYSILENT','/SUPPRESSMSGBOXES','/NORESTART','/CURRENTUSER','/PORTABLE=1',('/DIR="' + $dir + '"'))
-          if ($job.ExitCode) { throw 'Compiler setup failed' }
-          ./scripts/package-windows.ps1 -Compiler (Join-Path $dir 'ISCC.exe') -BuildDirectory target
-          $installer = Get-Item 'artifacts/Melody-*-windows-x64.exe'
-          ./ci/install-test.ps1 -Installer $installer.FullName
-  android:
-    name: android / ${{ needs.plan.outputs.key }}
+        run: ./scripts/test-windows.ps1 -Mode Test
+  windows_package:
+    name: windows_package / ${{ fromJSON(needs.plan.outputs.keys).windows_package }}
     needs: plan
-    if: needs.plan.outputs.android == 'true'
-    runs-on: ubuntu-24.04
-    timeout-minutes: 48
+    if: fromJSON(needs.plan.outputs.jobs).windows_package
+    runs-on: windows-2025
+    timeout-minutes: 55
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           ref: ${{ env.HEAD_REV }}
           persist-credentials: false
-      - name: Install NSH and Android toolchain
-        run: |
-          rustc -Vv
-          rustup target add aarch64-linux-android x86_64-linux-android
-          "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --install 'platforms;android-35' 'build-tools;35.0.0'
-          bash scripts/install-ndk-android.sh
-          cd "$RUNNER_TEMP"
-          curl --fail --location --retry 3 -o nsh.tar.gz https://github.com/longbridge/nsh/releases/download/v0.9.0/nsh-linux-x86_64.tar.gz
-          echo 'd6fd87bed647299bafbe81da9b1f5d65a035e4c8af420a237c285cbd632cd200  nsh.tar.gz' | sha256sum --check
-          mkdir -p tools
-          tar -xzf nsh.tar.gz -C tools
-          dirname "$(find "$RUNNER_TEMP/tools" -type f -name nsh -print -quit)" >> "$GITHUB_PATH"
-      - name: Sign and verify test APKs
+      - id: rust
+        uses: ./.github/actions/build-cache
+        with:
+          lane: windows_package
+          phase: restore
+      - uses: ./.github/actions/windows-dependencies
+      - name: Compile release binaries with private paths remapped
         shell: pwsh
-        run: |
-          ./scripts/package-android.ps1 -Abi x86_64
-          ./scripts/package-android.ps1 -Abi arm64-v8a
+        run: ./scripts/package-windows.ps1 -BuildDirectory target -CompileOnly
+      - if: steps.rust.outputs.hit != 'true'
+        uses: ./.github/actions/build-cache
+        with:
+          lane: windows_package
+          phase: save
+      - name: Package and test disposable per-user installation
+        if: github.event_name == 'pull_request'
+        shell: pwsh
+        run: ./ci/package-test.ps1
+  android_x86:
+    name: android_x86 / ${{ fromJSON(needs.plan.outputs.keys).android_x86 }}
+    needs: plan
+    if: fromJSON(needs.plan.outputs.jobs).android_x86
+    runs-on: ubuntu-24.04
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: ${{ env.HEAD_REV }}
+          persist-credentials: false
+      - uses: ./.github/actions/android
+        with:
+          abi: x86_64
+          target: x86_64-linux-android
+  android_arm:
+    name: android_arm / ${{ fromJSON(needs.plan.outputs.keys).android_arm }}
+    needs: plan
+    if: fromJSON(needs.plan.outputs.jobs).android_arm
+    runs-on: ubuntu-24.04
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: ${{ env.HEAD_REV }}
+          persist-credentials: false
+      - uses: ./.github/actions/android
+        with:
+          abi: arm64-v8a
+          target: aarch64-linux-android
+  apple:
+    name: iPhone test provider
+    needs: plan
+    if: github.event_name == 'pull_request' && fromJSON(needs.plan.outputs.jobs).ios
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+      checks: read
+    timeout-minutes: 18
+    outputs:
+      check: ${{ steps.provider.outputs.check }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: ${{ env.HEAD_REV }}
+          persist-credentials: false
+      - id: provider
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: node ci/evidence.mjs
   ios:
-    name: ios / ${{ needs.plan.outputs.key }}
-    needs: plan
-    if: needs.plan.outputs.ios == 'true'
-    runs-on: macos-26-intel
-    timeout-minutes: 105
+    name: ios / ${{ fromJSON(needs.plan.outputs.keys).ios }}
+    needs: [plan, apple]
+    if: >-
+      !cancelled() && needs.plan.result == 'success' && fromJSON(needs.plan.outputs.jobs).ios &&
+      (github.event_name == 'push' || (needs.apple.result == 'success' && !needs.apple.outputs.check))
+    runs-on: macos-26
+    timeout-minutes: 75
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           ref: ${{ env.HEAD_REV }}
           persist-credentials: false
-      - name: Prepare the iPhone simulator
+      - id: rust
+        uses: ./.github/actions/build-cache
+        with:
+          lane: ios
+          phase: restore
+      - name: Build iPhone simulator tests
+        id: build
         run: |
-          rustc -Vv
-          rustup target add x86_64-apple-ios
-          python3 -B ios/Scripts/check.py
-      - name: Pairing, reactivation and protected storage on iPhone Simulator
-        run: bash ios/Scripts/verify.sh simulator
+          rustup target add aarch64-apple-ios-sim
+          bash ios/Scripts/verify.sh simulator-build
+      - if: steps.rust.outputs.hit != 'true'
+        uses: ./.github/actions/build-cache
+        with:
+          lane: ios
+          phase: save
+      - name: Pairing, reactivation and protected storage without rebuilding
+        if: github.event_name == 'pull_request'
+        env:
+          MELODY_TEST_BUILD: ${{ steps.build.outputs.directory }}
+        run: bash ios/Scripts/verify.sh simulator-test
   ios_device:
-    name: ios_device / ${{ needs.plan.outputs.key }}
+    name: ios_device / ${{ fromJSON(needs.plan.outputs.keys).ios_device }}
     needs: plan
-    if: needs.plan.outputs.ios_device == 'true'
-    runs-on: macos-26-intel
-    timeout-minutes: 105
+    if: fromJSON(needs.plan.outputs.jobs).ios_device
+    runs-on: macos-26
+    timeout-minutes: 75
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           ref: ${{ env.HEAD_REV }}
           persist-credentials: false
-      - name: Prepare the iPhone device target
-        run: |
-          rustc -Vv
-          rustup target add aarch64-apple-ios
-          python3 -B ios/Scripts/check.py
+      - id: rust
+        uses: ./.github/actions/build-cache
+        with:
+          lane: ios_device
+          phase: restore
       - name: Archive unsigned iPhone application
-        run: bash ios/Scripts/verify.sh device
+        run: |
+          rustup target add aarch64-apple-ios
+          bash ios/Scripts/verify.sh device
+      - if: steps.rust.outputs.hit != 'true'
+        uses: ./.github/actions/build-cache
+        with:
+          lane: ios_device
+          phase: save
   gate:
-    name: Verification
+    name: ${{ github.event_name == 'push' && 'Dependency preparation' || github.event.pull_request.draft && 'Draft feedback' || 'Verification' }}
     runs-on: ubuntu-24.04
-    needs: [plan, core, windows, android, ios, ios_device]
+    needs: [plan, core, windows, windows_package, android_x86, android_arm, apple, ios, ios_device]
     if: always()
+    permissions:
+      contents: read
+      actions: read
+      checks: read
     timeout-minutes: 5
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           ref: ${{ env.HEAD_REV }}
           persist-credentials: false
-      - name: Check every required job
+          fetch-depth: 0
+      - name: Recompute required scope and recheck original evidence
         env:
-          DECISION: ${{ needs.plan.result }}
-          PRIOR: ${{ needs.plan.outputs.prior }}
-          REQUIRED: ${{ needs.plan.outputs.required }}
-          RESULTS: '{"core":"${{ needs.core.result }}","windows":"${{ needs.windows.result }}","android":"${{ needs.android.result }}","ios":"${{ needs.ios.result }}","ios_device":"${{ needs.ios_device.result }}"}'
+          NEEDS: ${{ toJSON(needs) }}
+          GH_TOKEN: ${{ github.token }}
         run: node ci/scope.mjs gate
