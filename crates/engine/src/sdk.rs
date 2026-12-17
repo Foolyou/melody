@@ -296,6 +296,79 @@ impl Sdk {
             String::new(),
         )
     }
+    #[cfg(any(windows, target_os = "linux"))]
+    pub async fn probe_manager(&mut self) -> Result<(String, Node)> {
+        let existing = self.current()?;
+        ensure!(existing.link.server.is_some(), "external server required");
+        let mut client = Client::new(existing.link.clone(), self.device.clone());
+        client.force_relay = true;
+        let actor = self.id();
+        let Update::Received(state) =
+            Box::pin(client.fetch(Probe::start(now()), &actor, None)).await?
+        else {
+            anyhow::bail!("manager not verified")
+        };
+        state.view.grant(&actor, now())?;
+        ensure!(
+            state.view.id == existing.view.id
+                && state.view.epoch >= existing.view.epoch
+                && state.view.revision >= existing.view.revision
+                && client.route() == Some(crate::link::Route::Server),
+            "manager not verified"
+        );
+        let node = state
+            .view
+            .nodes
+            .get(&client.link.peer.id())
+            .context("manager not authorized")?;
+        ensure!(node.current(now()), "manager unavailable");
+        Ok((client.description(), node.clone()))
+    }
+    #[cfg(any(windows, target_os = "linux"))]
+    pub async fn connect_manager(&mut self, link: Link) -> Result<()> {
+        let current = self.current()?;
+        ensure!(
+            current.view.grant(&self.id(), now())?.admin(),
+            "trusted space required"
+        );
+        let endpoint = current
+            .link
+            .server
+            .clone()
+            .context("external server required")?;
+        self.connect_manager_at(link, endpoint).await
+    }
+    #[cfg(any(windows, target_os = "linux"))]
+    pub async fn connect_manager_at(
+        &mut self,
+        mut link: Link,
+        endpoint: crate::transport::Endpoint,
+    ) -> Result<()> {
+        endpoint.validate()?;
+        let actor = self.id();
+        ensure!(
+            link.ipc.is_none()
+                && link.lan.is_none()
+                && link.server.is_none()
+                && crate::transport::un64(&link.space)?.len() == 16
+                && crate::transport::un64(&link.mailbox)?.len() == 32
+                && !self.book.spaces.contains_key(&link.space),
+            "invalid manager link"
+        );
+        link.server = Some(endpoint);
+        let mut client = Client::new(link, self.device.clone());
+        let Update::Received(state) =
+            Box::pin(client.fetch(Probe::start(self.cutoff()), &actor, None)).await?
+        else {
+            anyhow::bail!("manager not verified")
+        };
+        ensure!(
+            state.view.grant(&actor, now())?.admin()
+                && state.view.nodes.contains_key(&client.link.peer.id()),
+            "setup rejected"
+        );
+        self.insert(client, state.view, state.pending, state.root)
+    }
     pub(crate) fn insert(
         &mut self,
         client: Client,

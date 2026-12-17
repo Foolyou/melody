@@ -1,29 +1,39 @@
+use crate::{domain::*, transport::now};
+#[cfg(windows)]
 use crate::{
-    domain::*,
     link::{Client, Link, Reply, Request, WorkerRequest},
     sdk::Sdk,
     security::Device,
     store::Store,
-    transport::{now, random},
+    transport::random,
     workstation::Instance,
 };
 use anyhow::{Context, Result, ensure};
+#[cfg(windows)]
 use serde::{Deserialize, Serialize};
+#[cfg(windows)]
 use std::{
     collections::{BTreeMap as Map, BTreeSet as Set},
+    sync::Arc,
+};
+use std::{
     path::{Path, PathBuf},
     process::Stdio,
-    sync::Arc,
     time::Duration,
 };
-use tokio::{
-    io::AsyncReadExt,
-    process::Command,
-    time::{sleep, timeout},
-};
-use zeroize::{Zeroize, Zeroizing};
+#[cfg(windows)]
+use tokio::time::sleep;
+use tokio::{io::AsyncReadExt, process::Command, time::timeout};
+#[cfg(windows)]
+use zeroize::Zeroize;
+use zeroize::Zeroizing;
 
 fn git() -> Result<PathBuf> {
+    #[cfg(target_os = "linux")]
+    return Some(PathBuf::from("/usr/bin/git"))
+        .filter(|p| p.is_file())
+        .context("Git is unavailable");
+    #[cfg(windows)]
     std::env::split_paths(&std::env::var_os("PATH").context("Git is unavailable")?)
         .filter(|p| p.is_absolute())
         .map(|p| p.join("git.exe"))
@@ -38,8 +48,10 @@ async fn query(dir: &Path, args: &[&str], limit: u64) -> Result<Vec<u8>> {
     let git = git()?;
     ensure!(dir.is_dir() && !git.starts_with(dir), "invalid checkout");
     let mut cmd = Command::new(git);
+    #[cfg(windows)]
+    cmd.creation_flags(0x08000000);
+    let null = if cfg!(windows) { "NUL" } else { "/dev/null" };
     cmd.current_dir(dir)
-        .creation_flags(0x08000000)
         .kill_on_drop(true)
         .stdin(Stdio::null())
         .stderr(Stdio::null())
@@ -53,7 +65,7 @@ async fn query(dir: &Path, args: &[&str], limit: u64) -> Result<Vec<u8>> {
             "-c",
             "protocol.allow=never",
             "-c",
-            "core.hooksPath=NUL",
+            &format!("core.hooksPath={null}"),
             "-c",
             "log.showSignature=false",
         ])
@@ -67,7 +79,8 @@ async fn query(dir: &Path, args: &[&str], limit: u64) -> Result<Vec<u8>> {
         }
     }
     cmd.env("GIT_CONFIG_NOSYSTEM", "1")
-        .env("GIT_CONFIG_GLOBAL", "NUL")
+        .env("GIT_CONFIG_GLOBAL", null)
+        .env_remove("CREDENTIALS_DIRECTORY")
         .env("GIT_TERMINAL_PROMPT", "0")
         .env("GIT_NO_LAZY_FETCH", "1")
         .env("GIT_ALLOW_PROTOCOL", "");
@@ -178,6 +191,7 @@ pub async fn verify(dir: &Path, task: Assignment) -> Evidence {
     }
 }
 
+#[cfg(windows)]
 #[derive(Serialize, Deserialize)]
 pub(crate) struct Worker {
     link: Link,
@@ -186,11 +200,13 @@ pub(crate) struct Worker {
     checkouts: Map<String, PathBuf>,
     seed: [u8; 32],
 }
+#[cfg(windows)]
 impl Drop for Worker {
     fn drop(&mut self) {
         self.seed.zeroize();
     }
 }
+#[cfg(windows)]
 impl Instance {
     pub async fn enroll_verifier(
         &self,
@@ -253,11 +269,13 @@ impl Instance {
     }
 }
 
+#[cfg(windows)]
 #[derive(Serialize, Deserialize)]
 enum LocalRun {
     Starting(Assignment),
     Completed(Evidence),
 }
+#[cfg(windows)]
 impl Worker {
     fn accepts(&self, task: &Assignment) -> bool {
         self.link.space == task.space
