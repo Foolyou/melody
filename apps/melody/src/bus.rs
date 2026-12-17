@@ -22,6 +22,8 @@ pub enum Event {
     Unlock(Zeroizing<String>),
     Lock,
     Pair(Zeroizing<String>),
+    ConfirmJoin(String),
+    Search(Zeroizing<String>),
     Cancel,
     Allow(Candidate, Option<Box<Grant>>),
     #[cfg(windows)]
@@ -36,10 +38,17 @@ pub enum Event {
     CacheDays(u64),
     Earlier,
     Submit(Action),
+    QueueMessage(Action),
     Draft(String, Edit),
     Load(String),
     #[cfg(windows)]
-    Enroll(String),
+    Inspect(String),
+    #[cfg(windows)]
+    Manual(String, Zeroizing<String>, Zeroizing<String>),
+    #[cfg(windows)]
+    Enroll(String, Vec<bool>),
+    #[cfg(windows)]
+    ClearEnrollment,
     #[cfg(windows)]
     Setup {
         projects: Vec<PathBuf>,
@@ -63,14 +72,32 @@ pub struct Waiting {
     pub state: melody_engine::domain::State,
     pub project: String,
     pub node: String,
+    pub updated: u64,
+    pub excerpt: String,
 }
-#[derive(Clone)]
+
+#[derive(Clone, Default)]
+pub struct Connection {
+    pub origin: melody_engine::sdk::Origin,
+    pub server: String,
+    pub fingerprint: String,
+    pub peer: String,
+    pub machine: String,
+    pub platform: String,
+    pub local: bool,
+    pub syncing: bool,
+    pub last_seen: u64,
+}
+
+#[derive(Clone, Default)]
 pub struct Space {
     pub id: String,
     pub label: String,
     pub trusted: bool,
     pub verified: bool,
+    pub connection: Connection,
     pub waiting: Vec<Waiting>,
+    pub recent: Vec<Waiting>,
     pub requests: usize,
     pub projects: BTreeMap<String, String>,
     pub titles: BTreeMap<String, String>,
@@ -80,6 +107,13 @@ impl Space {
         self.waiting.len() + self.requests
     }
 }
+#[derive(Copy, Clone, PartialEq, Eq)]
+pub enum DecisionState {
+    Accepted,
+    Unknown,
+    Rejected,
+}
+
 #[derive(Default, Clone)]
 pub struct Snapshot {
     #[cfg(windows)]
@@ -104,6 +138,13 @@ pub struct Snapshot {
     #[cfg(windows)]
     pub discovered: Option<(String, Vec<melody_engine::link::NativeThread>)>,
     pub waiting: bool,
+    pub review: Option<melody_engine::sdk::JoinPreview>,
+    pub search: Option<(String, Vec<melody_engine::layout::Destination>)>,
+    pub syncing: bool,
+    #[cfg(windows)]
+    pub enrollment: Option<melody_engine::workstation::EnrollmentPreview>,
+    #[cfg(windows)]
+    pub enrolled: Vec<melody_engine::workstation::EnrollmentOutcome>,
     #[cfg(windows)]
     pub server: bool,
     #[cfg(windows)]
@@ -115,6 +156,8 @@ pub struct Snapshot {
     pub local_pending: usize,
     pub staged: usize,
     pub uncertain: usize,
+    pub decisions: BTreeMap<String, DecisionState>,
+    pub sending: BTreeMap<String, Delivery>,
     pub rejected: usize,
     pub trust_failure: bool,
     pub problem: &'static str,
@@ -380,9 +423,17 @@ impl Bus {
                     continue;
                 }
             }
-            let pairing = matches!(event, Event::Pair(_));
+            let pairing = matches!(event, Event::Pair(_) | Event::ConfirmJoin(_));
+            #[cfg(windows)]
+            let reviewing = matches!(
+                event,
+                Event::Inspect(_) | Event::Manual(..) | Event::Enroll(..)
+            );
+            #[cfg(not(windows))]
+            let reviewing = false;
+            let searching = matches!(event, Event::Search(_));
             let unlocking = matches!(event, Event::Unlock(_));
-            let quiet = local || refresh || matches!(event, Event::Load(_));
+            let quiet = local || refresh || searching || matches!(event, Event::Load(_));
             if !quiet {
                 task.ui.busy = true;
                 self.publish(epoch, &task);
@@ -419,15 +470,38 @@ impl Bus {
                             "incorrect password or damaged database" | "device key unavailable"
                         );
                     let failed_trust = !local_key_error && melody_engine::link::trust_error(&err);
-                    let invalid = !pairing && failed_trust;
-                    if pairing && let Some(sdk) = task.sdk.as_mut() {
+                    let invalid = !pairing && !reviewing && failed_trust;
+                    if pairing
+                        && task.join_owner == Some(slot)
+                        && let Some(sdk) = task.sdk.as_mut()
+                    {
+                        task.join_owner = None;
                         sdk.cancel_join();
                     }
                     let status = match reason.as_str() {
                         _ if pairing && failed_trust => {
                             "邀请校验失败，未加入 · Invitation rejected"
                         }
+                        _ if reviewing && failed_trust => {
+                            "接入材料身份校验失败 · Could not verify new credentials"
+                        }
                         _ if invalid => "身份或记录异常，已阻断 · Trust check failed",
+                        "server address mismatch" => {
+                            "服务器地址与凭据不一致，未连接 · Server address does not match credentials"
+                        }
+                        "invalid server material" => {
+                            "无法读取服务器凭据 · Invalid server credentials"
+                        }
+                        "invalid manager link" | "invalid enrollment" => {
+                            "请核对执行端连接材料 · Check Manager credentials"
+                        }
+                        "enrollment expired" => {
+                            "导入已过期，请重新核对 · Review the configuration again"
+                        }
+                        "already joined" => "此工作区已接入 · Already connected",
+                        "invitation already in progress" => {
+                            "请先完成或取消正在处理的邀请 · Another invitation is in progress"
+                        }
                         "incorrect password or damaged database" | "unlock required" => {
                             "请检查主密码和本机数据 · Check password"
                         }
@@ -444,8 +518,13 @@ impl Bus {
                             "请核对本机 Codex 登录和会话版本 · Check Codex or refresh the list"
                         }
                         "missing project" => "找不到项目目录 · Folder not found",
-                        "invitation unavailable" | "invitation expired" | "invalid invitation" => {
-                            "邀请不可用，请重新获取 · Invitation expired"
+                        "invalid invitation" => "邀请码无效，请核对后重试 · Invalid invitation",
+                        "invitation unavailable" => {
+                            "邀请不可用，请重新获取 · Invitation unavailable"
+                        }
+                        "invitation expired" => "邀请已过期，请重新获取 · Invitation expired",
+                        "decision pending" => {
+                            "此请求已提交，请先核对回执 · Check the pending receipt"
                         }
                         "operation rejected; refresh before retry" => {
                             "目标或授权已变，已保留原输入 · Refresh required"
@@ -462,13 +541,14 @@ impl Bus {
                         _ if refresh => "连接中断，正在核对 · Reconnecting",
                         _ => "操作待核对，请检查连接与权限 · Check connection",
                     };
-                    let changed = task.ui.state != status || task.ui.online;
+                    let changed = task.ui.state != status || task.ui.online || task.ui.syncing;
                     task.ui.state = status;
                     if invalid {
                         task.ui.trust_failure = true;
                         task.ui.problem = trust_problem(&err);
                     }
                     if refresh || invalid {
+                        task.ui.syncing = false;
                         task.ui.online = false;
                     }
                     changed
@@ -581,6 +661,9 @@ struct Worker {
     base: PathBuf,
     #[cfg(windows)]
     last_check: u64,
+    #[cfg(windows)]
+    proposal: Option<(u64, melody_engine::workstation::PreparedEnrollment)>,
+    join_owner: Option<u64>,
     last_delivery: u64,
     earlier: Option<View>,
     due: BTreeMap<String, std::time::Instant>,
@@ -600,6 +683,9 @@ impl Worker {
             base,
             #[cfg(windows)]
             last_check: 0,
+            #[cfg(windows)]
+            proposal: None,
+            join_owner: None,
             last_delivery: 0,
             earlier: None,
             due: BTreeMap::new(),
@@ -630,6 +716,19 @@ impl Worker {
             self.activate(0);
         }
         self.others.remove(&id);
+        if self
+            .proposal
+            .as_ref()
+            .is_some_and(|(owner, _)| *owner == id)
+        {
+            self.proposal = None;
+        }
+        if self.join_owner == Some(id) {
+            self.join_owner = None;
+            if let Some(sdk) = self.sdk.as_mut() {
+                sdk.cancel_join();
+            }
+        }
     }
     fn activate(&mut self, slot: u64) {
         if self.front == slot {
@@ -697,6 +796,8 @@ impl Worker {
                 self.ui.local.clear();
                 self.ui.loaded = None;
                 self.ui.created = None;
+                self.ui.decisions.clear();
+                self.ui.sending.clear();
                 self.ui.sent = None;
                 self.due.clear();
                 self.last_delivery = 0;
@@ -710,7 +811,19 @@ impl Worker {
             self.ui.cache_days = sdk.days();
             self.ui.exists = true;
             self.ui.device = sdk.id();
-            self.ui.waiting = sdk.joining();
+            self.ui.waiting = self.join_owner == Some(self.front) && sdk.joining();
+            self.ui.review = sdk
+                .invitation_preview()
+                .filter(|_| self.join_owner == Some(self.front))
+                .cloned();
+            #[cfg(windows)]
+            if self.ui.enrolled.is_empty() {
+                self.ui.enrollment = self
+                    .proposal
+                    .as_ref()
+                    .filter(|(owner, _)| *owner == self.front)
+                    .map(|(_, plan)| plan.preview.clone());
+            }
             self.ui.route = sdk.route();
             self.ui.spaces = sdk
                 .book
@@ -720,13 +833,39 @@ impl Worker {
                     let v = &cache.view;
                     let permission = v.grant(&self.ui.device, now()).ok()?;
                     let active = v.id == sdk.book.selected;
-                    let trusted = !sdk.blocked(&v.id) && (!active || !self.ui.trust_failure);
-                    let verified = trusted
-                        && if active {
-                            self.ui.online
-                        } else {
-                            sdk.verified(&v.id)
-                        };
+                    let visible = self
+                        .others
+                        .values()
+                        .map(|other| &other.ui)
+                        .find(|other| other.view.as_ref().is_some_and(|view| view.id == v.id));
+                    let trusted = !sdk.blocked(&v.id)
+                        && (!active || !self.ui.trust_failure)
+                        && !visible.is_some_and(|other| other.trust_failure);
+                    let live = if active {
+                        (!self.ui.syncing).then_some(self.ui.online)
+                    } else if let Some(other) = visible {
+                        (!other.syncing).then_some(other.online)
+                    } else {
+                        sdk.background_status(&v.id)
+                    };
+                    let verified = trusted && live == Some(true);
+                    let endpoint = cache.link.server.as_ref().or(cache.link.lan.as_ref());
+                    let peer = cache.link.peer.id();
+                    let machine = v.nodes.get(&peer);
+                    let connection = Connection {
+                        origin: cache.origin,
+                        server: endpoint.map(|e| e.address.clone()).unwrap_or_default(),
+                        fingerprint: endpoint
+                            .and_then(|e| melody_engine::transport::un64(&e.certificate).ok())
+                            .map(melody_engine::transport::digest)
+                            .unwrap_or_default(),
+                        machine: machine.map(|n| n.name.clone()).unwrap_or_default(),
+                        platform: machine.map(|n| n.platform.clone()).unwrap_or_default(),
+                        local: cache.link.ipc.is_some(),
+                        peer,
+                        syncing: trusted && live.is_none(),
+                        last_seen: cache.last_verified,
+                    };
                     let conflict = sdk
                         .book
                         .spaces
@@ -746,20 +885,30 @@ impl Worker {
                     } else {
                         v.name.clone()
                     };
-                    let waiting = v
-                        .ordered(true)
+                    let (waiting, recent) = v
+                        .ordered(false)
                         .into_iter()
-                        .filter(|s| permission.allows(s))
+                        .filter(|s| {
+                            permission.allows(s) && s.state != melody_engine::domain::State::Idle
+                        })
                         .filter_map(|s| {
+                            let text = s
+                                .approval
+                                .as_ref()
+                                .map(|ap| ap.action.as_str())
+                                .or_else(|| s.messages.last().map(|m| m.body.as_str()))
+                                .unwrap_or_default();
                             Some(Waiting {
                                 id: s.id.clone(),
                                 title: s.title.clone(),
                                 state: s.state,
                                 project: v.projects.get(&s.project)?.name.clone(),
                                 node: v.nodes.get(&s.node)?.name.clone(),
+                                updated: s.updated,
+                                excerpt: text.chars().take(112).collect(),
                             })
                         })
-                        .collect();
+                        .partition::<Vec<_>, _>(|row| row.state.waiting());
                     let titles = v
                         .sessions
                         .values()
@@ -773,12 +922,14 @@ impl Worker {
                         .map(|p| (p.id.clone(), p.name.clone()))
                         .collect();
                     Some(Space {
+                        connection,
                         projects,
                         id: v.id.clone(),
                         label,
                         trusted,
                         verified,
                         waiting,
+                        recent: recent.into_iter().take(100).collect(),
                         titles,
                         requests: if permission.admin() {
                             cache.pending.len()
@@ -832,6 +983,32 @@ impl Worker {
                 }
                 self.ui.pending = c.pending.clone();
                 self.ui.synced = c.last_verified;
+                self.ui.decisions.retain(|id, status| {
+                    *status == DecisionState::Accepted
+                        && c.view
+                            .sessions
+                            .values()
+                            .any(|s| s.approval.as_ref().is_some_and(|ap| ap.id == *id))
+                });
+                self.ui.sending.clear();
+                for item in &c.outbox {
+                    match &item.cmd.action {
+                        Action::Decide { approval, .. } => {
+                            self.ui.decisions.insert(
+                                approval.clone(),
+                                if item.status == Delivery::Rejected {
+                                    DecisionState::Rejected
+                                } else {
+                                    DecisionState::Unknown
+                                },
+                            );
+                        }
+                        Action::Send { session, .. } => {
+                            self.ui.sending.insert(session.clone(), item.status);
+                        }
+                        _ => {}
+                    }
+                }
                 let count = |kind| c.outbox.iter().filter(|q| q.status == kind).count();
                 self.ui.local_pending = count(Delivery::Local);
                 self.ui.staged = count(Delivery::Staged);
@@ -871,6 +1048,7 @@ impl Worker {
             }
             self.sdk = Some(unlocked);
             self.ui.state = "";
+            self.ui.syncing = self.sdk.as_ref().is_some_and(|sdk| sdk.current().is_ok());
             self.ui.exists = true;
             return Ok(true);
         }
@@ -878,6 +1056,7 @@ impl Worker {
         #[cfg(windows)]
         let instance = melody_engine::workstation::Instance::new(self.base.clone(), "default")?;
         let mut changed = true;
+        let explicitly_queued = matches!(event, Event::QueueMessage(_));
         match event {
             Event::Unlock(_) | Event::Lock => unreachable!(),
             #[cfg(windows)]
@@ -889,10 +1068,50 @@ impl Worker {
                 changed = false;
             }
             #[cfg(windows)]
-            Event::Enroll(id) => {
-                instance.enroll(sdk, &id).await?;
+            Event::Inspect(id) => {
+                ensure!(self.proposal.is_none(), "enrollment in progress");
+                let proposal = instance.review_enrollment(sdk, &id).await?;
+                self.ui.enrolled.clear();
+                self.proposal = Some((self.front, proposal));
+                self.ui.state = "";
+            }
+            #[cfg(windows)]
+            Event::Manual(address, endpoint, link) => {
+                ensure!(self.proposal.is_none(), "enrollment in progress");
+                let proposal = instance.manual_enrollment(sdk, &address, &endpoint, &link)?;
+                self.ui.enrolled.clear();
+                self.proposal = Some((self.front, proposal));
+                self.ui.state = "";
+            }
+            #[cfg(windows)]
+            Event::Enroll(id, selected) => {
+                ensure!(
+                    self.proposal
+                        .as_ref()
+                        .is_some_and(|(owner, plan)| *owner == self.front && plan.preview.id == id),
+                    "enrollment expired"
+                );
+                let (_, plan) = self.proposal.take().context("enrollment expired")?;
+                let had_workspace = sdk.current().is_ok();
+                self.ui.enrolled = instance.apply_enrollment(sdk, plan, &id, &selected).await?;
+                if !had_workspace && sdk.current().is_ok() {
+                    self.ui.syncing = true;
+                }
                 self.last_check = 0;
-                self.ui.state = "已导入工作区 · Workspaces imported";
+                self.ui.state = "";
+            }
+            #[cfg(windows)]
+            Event::ClearEnrollment => {
+                if self
+                    .proposal
+                    .as_ref()
+                    .is_some_and(|(owner, _)| *owner == self.front)
+                {
+                    self.proposal = None;
+                }
+                self.ui.enrolled.clear();
+                self.ui.enrollment = None;
+                self.ui.state = "";
             }
             #[cfg(windows)]
             Event::Setup {
@@ -965,7 +1184,17 @@ impl Worker {
                     "ios" => "iPhone",
                     _ => "Melody",
                 };
-                let done = sdk.begin_join(&code, device).await?;
+                sdk.inspect_invitation(&code, device).await?;
+                self.join_owner = Some(self.front);
+                self.ui.state = "";
+            }
+            Event::ConfirmJoin(id) => {
+                ensure!(self.join_owner == Some(self.front), "invalid invitation");
+                let done = sdk.confirm_join(&id).await?;
+                if done {
+                    self.join_owner = None;
+                    self.ui.syncing = false;
+                }
                 if done {
                     self.ui.trust_failure = false;
                     self.ui.problem = "";
@@ -979,7 +1208,10 @@ impl Worker {
                 };
             }
             Event::Cancel => {
-                sdk.cancel_join();
+                if self.join_owner == Some(self.front) {
+                    sdk.cancel_join();
+                    self.join_owner = None;
+                }
                 self.ui.state = "";
                 self.ui.invite = None;
             }
@@ -1006,17 +1238,59 @@ impl Worker {
                 sdk.select(&id)?;
                 self.ui.online = false;
                 self.ui.trust_failure = sdk.blocked(&id);
+                self.ui.syncing = !self.ui.trust_failure;
                 self.ui.problem = if self.ui.trust_failure { "Channel" } else { "" };
                 self.ui.state = "";
             }
-            Event::Submit(a) => {
-                let local = a.may_queue() && !self.ui.online;
+            Event::Submit(a) | Event::QueueMessage(a) => {
+                if let Action::Decide {
+                    session,
+                    approval,
+                    fingerprint,
+                    ..
+                } = &a
+                {
+                    let view = &sdk.current()?.view;
+                    ensure!(
+                        self.ui.online
+                            && !self.ui.trust_failure
+                            && !self.ui.syncing
+                            && !self.ui.decisions.contains_key(approval)
+                            && view
+                                .sessions
+                                .get(session)
+                                .and_then(|s| s.pending_approval(view.epoch, now()))
+                                .is_some_and(
+                                    |ap| ap.id == *approval && ap.fingerprint() == *fingerprint
+                                ),
+                        "operation rejected; refresh before retry"
+                    );
+                }
+                if let Action::Send { session, .. } = &a {
+                    ensure!(
+                        !self.ui.trust_failure
+                            && !self.ui.syncing
+                            && (self.ui.online || explicitly_queued)
+                            && !self
+                                .ui
+                                .sending
+                                .get(session)
+                                .is_some_and(|s| *s == Delivery::Unconfirmed),
+                        "operation rejected; refresh before retry"
+                    );
+                }
+                let local = a.may_queue() && (!self.ui.online || explicitly_queued);
                 let (receipt, created) = if local {
                     (sdk.enqueue(a.clone())?, None)
                 } else {
                     let result = sdk.execute(a.clone()).await?;
                     (result.command, Some(result.object))
                 };
+                if let Action::Decide { approval, .. } = &a {
+                    self.ui
+                        .decisions
+                        .insert(approval.clone(), DecisionState::Accepted);
+                }
                 let ack_read = matches!(a, Action::Read { .. });
                 if let Action::Send { session, text, .. } = a {
                     let mut saved = sdk.draft(&session)?;
@@ -1046,6 +1320,51 @@ impl Worker {
                     };
                     sdk.sync(false).await?;
                 }
+            }
+            Event::Search(query) => {
+                use melody_engine::layout::Destination;
+                let mut results = Vec::new();
+                let device = sdk.id();
+                let term = query.trim().to_lowercase();
+                if !term.is_empty() {
+                    for cache in sdk.book.spaces.values() {
+                        let view = self
+                            .ui
+                            .view
+                            .as_deref()
+                            .filter(|v| {
+                                v.id == cache.view.id
+                                    && v.epoch == cache.view.epoch
+                                    && v.revision == cache.view.revision
+                            })
+                            .unwrap_or(&cache.view);
+                        let Ok(grant) = cache.view.grant(&device, now()) else {
+                            continue;
+                        };
+                        for row in view.sessions.values().filter(|s| grant.allows(s)) {
+                            if row.title.to_lowercase().contains(&term)
+                                || view
+                                    .projects
+                                    .get(&row.project)
+                                    .is_some_and(|p| p.name.to_lowercase().contains(&term))
+                                || row
+                                    .messages
+                                    .iter()
+                                    .any(|m| m.body.to_lowercase().contains(&term))
+                            {
+                                results.push((
+                                    std::cmp::Reverse(row.updated),
+                                    Destination::session(&view.id, &row.id),
+                                ));
+                            }
+                        }
+                    }
+                }
+                results.sort_unstable();
+                self.ui.search = Some((
+                    melody_engine::domain::checksum(query.as_bytes()),
+                    results.into_iter().take(100).map(|(_, d)| d).collect(),
+                ));
             }
             Event::Load(id) => {
                 let edit = sdk.draft(&id)?;
@@ -1082,11 +1401,13 @@ impl Worker {
                 self.ui.state = "";
             }
             Event::Retry => {
-                self.ui.trust_failure = false;
                 sdk.connection()?.disconnect();
                 sdk.sync(true).await?;
                 sdk.reconcile().await?;
                 self.ui.online = true;
+                self.ui.syncing = false;
+                self.ui.trust_failure = false;
+                self.ui.problem = "";
                 self.ui.state = "连接已恢复 · Connected";
             }
             Event::Refresh => {
@@ -1119,9 +1440,27 @@ impl Worker {
                     .filter_map(|p| p.ui.view.as_ref().map(|v| v.id.clone()))
                     .collect();
                 changed |= sdk.follow_hidden(&visible).await?;
-                if sdk.joining() {
+                #[cfg(windows)]
+                if self
+                    .proposal
+                    .as_ref()
+                    .is_some_and(|(_, plan)| plan.preview.expires <= now())
+                {
+                    self.proposal = None;
+                    self.ui.state = "导入已过期，请重新核对 · Review the configuration again";
+                    changed = true;
+                }
+                if sdk.invitation_preview().is_some_and(|p| p.expires <= now()) {
+                    sdk.cancel_join();
+                    self.join_owner = None;
+                    self.ui.state = "邀请已过期，请重新获取 · Invitation expired";
+                    changed = true;
+                }
+                if sdk.joining() && self.join_owner == Some(self.front) {
                     match sdk.poll_join().await {
                         Ok(true) => {
+                            self.join_owner = None;
+                            self.ui.syncing = false;
                             self.ui.online = true;
                             self.ui.trust_failure = false;
                             self.ui.problem = "";
@@ -1134,7 +1473,7 @@ impl Worker {
                                 sdk.cancel_join();
                                 "邀请校验失败，未加入 · Invitation rejected"
                             } else if !sdk.joining() {
-                                "邀请不可用，请重新获取 · Invitation expired"
+                                "邀请不可用，请重新获取 · Invitation unavailable"
                             } else {
                                 "正在重新核对邀请 · Checking invitation"
                             };
@@ -1167,7 +1506,8 @@ impl Worker {
                     }
                     changed |= sdk.sync(false).await?;
                     changed |= before != sdk.route();
-                    if !live_before {
+                    if !live_before || self.ui.syncing {
+                        self.ui.syncing = false;
                         self.ui.online = true;
                         self.ui.state = "";
                         changed = true;

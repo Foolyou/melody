@@ -2,8 +2,13 @@ mod access;
 mod bus;
 #[cfg(target_os = "android")]
 mod camera;
+mod composition;
 mod controls;
 mod delegation;
+mod icons;
+mod navigation;
+use icons::{Icon, icon};
+use navigation::{Filter, Section, Setup};
 #[cfg(windows)]
 mod desktop;
 #[cfg(target_os = "ios")]
@@ -112,6 +117,7 @@ impl InvitationInput {
 #[derive(Clone, Copy)]
 struct Ui {
     bus: &'static Bus,
+    nav: navigation::Controls,
     window_id: u64,
     #[cfg(windows)]
     slot: u8,
@@ -121,6 +127,7 @@ struct Ui {
     new_bot: Signal<String>,
     collapsed: Signal<bool>,
     compact: Memo<bool>,
+    second: Signal<u64>,
     status: Signal<Arc<Snapshot>>,
     page: Signal<Page>,
     zh: Signal<bool>,
@@ -220,7 +227,12 @@ impl Ui {
         }
         self.pending.set(None);
         match target.focus {
-            TabFocus::Manage => self.go(Page::Manage),
+            TabFocus::Manage => {
+                self.go(Page::Manage);
+                if self.nav.source.get_untracked() == Some(Page::Inbox) {
+                    self.nav.section.set(Section::Clients);
+                }
+            }
             TabFocus::Project(ref id) => {
                 self.go(Page::Project);
                 self.project.set(id.clone());
@@ -271,6 +283,18 @@ impl Ui {
         self.access.set(None);
         #[cfg(windows)]
         resources::clear(self);
+        match self.page.get_untracked() {
+            Page::Pair => self.leave_pair(),
+            Page::Setup => self.exit_setup(),
+            Page::Manage if self.nav.section.get_untracked() == Section::Invite => {
+                self.send(Event::ClearInvite)
+            }
+            _ => {}
+        }
+        self.nav.dismiss();
+        self.nav.last.update(|last| {
+            last.insert(space.clone(), id.to_owned());
+        });
         self.selected.set(id.to_owned());
         self.page.set(Page::Workspace);
         self.message.set(String::new());
@@ -294,6 +318,32 @@ impl Ui {
     }
     fn go(self, p: Page) {
         self.bus.touch();
+        self.nav.dismiss();
+        if p != Page::Compose {
+            self.nav.draft_project.set(String::new());
+        }
+        let previous = self.page.get_untracked();
+        if p != previous {
+            if previous == Page::Pair {
+                self.leave_pair();
+            }
+            if previous == Page::Setup {
+                self.exit_setup();
+            }
+            if previous == Page::Manage && self.nav.section.get_untracked() == Section::Invite {
+                self.send(Event::ClearInvite);
+            }
+            if p != Page::Manage {
+                self.nav.section.set(Section::Overview);
+                self.nav.inspecting.set(String::new());
+            }
+            if matches!(
+                p,
+                Page::Inbox | Page::Find | Page::Settings | Page::Setup | Page::Compose
+            ) {
+                self.nav.source.set(None);
+            }
+        }
         self.new_bot.set(String::new());
         if p != self.page.get_untracked() {
             self.query.set(String::new());
@@ -354,6 +404,7 @@ impl Ui {
         }
         #[cfg(windows)]
         desktop::save();
+        self.nav.clear();
         self.bus.lock();
         self.tabs.set(vec![]);
         self.pending.set(None);
@@ -361,26 +412,6 @@ impl Ui {
         #[cfg(windows)]
         desktop::reset(self);
         self.status.set(self.frame());
-    }
-    fn back(self) -> bool {
-        #[cfg(any(target_os = "android", target_os = "ios"))]
-        if keyboard_height().0 > 0.0 {
-            dismiss_keyboard();
-            return true;
-        }
-        if self.page.get_untracked() != Page::Workspace {
-            if self.page.get_untracked() == Page::Pair {
-                self.send(Event::Cancel);
-                self.code.set(String::new());
-            }
-            self.go(Page::Workspace);
-            return true;
-        }
-        if !self.selected.get_untracked().is_empty() {
-            self.selected.set(String::new());
-            return true;
-        }
-        false
     }
     fn tick(self) {
         let next = self.frame();
@@ -390,6 +421,7 @@ impl Ui {
         }
         let switched = next.view.as_ref().map(|v| &v.id) != last.view.as_ref().map(|v| &v.id);
         if !next.unlocked {
+            self.nav.clear();
             self.tabs.set(vec![]);
             self.pending.set(None);
             #[cfg(windows)]
@@ -417,6 +449,25 @@ impl Ui {
         }
         if (!next.unlocked && (last.unlocked || last.generation != next.generation)) || switched {
             self.erase();
+            self.nav.clear_secrets();
+            self.nav.dismiss();
+            self.nav.draft_project.set(String::new());
+            self.nav.section.set(Section::Overview);
+            self.nav.inspecting.set(String::new());
+            self.nav.archived.set(false);
+            self.nav.setup.set(Setup::Methods);
+            #[cfg(windows)]
+            if next.unlocked
+                && next.enrollment.is_some()
+                && !next.enrolled.is_empty()
+                && last.enrolled.is_empty()
+            {
+                self.page.set(Page::Setup);
+            }
+        }
+        if next.review.is_some() || next.waiting {
+            self.code.set(String::new());
+            self.nav.clear_secrets();
         }
         if switched && let Some(navigation) = self.pending.get_untracked() {
             self.pending.set(None);
@@ -504,6 +555,7 @@ fn surface_on(bus: &'static Bus, slot: u8) -> impl IntoElement {
     let window_id = 0;
     let app = Ui {
         bus,
+        nav: navigation::Controls::new(),
         window_id,
         #[cfg(windows)]
         slot,
@@ -516,6 +568,7 @@ fn surface_on(bus: &'static Bus, slot: u8) -> impl IntoElement {
         project: signal(String::new()),
         new_bot: signal(String::new()),
         collapsed: signal(false),
+        second: signal(now()),
         #[cfg(windows)]
         compact: desktop::compact(),
         #[cfg(not(windows))]
@@ -526,7 +579,7 @@ fn surface_on(bus: &'static Bus, slot: u8) -> impl IntoElement {
         pending: signal(None),
         timeline: signal(false),
         split: signal(String::new()),
-        side: signal(286.),
+        side: signal(298.),
         message: signal(String::new()),
         anchor: signal(None),
         confirmation: signal(String::new()),
@@ -560,11 +613,34 @@ fn surface_on(bus: &'static Bus, slot: u8) -> impl IntoElement {
             code_started.set(now())
         }
     });
+    #[cfg(windows)]
+    let picked_at = signal(0u64);
+    #[cfg(windows)]
+    effect(move || {
+        if app.nav.credentials.with(|v| v.is_empty()) && app.nav.manager.with(|v| v.is_empty()) {
+            picked_at.set(0)
+        } else if picked_at.get_untracked() == 0 {
+            picked_at.set(now())
+        }
+    });
     let hidden = signal(0u64);
+    let _clock = set_interval(Duration::from_secs(1), move || app.second.set(now()));
     let _refresh = set_interval(Duration::from_millis(16), move || {
         app.tick();
         #[cfg(target_os = "ios")]
         ios::uncover(app);
+        #[cfg(windows)]
+        if picked_at.get_untracked() != 0 && now().saturating_sub(picked_at.get_untracked()) >= 300
+        {
+            app.exit_setup();
+            app.alert.set(
+                app.t(
+                    "接入材料已过期，请重新选择文件。",
+                    "Review time expired. Select files again.",
+                )
+                .into(),
+            );
+        }
         let entered = code_started.get_untracked();
         if entered != 0 && now().saturating_sub(entered) >= 300 {
             app.code.set(String::new());
@@ -601,7 +677,22 @@ fn surface_on(bus: &'static Bus, slot: u8) -> impl IntoElement {
         on_back_press(move || app.back());
     }
     on_key("ctrl+l", move |_| app.lock());
-    on_key("ctrl+k", move |_| app.go(Page::Find));
+    on_key("ctrl+k", move |_| {
+        if app
+            .status
+            .with_untracked(|s| s.unlocked && s.view.is_some())
+        {
+            app.go(Page::Find);
+        }
+    });
+    on_key("ctrl+n", move |_| {
+        if app
+            .status
+            .with_untracked(|s| s.unlocked && s.view.is_some())
+        {
+            app.go(Page::Compose);
+        }
+    });
     on_key("escape", move |_| {
         app.back();
     });
@@ -610,7 +701,7 @@ fn surface_on(bus: &'static Bus, slot: u8) -> impl IntoElement {
     let obscured = computed(move || {
         cfg!(any(target_os = "ios", target_os = "android")) && lifecycle() != Lifecycle::Active
     });
-    let surface = view().flex_1().bg(move || palette().base).p_safe_area();
+    let surface = view().flex_1().bg(move || palette().field).p_safe_area();
     #[cfg(any(target_os = "ios", target_os = "android"))]
     let surface = surface.pb(|| px(safe_area().bottom.0.max(keyboard_height().0)));
     surface.child(dynamic(move || {
@@ -628,6 +719,22 @@ fn surface_on(bus: &'static Bus, slot: u8) -> impl IntoElement {
     }))
 }
 fn unlock(a: Ui, exists: bool) -> View {
+    let submit = move || {
+        let pass = Zeroizing::new(a.pin.get_untracked());
+        if !exists && *pass != a.confirm.get_untracked() {
+            a.alert
+                .set(a.t("两次密码不一致", "Passwords differ").into());
+            return;
+        }
+        if a.bus.snapshot().busy {
+            return;
+        }
+        #[cfg(target_os = "ios")]
+        dismiss_keyboard();
+        a.send(Event::Unlock(pass));
+        a.pin.set(String::new());
+        a.confirm.set(String::new());
+    };
     let mut panel = view().w_full().max_w(px(400.)).gap_3().p_5();
     panel = panel
         .child(brand())
@@ -647,31 +754,22 @@ fn unlock(a: Ui, exists: bool) -> View {
                 "Use at least 10 characters. Save it safely. This app never unlocks automatically.",
             )
         }))
-        .child(field(a, a.pin, a.t("主密码", "Master password"), true));
+        .child(form_field(
+            a,
+            a.pin,
+            a.t("主密码", "Master password"),
+            true,
+            exists.then_some(submit),
+        ));
     if !exists {
-        panel = panel.child(field(
+        panel = panel.child(form_field(
             a,
             a.confirm,
             a.t("再次输入主密码", "Repeat password"),
             true,
+            Some(submit),
         ));
     }
-    let submit = move || {
-        let pass = Zeroizing::new(a.pin.get_untracked());
-        if !exists && *pass != a.confirm.get_untracked() {
-            a.alert
-                .set(a.t("两次密码不一致", "Passwords differ").into());
-            return;
-        }
-        if a.bus.snapshot().busy {
-            return;
-        }
-        #[cfg(target_os = "ios")]
-        dismiss_keyboard();
-        a.send(Event::Unlock(pass));
-        a.pin.set(String::new());
-        a.confirm.set(String::new());
-    };
     panel = panel
         .child(button(
             if exists {
@@ -693,27 +791,27 @@ fn unlock(a: Ui, exists: bool) -> View {
     )
 }
 fn notice(a: Ui) -> View {
+    let state = computed(move || a.status.with(|s| (s.state, s.busy)));
     view().child(dynamic(move || {
-        let s = a.status.get();
-        let hint = a.alert.get();
-        if !hint.is_empty() {
-            return help(hint).text_color(palette().danger);
-        }
-        help(if s.busy {
-            a.t("正在处理…", "Working…").into()
+        let (message, busy) = state.get();
+        let alert = a.alert.get();
+        let p = palette();
+        let (text, ink, symbol) = if !alert.is_empty() {
+            (alert, p.danger, Icon::Alert)
+        } else if busy {
+            (a.t("正在处理…", "Working…").into(), p.soft, Icon::Clock)
+        } else if message.is_empty() {
+            return view();
         } else {
-            let parts = s.state.split_once(" · ");
-            parts.map_or_else(
-                || s.state.into(),
-                |(zh, en)| {
-                    if a.zh.get() {
-                        zh.to_owned()
-                    } else {
-                        en.to_owned()
-                    }
-                },
-            )
-        })
+            let text = message
+                .split_once(" · ")
+                .map_or(message, |(zh, en)| if a.zh.get() { zh } else { en });
+            (text.to_owned(), p.soft, Icon::Info)
+        };
+        row()
+            .items_start()
+            .child(icon(symbol, 16., ink))
+            .child(help(text).text_color(ink).flex_1())
     }))
 }
 fn frame(a: Ui) -> View {
@@ -734,11 +832,12 @@ fn frame(a: Ui) -> View {
     if compact {
         let root = view().flex_1().child(main);
         if (page == Page::Workspace && !a.selected.get().is_empty())
-            || matches!(page, Page::Compose | Page::Pair | Page::Plans)
+            || matches!(page, Page::Compose | Page::Pair | Page::Plans | Page::Find)
+            || page == Page::Manage && !a.nav.section.get().root()
         {
             root
         } else {
-            root.child(navigation(a, true))
+            root.child(navigation_bar(a))
         }
     } else {
         let mut root = view().flex_1().flex_row();
@@ -747,27 +846,45 @@ fn frame(a: Ui) -> View {
                 view()
                     .w(px(a.side.get()))
                     .flex_shrink_0()
-                    .border_r_1()
-                    .border_color(palette().line)
+                    .bg(palette().base)
+                    .px_3()
+                    .pb_3()
+                    .pt_3()
+                    .gap_2()
                     .child(
-                        view()
-                            .px_3()
-                            .pt_3()
-                            .pb_2()
-                            .flex_row()
-                            .items_center()
-                            .justify_between()
-                            .child(brand())
-                            .child(
-                                link(a.t("收起", "Hide"), move || a.collapsed.set(true))
-                                    .test_id("hide-sidebar"),
-                            ),
+                        row().justify_between().pl_2().child(brand()).child(
+                            tool(Icon::Collapse, a.t("收起侧栏", "Hide"), move || {
+                                a.collapsed.set(true)
+                            })
+                            .bg(palette().base)
+                            .test_id("hide-sidebar"),
+                        ),
                     )
-                    .child(navigation(a, false))
                     .child(workspace::sidebar(a))
-                    .child(view().p_3().child(link(a.t("设置", "Settings"), move || {
-                        a.go(Page::Settings)
-                    }))),
+                    .child(hairline())
+                    .child(nav(
+                        Icon::Network,
+                        a.t("连接与设备", "Manage"),
+                        page == Page::Manage,
+                        move || a.go(Page::Manage),
+                    ))
+                    .child(
+                        row()
+                            .child(
+                                nav(
+                                    Icon::Settings,
+                                    a.t("设置", "Settings"),
+                                    page == Page::Settings,
+                                    move || a.go(Page::Settings),
+                                )
+                                .flex_1(),
+                            )
+                            .child(tool(
+                                Icon::Lock,
+                                a.t("锁定全部窗口", "Lock all windows"),
+                                move || a.lock(),
+                            )),
+                    ),
             );
             #[cfg(windows)]
             {
@@ -777,37 +894,65 @@ fn frame(a: Ui) -> View {
         #[cfg(windows)]
         let main = view()
             .flex_1()
+            .min_w(px(0.))
             .child(dynamic(move || desktop::strip(a)))
             .child(main);
         root.child(main)
     }
 }
-fn navigation(a: Ui, mobile: bool) -> View {
+fn navigation_bar(a: Ui) -> View {
     let p = palette();
-    let items = if mobile {
-        vec![
-            (Page::Workspace, a.t("工作区", "Work")),
-            (Page::Inbox, a.t("收件箱", "Inbox")),
-            (Page::Manage, a.t("管理", "Manage")),
-            (Page::Settings, a.t("我的", "Me")),
-        ]
-    } else {
-        vec![
-            (Page::Workspace, a.t("工作区", "Workspace")),
-            (Page::Manage, a.t("管理", "Manage")),
-        ]
-    };
-    let mut row = view().flex_row().px_2().py_2().gap_1().border_color(p.line);
-    if mobile {
-        row = row.border_t_1();
-    }
-    for (target, label) in items {
-        let selected = a.page.get() == target;
-        row = row.child(
-            view()
-                .flex_1()
-                .child(tab(label, selected, move || a.go(target))),
+    let mut strip = view()
+        .flex_row()
+        .px_1()
+        .pb_1()
+        .border_t_1()
+        .border_color(p.line)
+        .bg(p.field)
+        .role(AccessibilityRole::Tablist)
+        .label(a.t("主导航", "Navigation"));
+    for (dest, symbol, label) in [
+        (Page::Workspace, Icon::Workspace, a.t("工作区", "Work")),
+        (Page::Inbox, Icon::Inbox, a.t("收件箱", "Inbox")),
+        (Page::Manage, Icon::Network, a.t("设备", "Devices")),
+        (Page::Settings, Icon::Settings, a.t("我的", "Me")),
+    ] {
+        let active = a.page.get() == dest;
+        let color = if active { p.accent } else { p.soft };
+        strip = strip.child(
+            interactive(label, active, move || {
+                if dest == Page::Workspace {
+                    a.home()
+                } else {
+                    a.go(dest)
+                }
+            })
+            .role(AccessibilityRole::Tab)
+            .flex_1()
+            .items_center()
+            .gap_1()
+            .min_h(px(60.))
+            .child(view().w(px(38.)).h(px(3.)).rounded(px(2.)).bg(if active {
+                p.accent
+            } else {
+                p.field
+            }))
+            .child(dynamic(move || {
+                let mut cell = row().gap_1().child(icon(symbol, 21., color));
+                if dest == Page::Inbox {
+                    let count = a.status.with(|s| s.count());
+                    if count > 0 {
+                        cell = cell.child(counter(count));
+                    }
+                }
+                cell
+            }))
+            .child(small(label).text_color(color).font_weight(if active {
+                FontWeight::BOLD
+            } else {
+                FontWeight::MEDIUM
+            })),
         );
     }
-    row
+    strip
 }

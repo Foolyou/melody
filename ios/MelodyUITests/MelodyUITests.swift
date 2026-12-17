@@ -23,7 +23,7 @@ final class MelodyUITests: XCTestCase {
             "Check password": "vault",
             "Working…": "busy",
             "Join workspace": "setup",
-            "Request access": "pair",
+            "Review invitation": "pair",
             "Create and continue": "create",
             "Unlock": "unlock",
         ]
@@ -93,7 +93,7 @@ final class MelodyUITests: XCTestCase {
     }
 
     private func expectEmptyInvitation(file: StaticString = #filePath, line: UInt = #line) {
-        XCTAssertTrue(button("Request access").waitForExistence(timeout: 10), file: file, line: line)
+        XCTAssertTrue(button("Review invitation").waitForExistence(timeout: 10), file: file, line: line)
         let field = secure("Single-use invitation")
         XCTAssertTrue(field.exists, file: file, line: line)
         let value = field.value as? String ?? ""
@@ -115,12 +115,12 @@ final class MelodyUITests: XCTestCase {
         XCUIDevice.shared.press(.home)
         XCTAssertTrue(app.wait(for: .runningBackground, timeout: 8) || app.state == .runningBackgroundSuspended)
         app.activate()
-        XCTAssertTrue(button("Request access").waitForExistence(timeout: 10))
+        XCTAssertTrue(button("Review invitation").waitForExistence(timeout: 10))
         let invitation = secure("Single-use invitation")
         XCTAssertTrue(invitation.waitForExistence(timeout: 8))
         _ = checkLength(7, of: invitation)
-        press("Request access")
-        expect("Invitation expired")
+        press("Review invitation")
+        expect("Invalid invitation")
         press("Back")
         press("Join workspace")
         expectEmptyInvitation()
@@ -129,7 +129,7 @@ final class MelodyUITests: XCTestCase {
         app.launchArguments.append("-VerifyMelodyTestVault")
         app.launch()
         XCTAssertTrue(button("Unlock").waitForExistence(timeout: 10))
-        XCTAssertFalse(button("Request access").exists)
+        XCTAssertFalse(button("Review invitation").exists)
         XCTAssertFalse(secure("Single-use invitation").exists)
         enter(String(passphrase.dropLast()), in: "Master password")
         press("Unlock")

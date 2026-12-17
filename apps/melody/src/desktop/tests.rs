@@ -46,9 +46,11 @@ fn screen_data() -> Snapshot {
     first.spaces = vec![bus::Space {
         id: v.id.clone(),
         label: "Studio".into(),
+        connection: Default::default(),
         trusted: true,
         verified: true,
         waiting: vec![],
+        recent: vec![],
         requests: 0,
         projects: BTreeMap::from([(project, "Rehearsal".into())]),
         titles: v
@@ -255,8 +257,9 @@ fn owner_resource_change_requires_confirmation_and_discards_unsubmitted_edits() 
 {
     let mut app = workspace()?;
     app.press("Manage")?;
+    app.wait_for("Workspaces")?;
+    app.press("label:Studio · Manager details")?;
     app.wait_for("Configure resources")?;
-    app.scroll("Connection", px(320.))?;
     app.press("Configure resources")?;
     app.wait_for("codex  ·  Enabled")?;
     app.press("codex  ·  Enabled")?;
@@ -500,5 +503,251 @@ fn context_copy_keeps_the_selected_message_during_streaming() -> Result<(), Stri
     app.choose_menu_item("Copy message")?;
     assert_eq!(app.screen().clipboard(), Some("Alto 第 198 段"));
     assert!(app.screen().in_selectable_view("Reply segment 10")?);
+    Ok(())
+}
+
+#[component]
+fn MultiWorkspace() -> impl IntoElement {
+    use melody_engine::domain::State;
+    let mut first = screen_data();
+    let mut second = screen_data();
+    let sid;
+    let other;
+    {
+        let v = Arc::make_mut(second.view.as_mut().unwrap());
+        v.name = "Remote".into();
+        let s = v.sessions.values_mut().find(|s| s.title == "Alto").unwrap();
+        s.turn = Some("sample".into());
+        s.messages.clear();
+        s.decide(
+            "sample",
+            "test playback".into(),
+            "Review command".into(),
+            v.epoch,
+            now(),
+        )
+        .unwrap();
+        sid = s.id.clone();
+        let space = &mut second.spaces[0];
+        space.label = v.name.clone();
+        space.waiting.push(bus::Waiting {
+            id: s.id.clone(),
+            title: s.title.clone(),
+            node: "Station".into(),
+            project: "Rehearsal".into(),
+            state: State::Approval,
+            updated: now(),
+            excerpt: "Review command".into(),
+        });
+        other = second.view.take().unwrap();
+    }
+    first.spaces.extend(second.spaces);
+    let v = Arc::make_mut(first.view.as_mut().unwrap());
+    v.nodes
+        .values_mut()
+        .next()
+        .unwrap()
+        .capabilities
+        .insert("project:open".into());
+    first.pending.push(melody_engine::link::Candidate {
+        id: melody_engine::domain::id(),
+        request: melody_engine::domain::id(),
+        name: "Guest".into(),
+        expires: now() + 240,
+    });
+    first.search = Some((
+        checksum(b"Alto"),
+        vec![Destination::session(&other.id, &sid)],
+    ));
+    for space in &mut first.spaces {
+        space.connection.server = "example.invalid:443".into();
+        space.connection.fingerprint = space.label.clone();
+    }
+    let bus = Bus::preview(first);
+    managed(
+        app_window()
+            .id("main")
+            .title("Melody")
+            .default_size(size(px(1260.), px(800.)))
+            .content(move || {
+                let other = other.clone();
+                on_key("ctrl+r", move |_| {
+                    bus.preview_update(|state| {
+                        state.view = Some(other.clone());
+                        state.pending.clear();
+                    })
+                });
+                on_key("ctrl+t", move |_| {
+                    bus.preview_update(|state| {
+                        let v = Arc::make_mut(state.view.as_mut().unwrap());
+                        let session = v.sessions.values_mut().find(|s| s.title == "Alto").unwrap();
+                        if let Some(ap) = session.approval.take() {
+                            session.add(
+                                Author::System,
+                                format!("Denied · {}", ap.action),
+                                "remote-client",
+                                now(),
+                            );
+                            session.state = State::Unconfirmed;
+                        }
+                        state.spaces[1].waiting.clear();
+                    })
+                });
+                on_key("ctrl+e", move |_| {
+                    bus.preview_update(|state| {
+                        let v = Arc::make_mut(state.view.as_mut().unwrap());
+                        v.epoch += 1;
+                        for s in v.sessions.values_mut() {
+                            if let Some(ap) = &mut s.approval {
+                                ap.expires = now();
+                            }
+                        }
+                    })
+                });
+                on_key("ctrl+u", move |_| {
+                    bus.preview_update(|state| {
+                        if let Some(ap) = state
+                            .view
+                            .as_ref()
+                            .unwrap()
+                            .sessions
+                            .values()
+                            .find_map(|s| s.approval.as_ref())
+                        {
+                            state
+                                .decisions
+                                .insert(ap.id.clone(), bus::DecisionState::Unknown);
+                        }
+                    })
+                });
+                surface_on(bus, 0)
+            }),
+    )
+}
+
+fn multi() -> Result<Headless, String> {
+    let mut config = EngineConfig::new(Root::of::<MultiWorkspace>());
+    config.viewport = size(px(1260.), px(800.));
+    config.environment.os = Os::Windows;
+    config.environment.idiom = Idiom::Desktop;
+    let mut app = Headless::start(config).map_err(|e| e.to_string())?;
+    app.wait_for("Rehearsal")?;
+    Ok(app)
+}
+
+fn review_waiting(app: &mut Headless) -> Result<(), String> {
+    app.press("label:Inbox 1")?;
+    app.wait_for("Approvals")?;
+    app.press("label:Approvals")?;
+    app.press("label:Remote · Rehearsal · Alto · Approval")?;
+    app.press_key("ctrl+r")?;
+    app.wait_for("id:allow-once")?;
+    app.press("id:allow-once")?;
+    app.wait_for("id:confirm-decision")
+}
+
+#[test]
+fn global_review_returns_to_filter_and_closes_on_another_devices_verdict() -> Result<(), String> {
+    let mut app = multi()?;
+    review_waiting(&mut app)?;
+    app.press("Cancel")?;
+    app.wait_for_gone("id:confirm-decision", Duration::from_secs(1))?;
+    app.press("id:deny-once")?;
+    app.wait_for("Confirm denial")?;
+    app.press_key("ctrl+t")?;
+    app.wait_for("Denied on another device")?;
+    app.wait_for("Awaiting execution status")?;
+    app.wait_for_gone("id:confirm-decision", Duration::from_secs(1))?;
+    app.press("id:back-origin")?;
+    app.wait_for("No matching requests")?;
+    assert!(app.screen().selected("label:Approvals")?);
+    Ok(())
+}
+
+#[test]
+fn expiry_and_uncertain_delivery_remove_the_confirmation_action() -> Result<(), String> {
+    for (change, notice) in [
+        (
+            "ctrl+e",
+            "This request is no longer valid. Wait for a new request.",
+        ),
+        ("ctrl+u", "Check receipt"),
+    ] {
+        let mut app = multi()?;
+        review_waiting(&mut app)?;
+        app.press_key(change)?;
+        app.wait_for(notice)?;
+        app.wait_for_gone("id:confirm-decision", Duration::from_secs(1))?;
+        app.wait_for_gone("id:allow-once", Duration::from_secs(1))?;
+    }
+    Ok(())
+}
+
+#[test]
+fn search_keeps_query_on_return_and_lock_hides_it() -> Result<(), String> {
+    let mut app = multi()?;
+    app.press_key("ctrl+k")?;
+    app.wait_for("id:global-search")?;
+    app.type_text("id:global-search", "Alto")?;
+    app.wait_for("label:Remote · Alto")?;
+    app.press("label:Remote · Alto")?;
+    app.press_key("ctrl+r")?;
+    app.wait_for("id:back-origin")?;
+    app.press("id:back-origin")?;
+    app.wait_for("id:global-search")?;
+    assert_eq!(app.screen().input_text("id:global-search")?, Some("Alto"));
+    app.press_key("ctrl+l")?;
+    app.wait_for("Unlock")?;
+    app.wait_for_gone("id:global-search", Duration::from_secs(1))?;
+    Ok(())
+}
+
+#[test]
+fn inspect_without_switching_and_start_with_a_narrow_grant() -> Result<(), String> {
+    let mut app = multi()?;
+    app.press("Manage")?;
+    app.wait_for("Multiple identities recorded at this address. Review each fingerprint.")?;
+    app.press("label:Remote · Manager details")?;
+    app.wait_for("Switch workspace")?;
+    app.press("id:settings-back")?;
+    app.press("label:Devices")?;
+    app.wait_for("Matched · choose access")?;
+    app.press("Matched · choose access")?;
+    app.wait_for("Choose a project and a Manager.")?;
+    assert!(app.screen().selected("label:Read only")?);
+    assert!(app.screen().selected("label:1 day")?);
+    app.wait_for_gone("Review grant", Duration::from_secs(1))?;
+    app.press("label:Rehearsal · Excluded")?;
+    app.wait_for("Review grant")?;
+    app.press("Review grant")?;
+    app.wait_for("Grant access")?;
+    app.press("Edit access")?;
+    app.wait_for_gone("Grant access", Duration::from_secs(1))?;
+    Ok(())
+}
+
+#[test]
+fn folder_review_rechecks_the_workspace_when_access_changes() -> Result<(), String> {
+    let mut app = multi()?;
+    app.press("label:New session · Rehearsal")?;
+    app.wait_for("label:Folder")?;
+    app.press("label:Folder")?;
+    app.type_text("label:Project and first session name", "Test folder")?;
+    app.type_text("label:Absolute folder path on target", r"F:\Example\Demo")?;
+    app.press("Review folder")?;
+    app.wait_for("Authorize and create")?;
+    app.press("Edit")?;
+    app.wait_for("Review folder")?;
+    assert_eq!(
+        app.screen()
+            .input_text("label:Project and first session name")?,
+        Some("Test folder")
+    );
+    app.press("Review folder")?;
+    app.wait_for("Authorize and create")?;
+    app.press_key("ctrl+e")?;
+    app.wait(Duration::from_millis(50))?;
+    app.press("Authorize and create")?;
+    app.wait_for("Target or access changed. Review folder again.")?;
     Ok(())
 }

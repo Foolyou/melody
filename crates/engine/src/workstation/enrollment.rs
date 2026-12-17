@@ -167,6 +167,23 @@ impl PreparedEnrollment {
 }
 
 impl Instance {
+    fn read_server(address: &str, endpoint: &str) -> Result<Endpoint> {
+        ensure!(endpoint.len() <= 16384, "invalid server material");
+        let server: Endpoint = serde_json::from_str(endpoint).context("invalid server material")?;
+        server.validate()?;
+        ensure!(server.address == address.trim(), "server address mismatch");
+        ensure!(
+            crate::transport::un64(&server.certificate)?.len() >= 32,
+            "invalid server material"
+        );
+        Ok(server)
+    }
+    pub fn server_fingerprint(address: &str, endpoint: &str) -> Result<String> {
+        let server = Self::read_server(address, endpoint)?;
+        Ok(crate::transport::digest(crate::transport::un64(
+            &server.certificate,
+        )?))
+    }
     pub fn manual_enrollment(
         &self,
         sdk: &Sdk,
@@ -178,8 +195,7 @@ impl Instance {
             endpoint.len() <= 16384 && manager.len() <= 65536,
             "invalid enrollment"
         );
-        let server: Endpoint = serde_json::from_str(endpoint).context("invalid server material")?;
-        ensure!(server.address == address.trim(), "server address mismatch");
+        let server = Self::read_server(address, endpoint)?;
         let link = serde_json::from_str(manager).context("invalid manager link")?;
         PreparedEnrollment::review(
             self,
@@ -201,7 +217,7 @@ impl Instance {
         let name: Vec<_> = pipe_name(&id).ok()?.encode_utf16().chain([0]).collect();
         (args.next().is_none() && unsafe { WaitNamedPipeW(name.as_ptr(), 1) } != 0).then_some(id)
     }
-    pub async fn review_enrollment(&self, sdk: &Sdk, id: &str) -> Result<PreparedEnrollment> {
+    pub async fn review_enrollment(&self, sdk: &mut Sdk, id: &str) -> Result<PreparedEnrollment> {
         let mut pipe = ClientOptions::new().open(pipe_name(id)?)?;
         crate::pipe::verify_owner(&pipe)?;
         let mut bytes = Zeroizing::new(Vec::new());
