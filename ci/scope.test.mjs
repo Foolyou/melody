@@ -243,6 +243,25 @@ test('compiler caches are separate by ABI, profile, toolchain, scripts and depen
     }
   }
   assert.equal(key('windows_crypto'),key('windows_crypto',tree+row('scripts/test-windows.ps1')))
+  assert.equal(key('windows_package'),key('windows_package',tree+row('scripts/test-windows.ps1')))
+  assert.equal(key('windows'),key('windows',tree+row('scripts/package-windows.ps1')))
+  assert.notEqual(key('windows_package'),key('windows_package',tree+row('scripts/package-windows.ps1')))
+  assert.notEqual(key('windows'),key('windows',tree+row('scripts/test-windows.ps1')))
+  for (const id of ['windows','windows_package','windows_crypto']) {
+    assert.notEqual(key(id),key(id,tree+row('.github/actions/windows-dependencies/action.yml')))
+  }
+  for (const id of android) {
+    for (const path of ['scripts/test-android.ps1','scripts/check-android.ps1']) {
+      const changed = tree+row(path)
+      assert.equal(key(id),key(id,changed))
+      assert.equal(key(id+'_crypto'),key(id+'_crypto',changed))
+      assert.notEqual(keys[id],inputKeys(changed,base,3)[id])
+    }
+    assert.equal(key(id+'_crypto'),key(id+'_crypto',tree+row('scripts/package-android.ps1')))
+    assert.notEqual(key(id),key(id,tree+row('scripts/package-android.ps1')))
+    assert.notEqual(key(id+'_crypto'),key(id+'_crypto',tree+row('scripts/build-crypto-android.sh')))
+    assert.notEqual(key(id+'_crypto'),key(id+'_crypto',tree+row('scripts/install-ndk-android.sh')))
+  }
   assert.equal(key('core'),key('core',tree+row('.github/actions/android/action.yml')))
   assert.notEqual(key('android_x86'),key('android_x86',tree+row('.github/actions/android/action.yml')))
   assert.notEqual(key('windows_crypto'),key('windows_crypto',tree+row('scripts/build-crypto-windows.ps1')))

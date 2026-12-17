@@ -39,9 +39,15 @@ export function cacheKey(lane, tree, environment) {
   const files = tree.split('\0').filter(row => {
     const file = row.split('\t')[1] ?? ''
     if (/(?:^|\/)Cargo\.toml$|^(?:Cargo\.lock|rust-toolchain\.toml|\.cargo\/|ci\/cache\.mjs|\.github\/actions\/build-cache\/)/.test(file)) return true
-    if (lane.startsWith('android')) return /^(?:packaging\/android\/|scripts\/.*-android\.|\.github\/actions\/android\/)/.test(file)
-    if (lane === 'windows_crypto') return file === 'scripts/build-crypto-windows.ps1' || file.startsWith('.github/actions/windows-dependencies/')
-    if (lane.startsWith('windows')) return /^scripts\/(?:build-crypto|package|test)-windows\.ps1$/.test(file)
+    if (lane.startsWith('android')) {
+      if (/^(?:packaging\/android\/runner\.lock$|scripts\/(?:build-crypto|install-ndk)-android\.|\.github\/actions\/android\/)/.test(file)) return true
+      return !lane.endsWith('_crypto') && (file.startsWith('packaging/android/') || file === 'scripts/package-android.ps1')
+    }
+    if (lane.startsWith('windows')) {
+      if (file === 'scripts/build-crypto-windows.ps1' || file.startsWith('.github/actions/windows-dependencies/')) return true
+      if (lane === 'windows') return file === 'scripts/test-windows.ps1'
+      return lane === 'windows_package' && file === 'scripts/package-windows.ps1'
+    }
     if (apple[lane]) return /^(?:ios\/BuildScripts\/client\.sh|ios\/Melody\.xcodeproj\/project\.pbxproj)$/.test(file)
     return false
   })
