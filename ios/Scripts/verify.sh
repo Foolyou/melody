@@ -10,6 +10,7 @@ else
     sandbox="$(mktemp -d "${RUNNER_TEMP:-${TMPDIR:-/tmp}}/melody-XXXXXX")"
 fi
 udid=""
+readonly EX_TEMPFAIL=75
 discard_phone() {
     if [[ -n "$udid" ]]; then
         xcrun simctl shutdown "$udid" >/dev/null 2>&1 || true
@@ -48,13 +49,15 @@ PY
 }
 
 run_xcode() {
-    local log="$sandbox/build.log" started="$SECONDS"
+    local log="$sandbox/build.log" started="$SECONDS" diagnostic=0
+    local results="${bundle:-$sandbox/build}.json"
     if ! xcodebuild -project ios/Melody.xcodeproj -scheme Melody -hideShellScriptEnvironment "$@" 2>&1 |
         python3 ios/Scripts/progress.py "$log"; then
         if [[ -n "${bundle:-}" && -d "$bundle" ]]; then
-            xcrun xcresulttool get test-results summary --path "$bundle" >"$sandbox/results.json" 2>/dev/null || true
+            xcrun xcresulttool get test-results summary --path "$bundle" >"$results" 2>/dev/null || : >"$results"
         fi
-        python3 ios/Scripts/report.py "$log" "$sandbox/results.json"
+        python3 ios/Scripts/report.py "$log" "$results" || diagnostic=$?
+        if [[ "$1" == test-without-building && "$diagnostic" == "$EX_TEMPFAIL" ]]; then return "$EX_TEMPFAIL"; fi
         if [[ "$1" == test-without-building ]]; then probe_storage || true; fi
         return 1
     fi
@@ -79,22 +82,28 @@ test_simulator() {
     echo "Using $runtime"
     for attempt in 1 2; do
         echo "Booting isolated iPhone Simulator, attempt $attempt"
-        if boot_phone; then break; fi
+        if boot_phone; then
+            if ! xcrun simctl privacy "$udid" deny camera app.melody.ios >/dev/null 2>&1; then
+                echo "Camera denial unavailable. Checking the simulator fallback."
+            fi
+            bundle="$sandbox/Test-$1-$attempt.xcresult"
+            if run_xcode test-without-building -configuration Debug -destination "platform=iOS Simulator,id=$udid" \
+                -test-timeouts-enabled YES -default-test-execution-time-allowance 240 \
+                -derivedDataPath "$sandbox/Simulator" -enableCodeCoverage NO -parallel-testing-enabled NO \
+                -resultBundlePath "$bundle" -testLanguage en -testRegion US; then
+                xcrun xcresulttool get test-results summary --path "$bundle" | python3 -B ios/ci_scripts/test_results.py
+                probe_storage
+                discard_phone
+                return 0
+            elif [[ "$?" != "$EX_TEMPFAIL" ]]; then
+                return 1
+            fi
+            echo "XCTest timed out initializing accessibility before any test ran"
+        fi
         discard_phone
-        if [[ "$attempt" == 2 ]]; then echo "Simulator boot failed twice" >&2; return 1; fi
+        if [[ "$attempt" == 2 ]]; then echo "Simulator setup failed twice" >&2; return 1; fi
         echo "Retrying simulator setup with the same test build"
     done
-    if ! xcrun simctl privacy "$udid" deny camera app.melody.ios >/dev/null 2>&1; then
-        echo "Camera denial unavailable. Checking the simulator fallback."
-    fi
-    bundle="$sandbox/Test-$1.xcresult"
-    run_xcode test-without-building -configuration Debug -destination "platform=iOS Simulator,id=$udid" \
-        -test-timeouts-enabled YES -default-test-execution-time-allowance 240 \
-        -derivedDataPath "$sandbox/Simulator" -enableCodeCoverage NO -parallel-testing-enabled NO \
-        -resultBundlePath "$bundle" -testLanguage en -testRegion US
-    xcrun xcresulttool get test-results summary --path "$bundle" | python3 -B ios/ci_scripts/test_results.py
-    probe_storage
-    discard_phone
 }
 
 xcodebuild -version

@@ -32,7 +32,7 @@ bash ios/Scripts/verify.sh simulator
 bash ios/Scripts/verify.sh device
 ```
 
-- [GitHub Actions](../.github/workflows/verify.yml) 核验同一提交的 Apple 测试记录。预计有 Apple 测试时，首次查询后最多再等四次，每次间隔 20 秒。已启动的测试最多轮询 12 分钟，查询请求另计。未获得可信结果时由 GitHub 在 Intel Mac 上创建独立模拟器，测试后删除。Apple 明确报告失败时本轮直接失败。模拟器先编译，再对同一产物执行测试。运行 `bash ios/Scripts/verify.sh simulator 2` 可编译一次、在两台干净的模拟器上先后跑两次。仅创建或启动模拟器失败时自动重试一次，断言失败直接报错。设备检查生成临时的未签名 arm64 归档，核对平台、隐私清单、权限说明和资源。两项分别记录，不保存签名凭据和可安装包。
+- [GitHub Actions](../.github/workflows/verify.yml) 核验同一提交的 Apple 测试记录。预计有 Apple 测试时，首次查询后最多再等四次，每次间隔 20 秒。已启动的测试最多轮询 12 分钟，查询请求另计。未获得可信结果时由 GitHub 在 Intel Mac 上创建独立模拟器，测试后删除。Apple 明确报告失败时本轮直接失败。模拟器先编译，再对同一产物执行测试。运行 `bash ios/Scripts/verify.sh simulator 2` 可编译一次、在两台干净的模拟器上先后跑两次。模拟器创建、启动或 XCTest 在用例开始前等待系统无障碍服务超时时，最多重新创建一次。后者要求明确的初始化诊断和零用例报告。断言失败、用例已开始、缺少有效结果或存储异常时直接报错。设备检查生成临时的未签名 arm64 归档，核对平台、隐私清单、权限说明和资源。两项分别记录，不保存签名凭据和可安装包。
 - Xcode Cloud 使用已关联的产品标识和托管签名。[检出后脚本](../ios/ci_scripts/ci_post_clone.sh) 仅在云构建中设置标识并校验 Rust 安装程序。`iPhone · Rust UI Tests` 的分支与文件条件由 Xcode Cloud 独立管理，见 [#45](https://github.com/Foolyou/melody/issues/45)。可手动指定分支运行。此工作流没有后续分发操作。`iPhone · Rust Internal` 保留手动启动，先核对分支和提交，再核对 TestFlight 构建号及测试组。根据实际加密实现处理出口合规。
 - 两条测试路径都核对 XCTest 结果，要求实际通过至少一项且无失败和跳过。界面测试在重启时通过仅限 Debug 模拟器的检查确认保险库头和数据库存在，且数据库没有明文 SQLite 文件头。GitHub 模拟器还从应用容器外部独立核对。该抽查只验证文件头特征。测试脚本的故障演练无需 Xcode，不能替代真实模拟器。
 - 真机记录安装版本、首次启动、输入恢复、锁定、相机、配对、授权与撤权。Wi-Fi、蜂窝、系统读屏分别记录实测情况。USB 用于设备操作与观察，业务流量走手机的实际网络。公开记录只保留脱敏结果。

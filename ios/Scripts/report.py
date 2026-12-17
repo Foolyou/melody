@@ -1,4 +1,5 @@
 import json
+import os
 import pathlib
 import re
 import sys
@@ -28,3 +29,12 @@ if len(sys.argv) == 3:
         for failure in results.get("testFailures", []):
             for name, number in re.findall(r"(MelodyUITests.swift):(\d+)", str(failure)):
                 print("UI test location", name, number)
+        counts = [results.get(k) for k in ("totalTestCount", "passedTests", "failedTests", "skippedTests")]
+        if (
+            all(type(value) is int and value == 0 for value in counts)
+            and not results.get("testFailures") and not results.get("expectedFailures")
+            and 'XCTDaemonErrorDomain Code=18 "Timed out waiting for AX loaded notification"' in log
+            and "failed to initialize for ui testing" in log.lower()
+            and not re.search(r"\btest (?:case|suite)\b|assertion|\.swift:\d+|fatal error", log, re.I)
+        ):
+            sys.exit(os.EX_TEMPFAIL)
