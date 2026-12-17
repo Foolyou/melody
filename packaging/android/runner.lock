@@ -2812,6 +2812,7 @@ name = "melody-app"
 version = "0.1.0"
 dependencies = [
  "anyhow",
+ "find-msvc-tools",
  "jni 0.21.1",
  "melody-engine",
  "ndk-context",

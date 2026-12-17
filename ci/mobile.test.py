@@ -2,6 +2,7 @@ import asyncio
 import os
 import runpy
 import sys
+import tomllib
 import unittest
 from pathlib import Path
 from unittest.mock import patch
@@ -12,6 +13,23 @@ Failed = bench["CheckFailed"]
 package = bench["PACKAGE"]
 installed = "/data/app/fixture/base.apk"
 digest = "a" * 64
+
+
+class RunnerChecks(unittest.TestCase):
+    def test_runner_pins_the_apps_required_build_and_runtime_dependencies(self):
+        root = Path(__file__).resolve().parents[1]
+        manifest = tomllib.loads((root / "apps/melody/Cargo.toml").read_text(encoding="utf-8"))
+        lock = tomllib.loads((root / "packaging/android/runner.lock").read_text(encoding="utf-8"))
+        app, = (item for item in lock["package"] if item["name"] == manifest["package"]["name"])
+        pinned = {dep.split()[0] for dep in app["dependencies"]}
+        required = set()
+        for table in [manifest, *manifest.get("target", {}).values()]:
+            for group in ("dependencies", "build-dependencies"):
+                for name, specification in table.get(group, {}).items():
+                    options = specification if isinstance(specification, dict) else {}
+                    if not options.get("optional"):
+                        required.add(options.get("package", name))
+        self.assertFalse(required - pinned, f"Update packaging/android/runner.lock for {sorted(required - pinned)}")
 
 
 class DeviceChecks(unittest.TestCase):
