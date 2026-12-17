@@ -1058,11 +1058,7 @@ fn inbox(a: Ui, s: Arc<Snapshot>) -> View {
         for item in list.iter().filter(|i| match filter {
             Filter::Approval => i.state == State::Approval,
             Filter::Input => i.state == State::Input,
-            Filter::History => matches!(
-                i.state,
-                State::Complete | State::Stopped | State::Failed | State::Blocked
-            ),
-            Filter::All => true,
+            Filter::History | Filter::All => true,
         }) {
             rows.push((space, item));
         }
@@ -1209,22 +1205,6 @@ fn inbox(a: Ui, s: Arc<Snapshot>) -> View {
         .child(list)
         .child(notice(a))
 }
-fn decision_record(
-    m: &melody_engine::domain::Message,
-    book: &Book,
-    device: &str,
-) -> Option<(bool, bool)> {
-    if m.author != Author::System || m.device.is_empty() || book.nodes.contains_key(&m.device) {
-        return None;
-    }
-    let allowed = match m.body.split_once(" · ")?.0 {
-        "Approved once" => true,
-        "Denied" => false,
-        _ => return None,
-    };
-    Some((allowed, m.device == device))
-}
-
 pub(super) fn bubble(
     a: Ui,
     author: Author,
@@ -1356,6 +1336,7 @@ pub(super) fn conversation(a: Ui, id: &str, secondary: bool) -> View {
         let session = key.clone();
         let marker = computed(move || {
             let index = at.index();
+            let previous = index.checked_sub(1);
             a.status.with(|state| {
                 state.message(&session, index).map(|m| {
                     (
@@ -1363,17 +1344,20 @@ pub(super) fn conversation(a: Ui, id: &str, secondary: bool) -> View {
                         m.author.clone(),
                         m.seq == 0,
                         m.time,
+                        previous
+                            .and_then(|i| state.message(&session, i))
+                            .is_none_or(|before| m.time.saturating_sub(before.time) >= 900),
                         state
                             .view
                             .as_ref()
-                            .and_then(|v| decision_record(m, v, &state.device)),
+                            .and_then(|v| bus::decision_record(m, v, &state.device)),
                     )
                 })
             })
         });
         let session = key.clone();
         view().child(dynamic(move || {
-            let Some((message, author, live, when, verdict)) = marker.get() else {
+            let Some((message, author, live, when, separated, verdict)) = marker.get() else {
                 let s = a.status.get();
                 if s.message_count(&session) == 0
                     && s.view
@@ -1400,6 +1384,21 @@ pub(super) fn conversation(a: Ui, id: &str, secondary: bool) -> View {
                         .unwrap_or_default()
                 })
             });
+            let row = if separated && when > 0 && !live && !narrow_pane(a) {
+                view()
+                    .child(
+                        view().items_center().pt_5().pb_2().child(
+                            self::row()
+                                .gap_3()
+                                .child(hairline().w(px(58.)))
+                                .child(small(ago(a, when)))
+                                .child(hairline().w(px(58.))),
+                        ),
+                    )
+                    .child(row)
+            } else {
+                row
+            };
             #[cfg(windows)]
             let row = desktop::message_menu(a, row, session.clone(), copy_id);
             row
@@ -1587,13 +1586,15 @@ fn header(a: Ui, id: &str, secondary: bool) -> View {
         );
     }
     let mut header = view().child(line).child(hairline());
-    if !secondary && snap.receipts.iter().any(|r| r.receipt.object == id) {
+    if !secondary && s.approval.is_none() && snap.receipts.iter().any(|r| r.receipt.object == id) {
         header = header.child(
             row()
                 .px_3()
                 .flex_wrap()
                 .justify_between()
-                .child(small(a.t("已签收审批决定", "Decision acknowledged")))
+                .child(small(
+                    a.t("本会话有审批回执", "Decision receipts available"),
+                ))
                 .child(link(a.t("查看回执", "View receipts"), move || {
                     a.go(Page::Receipts)
                 })),
@@ -1603,6 +1604,15 @@ fn header(a: Ui, id: &str, secondary: bool) -> View {
         header = header.child(view().bg(p.base).px_3().py_1().child(connection(a, &snap)));
     }
     header
+}
+
+fn command_text(detail: String) -> Text {
+    let words = body(detail).text_size(px(15.));
+    #[cfg(windows)]
+    let words = words.font_family("Consolas");
+    #[cfg(target_os = "ios")]
+    let words = words.font_family("Menlo");
+    words
 }
 
 fn receipt_history(a: Ui) -> View {
@@ -1617,9 +1627,16 @@ fn receipt_history(a: Ui) -> View {
     }) else {
         return view();
     };
+    let space = snap.label(&v.id);
+    let node = &v.nodes[&s.node].name;
+    let label = if *node == space {
+        space
+    } else {
+        format!("{space} · {node}")
+    };
     let mut content=view().gap_3()
         .child(heading(s.title.clone()))
-        .child(help(format!("{} · {} · {}",snap.label(&v.id),v.projects[&s.project].name,v.nodes[&s.node].name)))
+        .child(help(format!("{label} · {}",v.projects[&s.project].name)))
         .child(help(a.t("回执只证明执行端已签收该次决定。执行结果请回原会话查看。本机加密保留最近 100 条审批回执，受历史期限和授权范围限制。","The receipt confirms the decision was received. Check the conversation for execution results. Up to 100 receipts are retained in the encrypted local cache, subject to access and retention.")));
     for record in snap.receipts.iter().filter(|r| r.receipt.object == key) {
         let receipt = &record.receipt;
@@ -1643,7 +1660,7 @@ fn receipt_history(a: Ui) -> View {
                     .rounded(px(9.))
                     .bg(palette().base)
                     .selectable(true)
-                    .child(body(approval.detail.clone())),
+                    .child(command_text(approval.detail.clone())),
             );
         for (label, value) in [
             (a.t("原请求编号", "Original request"), approval.id.clone()),
@@ -1674,6 +1691,52 @@ fn actionable(snapshot: &Snapshot, s: &Session) -> bool {
         })
 }
 
+fn submit_decision(a: Ui, space: &str, action: &Action) {
+    let Action::Decide {
+        session,
+        approval,
+        fingerprint,
+        allow,
+    } = action
+    else {
+        return;
+    };
+    if a.page.get_untracked() != Page::Workspace
+        || a.selected.get_untracked() != *session
+        || a.confirmation.get_untracked() != format!("decision:{fingerprint}:{allow}")
+    {
+        return;
+    }
+    let snapshot = a.frame();
+    let Some(v) = snapshot.view.as_ref().filter(|b| b.id == space) else {
+        return;
+    };
+    let valid = !snapshot.decisions.contains_key(approval)
+        && v.sessions
+            .get(session)
+            .filter(|s| actionable(&snapshot, s))
+            .and_then(|s| s.pending_approval(v.epoch, now()))
+            .is_some_and(|request| {
+                request.id == *approval && request.fingerprint() == *fingerprint
+            });
+    if !valid {
+        a.confirmation.set(String::new());
+        a.alert.set(
+            a.t(
+                "审批或权限已变化，请重新核对。",
+                "Request or access changed. Review again.",
+            )
+            .into(),
+        );
+        return;
+    }
+    if !allow {
+        a.append_draft(session, &a.note.get_untracked());
+    }
+    a.nav.expanded.set(false);
+    a.send(Event::Submit(action.clone()));
+}
+
 fn decision(a: Ui, sid: &str, secondary: bool, expired: bool) -> View {
     let snap = a.status.get();
     let Some(book) = &snap.view else {
@@ -1692,6 +1755,27 @@ fn decision(a: Ui, sid: &str, secondary: bool, expired: bool) -> View {
         let fingerprint = approval.fingerprint();
         let project = &book.projects[&s.project];
         let node = &book.nodes[&s.node];
+        let until = approval.expires;
+        let valid = s.pending_approval(book.epoch, now()).is_some();
+        let deadline = text(move || {
+            let remaining = until.saturating_sub(a.second.get());
+            if !valid || remaining == 0 {
+                return a.t("请求已失效", "Request expired").to_owned();
+            }
+            let mins = remaining / 60;
+            let secs = remaining % 60;
+            format!(
+                "{} · {}",
+                state_name(a, State::Approval),
+                if a.zh.get() {
+                    format!("剩余 {mins}:{secs:02}")
+                } else {
+                    format!("{mins}:{secs:02} left")
+                }
+            )
+        })
+        .text_size(px(13.))
+        .text_color(p.soft);
         let mut card = panel().border_color(p.edge).gap_3();
         let detail = view()
             .gap_2()
@@ -1709,7 +1793,7 @@ fn decision(a: Ui, sid: &str, secondary: bool, expired: bool) -> View {
                             .flex_1()
                             .min_w(px(0.))
                             .selectable(true)
-                            .child(body(approval.detail.clone()).text_size(px(15.))),
+                            .child(command_text(approval.detail.clone())),
                     ),
             )
             .child(
@@ -1728,11 +1812,7 @@ fn decision(a: Ui, sid: &str, secondary: bool, expired: bool) -> View {
                             .flex_1()
                             .gap_1()
                             .child(heading(approval.action.clone()).text_size(px(16.)))
-                            .child(small(format!(
-                                "{} · {}",
-                                snap.label(&book.id),
-                                state_name(a, State::Approval)
-                            ))),
+                            .child(deadline),
                     ),
             )
             .child(detail);
@@ -1809,6 +1889,32 @@ fn decision(a: Ui, sid: &str, secondary: bool, expired: bool) -> View {
                 ))
                 .text_color(p.danger),
             );
+            if !s.archived
+                && book.grant(&snap.device, now()).is_ok_and(|g| {
+                    g.role != melody_engine::domain::Role::Viewer
+                        && g.permits("codex")
+                        && g.allows(s)
+                })
+                && !book.verifiers.contains_key(&s.node)
+            {
+                let session = s.id.clone();
+                let destination = book.id.clone();
+                card = card.child(view().items_start().child(button(
+                    a.t("起草重新申请", "Draft a new request"),
+                    false,
+                    move || {
+                        let text = a.t(
+                            "请重新核对操作内容和范围，再发起一次新的审批。",
+                            "Please verify the action and its scope, then request a new approval.",
+                        );
+                        if !a.message.with_untracked(|body| body.ends_with(text))
+                            && a.frame().view.as_ref().is_some_and(|v| v.id == destination)
+                        {
+                            a.append_draft(&session, text)
+                        }
+                    },
+                )));
+            }
         } else if !actionable(&snap, s) {
             card = card.child(help(if snap.trust_failure {
                 a.t(
@@ -1826,6 +1932,7 @@ fn decision(a: Ui, sid: &str, secondary: bool, expired: bool) -> View {
                 )
             }));
         } else if let Some(allow) = answer {
+            let space = book.id.clone();
             let action = Action::Decide {
                 session: s.id.clone(),
                 approval: approval.id.clone(),
@@ -1837,29 +1944,39 @@ fn decision(a: Ui, sid: &str, secondary: bool, expired: bool) -> View {
             } else {
                 a.t("确认拒绝", "Confirm denial")
             };
-            card = card
-                .child(heading(if allow {
-                    a.t("确认仅批准本次请求？", "Allow this request once?")
-                } else {
-                    a.t("确认拒绝本次请求？", "Deny this request?")
-                }))
-                .child(
-                    row()
-                        .flex_wrap()
-                        .justify_end()
-                        .child(button(a.t("取消", "Cancel"), false, move || {
-                            a.confirmation.set(String::new())
-                        }))
-                        .child(
-                            button(label, true, move || {
-                                if !a.frame().busy {
-                                    a.nav.expanded.set(false);
-                                    a.send(Event::Submit(action.clone()))
-                                }
-                            })
-                            .test_id("confirm-decision"),
+            card = card.child(heading(if allow {
+                a.t("确认仅批准本次请求？", "Allow this request once?")
+            } else {
+                a.t("确认拒绝本次请求？", "Deny this request?")
+            }));
+            if !allow {
+                card = card
+                    .child(field(
+                        a,
+                        a.note,
+                        a.t(
+                            "拒绝原因或下一步要求（可选）",
+                            "Reason or next step (optional)",
                         ),
-                );
+                        false,
+                    ))
+                    .child(small(a.t(
+                        "确认后追加到本会话草稿，不会自动发送。",
+                        "Added to this draft on confirmation. Never sent automatically.",
+                    )));
+            }
+            card = card.child(
+                row()
+                    .flex_wrap()
+                    .justify_end()
+                    .child(button(a.t("取消", "Cancel"), false, move || {
+                        a.confirmation.set(String::new())
+                    }))
+                    .child(
+                        button(label, true, move || submit_decision(a, &space, &action))
+                            .test_id("confirm-decision"),
+                    ),
+            );
         } else {
             let yes = format!("decision:{fingerprint}:true");
             let no = format!("decision:{fingerprint}:false");
@@ -1871,6 +1988,7 @@ fn decision(a: Ui, sid: &str, secondary: bool, expired: bool) -> View {
                     actions.child(view().flex_1().items_start().child(scope_link(a, expanded)));
             }
             let mut deny = button(a.t("拒绝", "Deny"), false, move || {
+                a.note.set(String::new());
                 a.confirmation.set(no.clone())
             })
             .min_w(px(78.));
@@ -1917,6 +2035,15 @@ fn decision(a: Ui, sid: &str, secondary: bool, expired: bool) -> View {
         let marker = format!("stop:{turn}");
         if actionable(&snap, s) {
             if a.confirmation.get() == marker {
+                section = section.child(help(format!(
+                    "{} · {} · {}",
+                    book.projects[&s.project].name,
+                    s.title,
+                    a.t(
+                        "停止当前轮次不会撤回已完成的操作。",
+                        "Stopping this turn will not undo completed actions."
+                    )
+                )));
                 let action = Action::Stop {
                     session: s.id.clone(),
                     turn: turn.clone(),
@@ -2088,7 +2215,10 @@ fn composer(a: Ui, id: &str) -> View {
             }
         });
     let send = move |queued: bool| {
-        if composing.get_untracked() || a.selected.get_untracked() != session {
+        if composing.get_untracked()
+            || a.page.get_untracked() != Page::Workspace
+            || a.selected.get_untracked() != session
+        {
             return;
         }
         let snapshot = a.frame();
@@ -2105,6 +2235,8 @@ fn composer(a: Ui, id: &str) -> View {
             || (queued && s.turn.is_some())
             || s.archived
             || snapshot.generation != generation
+            || snapshot.sending.get(&session) == Some(&melody_engine::sdk::Delivery::Unconfirmed)
+            || v.verifiers.contains_key(&s.node)
             || !v.grant(&snapshot.device, now()).is_ok_and(|g| {
                 g.role != melody_engine::domain::Role::Viewer && g.permits("codex") && g.allows(s)
             })
@@ -2136,6 +2268,25 @@ fn composer(a: Ui, id: &str) -> View {
             Event::Submit(request)
         });
     };
+    #[cfg(windows)]
+    {
+        let send = send.clone();
+        on_key_with(
+            "ctrl+enter",
+            KeyOptions {
+                when: nsh_core::keymap::When::Always,
+                ..Default::default()
+            },
+            move |_| {
+                if a.confirmation.get_untracked().is_empty()
+                    && !a.nav.menu.get_untracked()
+                    && !a.nav.switcher.get_untracked()
+                {
+                    send(false);
+                }
+            },
+        );
+    }
     let id = id.to_owned();
     let action_id = id.clone();
     let status_id = id.clone();
@@ -2382,11 +2533,16 @@ fn search(a: Ui) -> View {
                 let Some(space) = snap.spaces.iter().find(|s| s.id == hit.space) else {
                     continue;
                 };
-                let Some(name) = hit.session_id().and_then(|id| space.titles.get(id)) else {
+                let Some(item) = hit.session_id().and_then(|id| space.titles.get(id)) else {
                     continue;
                 };
                 count += 1;
-                let label = format!("{} · {name}", space.label);
+                let label = format!(
+                    "{} · {} · {}",
+                    space.label,
+                    space.project_for(item),
+                    item.name
+                );
                 let target = hit.clone();
                 results = results
                     .child(
@@ -2400,8 +2556,13 @@ fn search(a: Ui) -> View {
                                 view()
                                     .flex_1()
                                     .gap_1()
-                                    .child(heading(name.clone()))
-                                    .child(small(space.label.clone())),
+                                    .child(heading(item.name.clone()))
+                                    .child(small(format!(
+                                        "{} · {} · {}",
+                                        space.label,
+                                        space.project_for(item),
+                                        state_name(a, item.state)
+                                    ))),
                             )
                             .child(icon(Icon::Right, 16., p.soft)),
                     )

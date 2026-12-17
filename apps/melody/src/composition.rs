@@ -17,6 +17,9 @@ struct Form {
     directory: Signal<String>,
     picker: Signal<Option<Picker>>,
     review: Signal<Option<Opening>>,
+    bot_name: Signal<String>,
+    background: Signal<String>,
+    more: Signal<bool>,
 }
 
 #[derive(Clone, PartialEq)]
@@ -40,15 +43,18 @@ fn can_open(grant: &Grant, node: &Node) -> bool {
     grant.admin() && node.usable().contains("project:open")
 }
 
+fn is_windows(platform: &str) -> bool {
+    platform
+        .split_whitespace()
+        .next()
+        .is_some_and(|s| s.eq_ignore_ascii_case("windows"))
+}
+
 fn local_path(platform: &str, path: &str) -> bool {
     if valid_text(path, 8192).is_err() || path.chars().any(char::is_control) {
         return false;
     }
-    let parts: Vec<_> = if platform
-        .split_whitespace()
-        .next()
-        .is_some_and(|s| s.eq_ignore_ascii_case("windows"))
-    {
+    let parts: Vec<_> = if is_windows(platform) {
         let b = path.as_bytes();
         if b.len() < 4
             || !b[0].is_ascii_alphabetic()
@@ -60,6 +66,9 @@ fn local_path(platform: &str, path: &str) -> bool {
         }
         path[3..].split(['\\', '/']).collect()
     } else {
+        if path.starts_with("//") {
+            return false;
+        }
         let Some(tail) = path.strip_prefix('/') else {
             return false;
         };
@@ -147,6 +156,9 @@ pub(super) fn compose(a: Ui, v: &Book, device: &str) -> View {
         directory: signal(String::new()),
         picker: signal(None),
         review: signal(None),
+        bot_name: signal(String::new()),
+        background: signal(String::new()),
+        more: signal(false),
     };
     view().child(dynamic(move || {
         if let Some(review) = form.review.get() {
@@ -317,7 +329,7 @@ pub(super) fn compose(a: Ui, v: &Book, device: &str) -> View {
                 )),
         );
         if !folder && grant.admin() {
-            content = content.child(advanced(a, &form.project.get()));
+            content = content.child(advanced(form, &form.project.get()));
         }
         content
     }))
@@ -373,8 +385,17 @@ impl Form {
         if expanded {
             for (id, name) in choices {
                 line = line.child(nav(symbol, &name, id == active, move || {
-                    if picker == Picker::Project && selected.get_untracked() != id {
-                        self.bot.set(None);
+                    if selected.get_untracked() != id {
+                        self.review.set(None);
+                        match picker {
+                            Picker::Project => {
+                                self.bot.set(None);
+                                self.bot_name.set(String::new());
+                                self.background.set(String::new());
+                                self.more.set(false);
+                            }
+                            Picker::Manager => self.directory.set(String::new()),
+                        }
                     }
                     selected.set(id.clone());
                     self.picker.set(None);
@@ -406,7 +427,11 @@ impl Form {
             return Err(invalid);
         }
         if !local_path(&node.platform, &path) {
-            return Err(a.t("请填写该电脑上现有文件夹的绝对路径，不能是盘符根目录、网络路径或相对路径。","Enter an absolute path to an existing local folder, excluding the drive root or network shares."));
+            return Err(if is_windows(&node.platform) {
+                a.t(r"请填写目标电脑上的 Windows 绝对路径，例如 D:\Studio\Player。不能使用盘符根目录或网络路径。",r"Enter a Windows folder such as D:\Studio\Player, excluding the drive root or network shares.")
+            } else {
+                a.t("请填写目标电脑上以 / 开头的目录，例如 /srv/studio/player。不能使用相对路径或根目录。","Enter a folder starting with / such as /srv/studio/player. Do not use the root or a relative path.")
+            });
         }
         if valid_text(&name, 160).is_err() {
             return Err(a.t(
@@ -519,11 +544,15 @@ impl Form {
     }
 }
 
-fn advanced(a: Ui, project: &str) -> View {
+fn advanced(form: Form, project: &str) -> View {
     let project = project.to_owned();
-    let name = signal(String::new());
-    let background = signal(String::new());
-    let more = signal(false);
+    let Form {
+        app: a,
+        bot_name: name,
+        background,
+        more,
+        ..
+    } = form;
     let group = view().gap_2().child(link(
         a.t("添加项目 Bot", "Add project bot"),
         move || more.update(|b| *b = !*b),
@@ -607,6 +636,7 @@ mod tests {
         for path in [
             "/",
             "///",
+            "//example.invalid/share",
             "./sample",
             "../example",
             "/sample/../other",

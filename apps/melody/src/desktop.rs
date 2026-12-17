@@ -590,7 +590,10 @@ pub(super) fn strip(a: Ui) -> View {
             continue;
         };
         let (symbol, title) = match &target.focus {
-            TabFocus::Session(id) => (Icon::Message, space.titles.get(id).cloned()),
+            TabFocus::Session(id) => (
+                Icon::Message,
+                space.titles.get(id).map(|item| item.name.clone()),
+            ),
             TabFocus::Project(id) => (
                 Icon::Folder,
                 space
@@ -739,7 +742,7 @@ fn split(a: Ui) {
 
 pub(super) fn preferences(a: Ui) -> View {
     panel().child(sub(a.t("桌面窗口","Desktop windows")))
-        .child(help(a.t("拖动标签更换顺序或移至其他窗口。Ctrl+B 收起侧栏，Ctrl+Tab 切换标签，Ctrl+Shift+N 在新窗口打开副本，Ctrl+Shift+M 移动标签。","Drag tabs to reorder or move between windows. Ctrl+B toggles the sidebar. Ctrl+Tab switches tabs. Ctrl+Shift+N opens a copy. Ctrl+Shift+M moves a tab.")))
+        .child(help(a.t("Ctrl+K 搜索，Ctrl+N 新建会话，Ctrl+Enter 发送，Ctrl+L 锁定。拖动标签更换顺序或移至其他窗口。Ctrl+B 收起侧栏，Ctrl+Tab 切换标签，Ctrl+Shift+N 在新窗口打开副本，Ctrl+Shift+M 移动标签。","Ctrl+K searches. Ctrl+N starts a session. Ctrl+Enter sends. Ctrl+L locks. Drag tabs to reorder or move between windows. Ctrl+B toggles the sidebar. Ctrl+Tab switches tabs. Ctrl+Shift+N opens a copy. Ctrl+Shift+M moves a tab.")))
         .child(dynamic(move ||{
             let exit=windows().with(|all|all.exit_on_close);
             let label=if exit {a.t("关闭末窗时退出界面","Quit on last close")}else{a.t("关闭末窗时收至托盘","Minimize to tray on last close")};

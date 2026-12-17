@@ -7,7 +7,6 @@ use melody_engine::{
 pub(super) struct ReadOnly {
     pub target: Destination,
     position: (u64, u64, u64),
-    project: String,
     node: String,
     state: State,
     messages: Vec<Message>,
@@ -36,6 +35,7 @@ pub(super) fn read(
     let id = target.session_id()?;
     let grant = v.grant(device, now()).ok()?;
     let s = v.sessions.get(id).filter(|s| grant.allows(s))?;
+    v.projects.get(&s.project)?;
     let position = (v.epoch, v.revision, history_from);
     if let Some(prior) = existing.filter(|p| p.target == *target && p.position == position) {
         return Some(prior.clone());
@@ -44,7 +44,6 @@ pub(super) fn read(
     Some(Arc::new(ReadOnly {
         target: target.clone(),
         position,
-        project: v.projects.get(&s.project)?.name.clone(),
         node: v.nodes.get(&s.node)?.name.clone(),
         state: s.state,
         messages: s.messages[start..].to_vec(),
@@ -107,8 +106,11 @@ pub(super) fn pane(a: Ui) -> View {
                     view()
                         .flex_1()
                         .min_w(px(0.))
-                        .child(heading(title.clone()).truncate())
-                        .child(small(space.label.clone()).truncate()),
+                        .child(heading(title.name.clone()).truncate())
+                        .child(
+                            small(format!("{} · {}", space.label, space.project_for(title)))
+                                .truncate(),
+                        ),
                 )
                 .child(picker_button(a))
                 .child(tool(
@@ -141,12 +143,11 @@ pub(super) fn pane(a: Ui) -> View {
                     .gap_1()
                     .p_3()
                     .bg(palette().base)
-                    .child(help(format!(
-                        "{} · {} · {}",
-                        preview.node,
-                        preview.project,
-                        preview.state.label(a.zh.get())
-                    )))
+                    .child(help(if preview.node == snapshot.label(&target.space) {
+                        preview.state.label(a.zh.get()).to_string()
+                    } else {
+                        format!("{} · {}", preview.node, preview.state.label(a.zh.get()))
+                    }))
                     .child(small(if preview.truncated {
                         a.t(
                             "只读对照 · 最近 100 条已缓存消息",
@@ -226,11 +227,16 @@ fn picker(a: Ui) -> View {
         if items.is_empty() {
             continue;
         }
-        items.sort_by_key(|(id, name)| (*name, *id));
+        items.sort_by_key(|(id, item)| (space.project_for(item), &item.name, *id));
         list = list.child(heading(space.label.clone()));
         for (id, title) in items {
             let key = Destination::session(&space.id, id);
-            let label = format!("{} · {}", space.label, title);
+            let label = format!(
+                "{} · {} · {}",
+                space.label,
+                space.project_for(title),
+                title.name
+            );
             let active = a.split.with(|other| other.as_ref() == Some(&key));
             list = list.child(
                 interactive(&label, active, move || {
@@ -249,7 +255,17 @@ fn picker(a: Ui) -> View {
                     16.,
                     p.soft,
                 ))
-                .child(body(title.clone()).flex_1()),
+                .child(
+                    view()
+                        .flex_1()
+                        .gap_1()
+                        .child(body(title.name.clone()))
+                        .child(small(format!(
+                            "{} · {}",
+                            space.project_for(title),
+                            title.state.label(a.zh.get())
+                        ))),
+                ),
             );
         }
     }

@@ -92,6 +92,41 @@ pub struct Connection {
     pub last_seen: u64,
 }
 
+pub(super) fn decision_record(
+    m: &melody_engine::domain::Message,
+    book: &View,
+    device: &str,
+) -> Option<(bool, bool)> {
+    if m.author != melody_engine::domain::Author::System
+        || m.device.is_empty()
+        || book.nodes.contains_key(&m.device)
+    {
+        return None;
+    }
+    let allowed = match m.body.split_once(" · ")?.0 {
+        "Approved once" => true,
+        "Denied" => false,
+        _ => return None,
+    };
+    Some((allowed, m.device == device))
+}
+
+#[derive(Clone)]
+pub struct SessionLabel {
+    pub name: String,
+    project: String,
+    pub state: melody_engine::domain::State,
+}
+impl From<&melody_engine::domain::Session> for SessionLabel {
+    fn from(session: &melody_engine::domain::Session) -> Self {
+        Self {
+            name: session.title.clone(),
+            project: session.project.clone(),
+            state: session.state,
+        }
+    }
+}
+
 #[derive(Clone, Default)]
 pub struct Space {
     pub id: String,
@@ -103,9 +138,12 @@ pub struct Space {
     pub recent: Vec<Waiting>,
     pub requests: usize,
     pub projects: BTreeMap<String, String>,
-    pub titles: BTreeMap<String, String>,
+    pub titles: BTreeMap<String, SessionLabel>,
 }
 impl Space {
+    pub fn project_for(&self, item: &SessionLabel) -> &str {
+        self.projects.get(&item.project).map_or("", String::as_str)
+    }
     pub fn count(&self) -> usize {
         self.waiting.len() + self.requests
     }
@@ -281,10 +319,23 @@ pub struct Bus {
 }
 impl Bus {
     #[cfg(all(test, windows))]
-    pub fn preview(mut state: Snapshot) -> &'static Bus {
+    pub fn preview(state: Snapshot) -> &'static Bus {
+        Self::preview_events(state).0
+    }
+    #[cfg(all(test, windows))]
+    pub fn preview_events(mut state: Snapshot) -> (&'static Bus, impl Fn() -> Vec<Event>) {
         state.unlocked = true;
         state.exists = true;
-        Box::leak(Box::new(Self::channel(state).0))
+        let (bus, rx, _) = Self::channel(state);
+        let receiver = Mutex::new(rx);
+        (Box::leak(Box::new(bus)), move || {
+            let mut rx = receiver.lock().unwrap();
+            let mut items = vec![];
+            while let Ok(q) = rx.try_recv() {
+                items.push(q.event);
+            }
+            items
+        })
     }
     #[cfg(all(test, windows))]
     pub fn preview_update(&self, f: impl FnOnce(&mut Snapshot)) {
@@ -901,7 +952,19 @@ impl Worker {
                         .ordered(false)
                         .into_iter()
                         .filter(|s| {
-                            permission.allows(s) && s.state != melody_engine::domain::State::Idle
+                            permission.allows(s)
+                                && (s.state.waiting()
+                                    || s.messages
+                                        .iter()
+                                        .rev()
+                                        .find_map(|m| {
+                                            if decision_record(m, v, &self.ui.device).is_some() {
+                                                return Some(true);
+                                            }
+                                            (m.author == melody_engine::domain::Author::User)
+                                                .then_some(m.device == "client")
+                                        })
+                                        .unwrap_or(false))
                         })
                         .filter_map(|s| {
                             let text = s
@@ -925,7 +988,7 @@ impl Worker {
                         .sessions
                         .values()
                         .filter(|s| permission.allows(s))
-                        .map(|s| (s.id.clone(), s.title.clone()))
+                        .map(|s| (s.id.clone(), SessionLabel::from(s)))
                         .collect();
                     let projects = v
                         .projects

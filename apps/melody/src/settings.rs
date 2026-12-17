@@ -1047,6 +1047,70 @@ fn invite(a: Ui, s: &Snapshot) -> View {
             })),
     )
 }
+fn visible_scope(a: Ui, v: &melody_engine::domain::View, id: &str) -> View {
+    let open = a.nav.inspecting.with(|who| who == id);
+    let selected = id.to_string();
+    let mut panel = view().gap_2().items_start().child(button(
+        if open {
+            a.t("收起可见范围", "Hide visible scope")
+        } else {
+            a.t("可见范围", "Visible scope")
+        },
+        false,
+        move || {
+            a.confirmation.set(String::new());
+            a.nav.inspecting.set(if open {
+                String::new()
+            } else {
+                selected.clone()
+            });
+        },
+    ));
+    if !open {
+        return panel;
+    }
+    let Ok(visible) = v.for_device(id, now()) else {
+        return panel.child(help(a.t("当前授权已过期。", "This grant has expired.")));
+    };
+    panel = panel.child(help(a.t(
+        "按当前授权计算，包含已归档的会话。其他工作区需要分别授权。",
+        "Current access includes archived sessions. Other workspaces need separate grants.",
+    )));
+    if visible.sessions.is_empty() {
+        return panel.child(help(a.t(
+            "此设备看不到任何会话。",
+            "This device has no visible sessions.",
+        )));
+    }
+    let mut rows = visible
+        .sessions
+        .values()
+        .filter_map(|s| {
+            Some((
+                &visible.projects.get(&s.project)?.name,
+                &visible.nodes.get(&s.node)?.name,
+                &s.title,
+                s.archived,
+            ))
+        })
+        .collect::<Vec<_>>();
+    rows.sort_unstable();
+    let mut previous = None;
+    for (project, node, title, archived) in rows {
+        if previous != Some((project, node)) {
+            panel = panel.child(heading(format!("{project} · {node}")));
+            previous = Some((project, node));
+        }
+        let label = if archived {
+            format!("{title} · {}", a.t("已归档", "Archived"))
+        } else {
+            title.clone()
+        };
+        panel = panel.child(body(label));
+    }
+    panel
+}
+
 fn clients(a: Ui, s: &Snapshot) -> View {
     let mut content = view().gap_3();
     let Some(v) = &s.view else {
@@ -1098,6 +1162,7 @@ fn clients(a: Ui, s: &Snapshot) -> View {
             .child(datum(a.t("公钥指纹", "Fingerprint"), &id))
             .child(access::summary(a, v, grant));
         if !same && owner.admin() {
+            card = card.child(visible_scope(a, v, &id));
             let token = format!("revoke/{id}");
             if !live {
                 card = card.child(help(a.t(
@@ -1286,6 +1351,27 @@ fn preferences(a: Ui) -> View {
             .child(sub(a.t("外观", "Appearance")))
             .child(link(a.t("English", "简体中文"), move || {
                 a.zh.update(|z| *z = !*z)
+            }))
+            .child(help(a.t("颜色主题", "Color scheme")))
+            .child(dynamic(move || {
+                let mut choices = row()
+                    .role(AccessibilityRole::Tablist)
+                    .label(a.t("颜色主题", "Color scheme"))
+                    .flex_wrap();
+                for (scheme, title) in [
+                    (Appearance::System, a.t("跟随系统", "System")),
+                    (Appearance::Light, a.t("浅色", "Light")),
+                    (Appearance::Dark, a.t("深色", "Dark")),
+                ] {
+                    choices = choices.child(
+                        tab(title, a.appearance.get() == scheme, move || {
+                            a.appearance.set(scheme);
+                            set_color_scheme(scheme);
+                        })
+                        .role(AccessibilityRole::Tab),
+                    );
+                }
+                choices
             }))
             .child(help(a.t("界面密度", "Density")))
             .child(dynamic(move || {

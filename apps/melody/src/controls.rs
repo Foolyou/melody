@@ -423,7 +423,10 @@ pub(super) fn form_field(
     submit: Option<impl Fn() + 'static>,
 ) -> View {
     let p = palette();
-    let input = text_input(placeholder)
+    let input = text_input(placeholder);
+    #[cfg(not(target_os = "android"))]
+    let input = input.placeholder("");
+    let input = input
         .w_full()
         .min_h(px(46.))
         .px_3()

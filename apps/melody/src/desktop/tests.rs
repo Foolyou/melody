@@ -56,7 +56,7 @@ fn screen_data() -> Snapshot {
         titles: v
             .sessions
             .values()
-            .map(|s| (s.id.clone(), s.title.clone()))
+            .map(|s| (s.id.clone(), bus::SessionLabel::from(s)))
             .collect(),
     }];
     first.view = Some(Arc::new(v));
@@ -66,13 +66,35 @@ fn screen_data() -> Snapshot {
 
 #[component]
 fn TestWorkspace() -> impl IntoElement {
-    let bus = Bus::preview(screen_data());
+    let (bus, events) = Bus::preview_events(screen_data());
+    let events = Arc::new(events);
     managed(
         app_window()
             .id("main")
             .title("Melody")
             .default_size(size(px(1260.), px(800.)))
-            .content(move || surface_on(bus, 0)),
+            .content(move || {
+                let events = events.clone();
+                on_key("ctrl+j", move |_| {
+                    let sent = events()
+                        .into_iter()
+                        .filter(|event| {
+                            matches!(
+                                event,
+                                Event::Submit(Action::Send { .. }) | Event::QueueMessage(_)
+                            )
+                        })
+                        .count();
+                    bus.preview_update(|s| {
+                        s.state = match sent {
+                            0 => "No submissions",
+                            1 => "Sent once",
+                            _ => "Duplicate",
+                        }
+                    });
+                });
+                surface_on(bus, 0)
+            }),
     )
 }
 
@@ -191,6 +213,9 @@ fn marked_text_must_be_confirmed_before_sending() -> Result<(), String> {
     app.compose(input, "ni\u{2006}hao")?;
     app.wait_for("Finish typing")?;
     assert!(!app.screen().texts().contains(&"Send"));
+    app.press_key("ctrl+enter")?;
+    app.press_key("ctrl+j")?;
+    app.wait_for("No submissions")?;
     app.compose(input, "")?;
     app.wait_for("Send")?;
     assert_eq!(app.screen().input_text(input)?, Some("one\u{2006}two "));
@@ -199,6 +224,32 @@ fn marked_text_must_be_confirmed_before_sending() -> Result<(), String> {
     app.type_text(input, "你")?;
     app.wait_for("Send")?;
     assert_eq!(app.screen().input_text(input)?, Some("one\u{2006}two 你"));
+    app.press_key("ctrl+enter")?;
+    app.press_key("ctrl+j")?;
+    app.wait_for("Sent once")?;
+    Ok(())
+}
+
+#[test]
+fn theme_overrides_system_and_returns_to_device_preference() -> Result<(), String> {
+    let mut app = workspace()?;
+    app.press("label:Settings")?;
+    app.wait_for("label:Dark")?;
+    let background = |app: &Headless| -> Result<_, String> {
+        Ok(app
+            .screen()
+            .view_style("id:hide-sidebar")?
+            .unwrap()
+            .background_color)
+    };
+    let base = background(&app)?;
+    app.press("label:Dark")?;
+    app.wait(Duration::from_millis(100))?;
+    assert!(app.screen().selected("label:Dark")?);
+    assert_ne!(base, background(&app)?);
+    app.press("label:System")?;
+    app.wait(Duration::from_millis(100))?;
+    assert_eq!(base, background(&app)?);
     Ok(())
 }
 
@@ -549,6 +600,13 @@ fn MultiWorkspace() -> impl IntoElement {
         .unwrap()
         .capabilities
         .insert("project:open".into());
+    let mut viewer = Grant::owner("viewer".into(), "Test reader".into());
+    viewer.role = melody_engine::domain::Role::Viewer;
+    viewer
+        .projects
+        .insert(v.projects.keys().next().unwrap().clone());
+    viewer.nodes.insert("workstation".into());
+    v.devices.insert(viewer.device.clone(), viewer);
     first.pending.push(melody_engine::link::Candidate {
         id: melody_engine::domain::id(),
         request: melody_engine::domain::id(),
@@ -664,8 +722,8 @@ fn cross_workspace_comparison_is_read_only_and_revocation_preserves_active_draft
     app.press("Split")?;
     app.wait_for("id:pick-comparison")?;
     app.press("id:pick-comparison")?;
-    app.wait_for("label:Remote · Alto")?;
-    app.press("label:Remote · Alto")?;
+    app.wait_for("label:Remote · Rehearsal · Alto")?;
+    app.press("label:Remote · Rehearsal · Alto")?;
     app.press_key("ctrl+g")?;
     app.wait_for("Read only · cached on this device")?;
     app.wait_for("No cached messages.")?;
@@ -712,6 +770,35 @@ fn global_review_returns_to_filter_and_closes_on_another_devices_verdict() -> Re
 }
 
 #[test]
+fn denial_note_and_new_request_never_overwrite_the_draft() -> Result<(), String> {
+    let mut app = multi()?;
+    review_waiting(&mut app)?;
+    app.press("Cancel")?;
+    app.type_text("id:composer", "Earlier draft")?;
+    app.press("id:deny-once")?;
+    let note = "label:Reason or next step (optional)";
+    app.wait_for(note)?;
+    app.type_text(note, "Not now")?;
+    app.press("Cancel")?;
+    app.press("id:deny-once")?;
+    app.wait_for(note)?;
+    assert_eq!(app.screen().input_text(note)?, Some(""));
+    app.type_text(note, "Check playback first")?;
+    app.press("id:confirm-decision")?;
+    app.wait(Duration::from_millis(60))?;
+    assert_eq!(
+        app.screen().input_text("id:composer")?,
+        Some("Earlier draft\nCheck playback first")
+    );
+    app.press_key("ctrl+e")?;
+    app.wait_for("Draft a new request")?;
+    app.press("Draft a new request")?;
+    let t = app.screen().input_text("id:composer")?.unwrap();
+    assert!(t.starts_with("Earlier draft\nCheck playback first\n") && t.ends_with("new approval."));
+    Ok(())
+}
+
+#[test]
 fn expiry_and_uncertain_delivery_remove_the_confirmation_action() -> Result<(), String> {
     for (change, notice) in [
         (
@@ -736,8 +823,8 @@ fn search_keeps_query_on_return_and_lock_hides_it() -> Result<(), String> {
     app.press_key("ctrl+k")?;
     app.wait_for("id:global-search")?;
     app.type_text("id:global-search", "Alto")?;
-    app.wait_for("label:Remote · Alto")?;
-    app.press("label:Remote · Alto")?;
+    app.wait_for("label:Remote · Rehearsal · Alto")?;
+    app.press("label:Remote · Rehearsal · Alto")?;
     app.press_key("ctrl+r")?;
     app.wait_for("id:back-origin")?;
     app.press("id:back-origin")?;
@@ -758,6 +845,10 @@ fn inspect_without_switching_and_start_with_a_narrow_grant() -> Result<(), Strin
     app.wait_for("Switch workspace")?;
     app.press("id:settings-back")?;
     app.press("label:Devices")?;
+    app.wait_for("Visible scope")?;
+    app.press("Visible scope")?;
+    app.wait_for("Rehearsal · Test station")?;
+    app.press("Hide visible scope")?;
     app.wait_for("Matched · choose access")?;
     app.press("Matched · choose access")?;
     app.wait_for("Choose a project and a Manager.")?;

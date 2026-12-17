@@ -159,6 +159,8 @@ struct Ui {
     #[cfg(windows)]
     lan: Signal<bool>,
     density: Signal<u8>,
+    appearance: Signal<Appearance>,
+    note: Signal<String>,
 }
 impl Ui {
     fn t(self, zh: &'static str, en: &'static str) -> &'static str {
@@ -195,6 +197,18 @@ impl Ui {
                 changed: true,
             },
         ));
+    }
+    fn append_draft(self, session: &str, extra: &str) {
+        let extra = extra.trim();
+        if extra.is_empty() || self.selected.get_untracked() != session {
+            return;
+        }
+        let mut original = self.message.get_untracked();
+        if !original.is_empty() && !original.ends_with('\n') {
+            original.push('\n');
+        }
+        original.push_str(extra);
+        self.edit(session, original, self.anchor.get_untracked());
     }
     fn follow(self, target: Destination) {
         self.navigate(target, true);
@@ -381,6 +395,7 @@ impl Ui {
             self.confirm,
             self.message,
             self.confirmation,
+            self.note,
             self.code,
             self.query,
             self.folder,
@@ -606,7 +621,17 @@ fn surface_on(bus: &'static Bus, slot: u8) -> impl IntoElement {
         #[cfg(windows)]
         lan: signal(false),
         density: signal(1),
+        appearance: signal(Appearance::System),
+        note: signal(String::new()),
     };
+    effect(move || {
+        let reviewing = app
+            .confirmation
+            .with(|key| key.starts_with("decision:") && key.ends_with(":false"));
+        if !reviewing && !app.note.get_untracked().is_empty() {
+            app.note.set(String::new());
+        }
+    });
     #[cfg(windows)]
     desktop::mount(app);
     #[cfg(windows)]
