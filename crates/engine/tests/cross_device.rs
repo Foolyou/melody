@@ -70,7 +70,18 @@ async fn trusted_onboarding_is_scoped_and_revocable() -> Result<()> {
             .await?,
         Reply::Denied
     ));
-    assert!(!mobile.begin_join(&invite.code, "Android").await?);
+    let preview = mobile.inspect_invitation(&invite.code, "Android").await?;
+    assert_eq!(preview.manager, link.peer.id());
+    assert_eq!(preview.space, link.space);
+    assert_eq!(preview.expires, invite.until);
+    assert!(!mobile.joining());
+    assert!(mobile.poll_join().await.is_err());
+    assert!(mobile.confirm_join(&id()).await.is_err());
+    owner.sync(false).await?;
+    assert!(owner.current()?.pending.is_empty());
+    assert!(!mobile.confirm_join(&preview.id).await?);
+    assert!(mobile.invitation_preview().is_none());
+    assert!(mobile.confirm_join(&preview.id).await.is_err());
     assert!(!mobile.poll_join().await?);
     assert!(matches!(
         guest
@@ -113,6 +124,8 @@ async fn trusted_onboarding_is_scoped_and_revocable() -> Result<()> {
     assert!(!mobile.poll_join().await?);
     owner.respond(&candidate, Some(access)).await?;
     assert!(mobile.poll_join().await?);
+    assert!(mobile.current()?.origin == melody_engine::sdk::Origin::Invitation);
+    assert!(owner.current()?.origin == melody_engine::sdk::Origin::Workstation);
     assert_eq!(mobile.current()?.view.projects.len(), 1);
     assert!(
         mobile

@@ -1,4 +1,5 @@
 mod enrollment;
+pub use enrollment::{EnrollmentItem, EnrollmentOutcome, EnrollmentPreview, PreparedEnrollment};
 mod startup;
 mod supervisor;
 use crate::{

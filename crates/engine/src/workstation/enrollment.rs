@@ -60,7 +60,137 @@ fn pipe_name(id: &str) -> Result<String> {
     );
     Ok(format!(r"\\.\pipe\Melody-setup-{id}"))
 }
+#[derive(Clone)]
+pub struct EnrollmentItem {
+    pub label: String,
+    pub peer: String,
+    pub space: String,
+    pub local: bool,
+    pub known: bool,
+}
+
+#[derive(Clone)]
+pub struct EnrollmentPreview {
+    pub id: String,
+    pub server: String,
+    pub fingerprint: String,
+    pub items: Vec<EnrollmentItem>,
+    pub expires: u64,
+    pub manual: bool,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum EnrollmentOutcome {
+    Skipped,
+    Added,
+    NotVerified,
+    Failed,
+}
+
+pub struct PreparedEnrollment {
+    owner: String,
+    offer: Enrollment,
+    pipe: Option<tokio::net::windows::named_pipe::NamedPipeClient>,
+    pub preview: EnrollmentPreview,
+}
+
+impl PreparedEnrollment {
+    fn review(
+        instance: &Instance,
+        sdk: &Sdk,
+        offer: Enrollment,
+        pipe: Option<tokio::net::windows::named_pipe::NamedPipeClient>,
+    ) -> Result<Self> {
+        offer.validate()?;
+        let certificate = crate::transport::un64(&offer.server.certificate)?;
+        ensure!(certificate.len() >= 32, "invalid server material");
+        let items = offer
+            .managers
+            .iter()
+            .map(|entry| match entry {
+                Registration::Local { label, .. } => EnrollmentItem {
+                    label: label.clone(),
+                    peer: String::new(),
+                    space: String::new(),
+                    local: true,
+                    known: instance.dir("manager").exists(),
+                },
+                Registration::Remote { link } => EnrollmentItem {
+                    label: sdk
+                        .book
+                        .spaces
+                        .get(&link.space)
+                        .map(|c| c.view.name.clone())
+                        .unwrap_or_default(),
+                    peer: link.peer.id(),
+                    space: link.space.clone(),
+                    local: false,
+                    known: sdk.book.spaces.contains_key(&link.space),
+                },
+            })
+            .collect();
+        let preview = EnrollmentPreview {
+            id: crate::domain::id(),
+            server: offer.server.address.clone(),
+            fingerprint: crate::transport::digest(certificate),
+            items,
+            manual: pipe.is_none(),
+            expires: crate::transport::now() + 300,
+        };
+        Ok(Self {
+            owner: sdk.id(),
+            offer,
+            pipe,
+            preview,
+        })
+    }
+    fn validate_selection(&self, sdk: &Sdk, id: &str, selected: &[bool]) -> Result<()> {
+        ensure!(
+            self.owner == sdk.id()
+                && self.preview.id == id
+                && self.preview.expires > crate::transport::now(),
+            "enrollment expired"
+        );
+        ensure!(
+            selected.len() == self.preview.items.len()
+                && selected.iter().any(|v| *v)
+                && self
+                    .preview
+                    .items
+                    .iter()
+                    .zip(selected)
+                    .all(|(row, selected)| !*selected || !row.known),
+            "invalid enrollment selection"
+        );
+        Ok(())
+    }
+}
+
 impl Instance {
+    pub fn manual_enrollment(
+        &self,
+        sdk: &Sdk,
+        address: &str,
+        endpoint: &str,
+        manager: &str,
+    ) -> Result<PreparedEnrollment> {
+        ensure!(
+            endpoint.len() <= 16384 && manager.len() <= 65536,
+            "invalid enrollment"
+        );
+        let server: Endpoint = serde_json::from_str(endpoint).context("invalid server material")?;
+        ensure!(server.address == address.trim(), "server address mismatch");
+        let link = serde_json::from_str(manager).context("invalid manager link")?;
+        PreparedEnrollment::review(
+            self,
+            sdk,
+            Enrollment {
+                server,
+                managers: vec![Registration::Remote { link }],
+            },
+            None,
+        )
+    }
     pub fn prepared() -> Option<String> {
         use windows_sys::Win32::System::Pipes::WaitNamedPipeW;
         let mut args = std::env::args_os().skip(1);
@@ -71,7 +201,7 @@ impl Instance {
         let name: Vec<_> = pipe_name(&id).ok()?.encode_utf16().chain([0]).collect();
         (args.next().is_none() && unsafe { WaitNamedPipeW(name.as_ptr(), 1) } != 0).then_some(id)
     }
-    pub async fn enroll(&self, sdk: &mut Sdk, id: &str) -> Result<()> {
+    pub async fn review_enrollment(&self, sdk: &Sdk, id: &str) -> Result<PreparedEnrollment> {
         let mut pipe = ClientOptions::new().open(pipe_name(id)?)?;
         crate::pipe::verify_owner(&pipe)?;
         let mut bytes = Zeroizing::new(Vec::new());
@@ -86,31 +216,73 @@ impl Instance {
         })
         .await??;
         let offer: Enrollment = serde_json::from_slice(&bytes).context("invalid enrollment")?;
-        offer.validate()?;
+        PreparedEnrollment::review(self, sdk, offer, Some(pipe))
+    }
+    pub async fn enroll(&self, sdk: &mut Sdk, id: &str) -> Result<()> {
+        let plan = self.review_enrollment(sdk, id).await?;
+        let key = plan.preview.id.clone();
+        let selected = vec![true; plan.preview.items.len()];
+        let results = self.apply_enrollment(sdk, plan, &key, &selected).await?;
+        ensure!(
+            results.iter().all(|result| matches!(
+                result,
+                EnrollmentOutcome::Added | EnrollmentOutcome::NotVerified
+            )),
+            "manager enrollment incomplete"
+        );
+        Ok(())
+    }
+    pub async fn apply_enrollment(
+        &self,
+        sdk: &mut Sdk,
+        plan: PreparedEnrollment,
+        id: &str,
+        choices: &[bool],
+    ) -> Result<Vec<EnrollmentOutcome>> {
+        plan.validate_selection(sdk, id, choices)?;
+        let PreparedEnrollment {
+            mut pipe, offer, ..
+        } = plan;
         let mut selected = sdk.current().ok().map(|c| c.view.id.clone());
         let mut results = Vec::new();
-        for entry in offer.managers {
+        let mut outcomes = Vec::new();
+        for (entry, selected_item) in offer.managers.into_iter().zip(choices) {
+            if !selected_item {
+                results.push(serde_json::json!({"added":false,"skipped":true}));
+                outcomes.push(EnrollmentOutcome::Skipped);
+                continue;
+            }
+            let space = sdk.book.selected.clone();
             let result = match self.register(sdk, entry, &offer.server).await {
                 Ok(()) => {
                     selected.get_or_insert_with(|| sdk.book.selected.clone());
                     verify(sdk).await
                 }
+                Err(_) if space != sdk.book.selected => {
+                    selected.get_or_insert_with(|| sdk.book.selected.clone());
+                    serde_json::json!({"added":true,"verified":false})
+                }
                 Err(_) => serde_json::json!({"added":false}),
             };
+            outcomes.push(if result["added"] != true {
+                EnrollmentOutcome::Failed
+            } else if result["verified"] == true {
+                EnrollmentOutcome::Added
+            } else {
+                EnrollmentOutcome::NotVerified
+            });
             results.push(result);
         }
-        let report = serde_json::to_vec(&results)?;
-        let _ = timeout(Duration::from_secs(3), pipe.write_all(&report)).await;
+        if let Some(ref mut channel) = pipe {
+            let report = serde_json::to_vec(&results)?;
+            let _ = timeout(Duration::from_secs(3), channel.write_all(&report)).await;
+        }
         if let Some(space) = selected
             && space != sdk.book.selected
         {
             sdk.select(&space)?;
         }
-        ensure!(
-            results.iter().all(|result| result["added"] == true),
-            "manager enrollment incomplete"
-        );
-        Ok(())
+        Ok(outcomes)
     }
     async fn register(&self, sdk: &mut Sdk, entry: Registration, server: &Endpoint) -> Result<()> {
         match entry {
@@ -178,6 +350,48 @@ mod tests {
             allow_folders: true,
         }
     }
+    #[test]
+    fn review_is_read_only_and_the_confirmation_is_bound_to_the_proposal() -> Result<()> {
+        let storage = tempfile::tempdir()?;
+        let instance = Instance::new(storage.path().to_owned(), "sample")?;
+        let sdk = Sdk::create(&storage.path().join("client"), &b64(random::<24>()))?;
+        let server = Identity::create()?.endpoint("sample.invalid:443".into());
+        let Registration::Remote { link } = remote() else {
+            unreachable!()
+        };
+        let address = &server.address;
+        let endpoint = serde_json::to_string(&server)?;
+        let manager = serde_json::to_string(&link)?;
+        assert!(
+            instance
+                .manual_enrollment(&sdk, "other.invalid:443", &endpoint, &manager)
+                .is_err()
+        );
+        let mut proposal = instance.manual_enrollment(&sdk, address, &endpoint, &manager)?;
+        assert_eq!(proposal.preview.server, *address);
+        assert_eq!(proposal.preview.items[0].peer, link.peer.id());
+        let key = &proposal.preview.id;
+        assert!(proposal.validate_selection(&sdk, &id(), &[true]).is_err());
+        assert!(proposal.validate_selection(&sdk, key, &[false]).is_err());
+        assert!(
+            proposal
+                .validate_selection(&sdk, key, &[true, true])
+                .is_err()
+        );
+        proposal.validate_selection(&sdk, key, &[true])?;
+        proposal.preview.expires = 0;
+        assert!(proposal.validate_selection(&sdk, key, &[true]).is_err());
+        let offer = Enrollment {
+            server,
+            managers: vec![local("Sample"), remote()],
+        };
+        let plan = PreparedEnrollment::review(&instance, &sdk, offer, None)?;
+        plan.validate_selection(&sdk, &plan.preview.id, &[false, true])?;
+        assert!(sdk.book.spaces.is_empty());
+        assert!(!instance.dir("manager").exists());
+        Ok(())
+    }
+
     #[test]
     fn registration_does_not_require_a_local_manager_or_a_specific_inventory() -> Result<()> {
         let server = Identity::create()?.endpoint("example.invalid:443".into());

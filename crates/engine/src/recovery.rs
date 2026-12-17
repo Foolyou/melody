@@ -809,7 +809,13 @@ impl Sdk {
                 && snapshot.view.devices.len() == 1,
             "recovery not confirmed"
         );
-        self.insert(peer, snapshot.view, snapshot.pending, snapshot.root)?;
+        self.insert(
+            peer,
+            snapshot.view,
+            snapshot.pending,
+            snapshot.root,
+            crate::sdk::Origin::Recovery,
+        )?;
         Ok(backed_up)
     }
 }

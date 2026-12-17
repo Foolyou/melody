@@ -26,8 +26,20 @@ impl Edit {
         }
     }
 }
+#[derive(Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Origin {
+    #[default]
+    Unrecorded,
+    Workstation,
+    Manager,
+    Invitation,
+    Recovery,
+}
+
 #[derive(Clone, Serialize, Deserialize)]
 pub struct Cache {
+    #[serde(default)]
+    pub origin: Origin,
     pub link: Link,
     pub view: View,
     pub last_verified: u64,
@@ -66,7 +78,18 @@ struct Index {
     selected: String,
     spaces: Vec<String>,
 }
+#[derive(Clone)]
+pub struct JoinPreview {
+    pub id: String,
+    pub server: String,
+    pub fingerprint: String,
+    pub manager: String,
+    pub space: String,
+    pub expires: u64,
+}
+
 struct PendingJoin {
+    review: Option<JoinPreview>,
     proof: Zeroizing<String>,
     deadline: u64,
     name: String,
@@ -294,6 +317,7 @@ impl Sdk {
             view,
             vec![],
             String::new(),
+            Origin::Workstation,
         )
     }
     #[cfg(any(windows, target_os = "linux"))]
@@ -367,7 +391,13 @@ impl Sdk {
                 && state.view.nodes.contains_key(&client.link.peer.id()),
             "setup rejected"
         );
-        self.insert(client, state.view, state.pending, state.root)
+        self.insert(
+            client,
+            state.view,
+            state.pending,
+            state.root,
+            Origin::Manager,
+        )
     }
     pub(crate) fn insert(
         &mut self,
@@ -375,6 +405,7 @@ impl Sdk {
         view: View,
         pending: Vec<Candidate>,
         checkpoint: String,
+        origin: Origin,
     ) -> Result<()> {
         let key = client.link.space.clone();
         ensure!(
@@ -383,6 +414,7 @@ impl Sdk {
         );
         view.grant(&self.id(), now())?;
         let mut cache = Cache {
+            origin,
             view,
             link: client.link.clone(),
             pending,
@@ -547,23 +579,57 @@ impl Sdk {
         ensure!(matches!(result, Reply::Ok), "operation not allowed");
         Ok(invitation)
     }
-    pub async fn begin_join(&mut self, code: &str, name: &str) -> Result<bool> {
+    pub async fn inspect_invitation(&mut self, code: &str, name: &str) -> Result<JoinPreview> {
         valid_text(name, 100)?;
+        ensure!(self.join.is_none(), "invitation already in progress");
         let (link, proof, deadline) = Invitation::resolve(code).await?;
         ensure!(
             !self.book.spaces.contains_key(&link.space),
             "already joined"
         );
+        let endpoint = link
+            .server
+            .as_ref()
+            .or(link.lan.as_ref())
+            .context("invalid invitation")?;
+        let preview = JoinPreview {
+            id: id(),
+            server: endpoint.address.clone(),
+            fingerprint: crate::transport::digest(crate::transport::un64(&endpoint.certificate)?),
+            manager: link.peer.id(),
+            space: link.space.clone(),
+            expires: deadline,
+        };
         self.join = Some(PendingJoin {
+            review: Some(preview.clone()),
             proof: Zeroizing::new(proof),
             deadline,
             name: name.into(),
             client: Client::new(link, self.device.clone()),
         });
+        Ok(preview)
+    }
+    pub fn invitation_preview(&self) -> Option<&JoinPreview> {
+        self.join.as_ref()?.review.as_ref()
+    }
+    pub async fn confirm_join(&mut self, id: &str) -> Result<bool> {
+        let pending = self.join.as_mut().context("not joining")?;
+        ensure!(
+            pending
+                .review
+                .as_ref()
+                .is_some_and(|review| review.id == id),
+            "invalid invitation"
+        );
+        pending.review = None;
         self.poll_join().await
     }
+    pub async fn begin_join(&mut self, code: &str, name: &str) -> Result<bool> {
+        let preview = self.inspect_invitation(code, name).await?;
+        self.confirm_join(&preview.id).await
+    }
     pub fn joining(&self) -> bool {
-        self.join.is_some()
+        self.join.as_ref().is_some_and(|join| join.review.is_none())
     }
     pub fn cancel_join(&mut self) {
         self.join = None;
@@ -572,6 +638,7 @@ impl Sdk {
         let actor = self.id();
         let cutoff = self.cutoff();
         let join = self.join.as_mut().context("not joining")?;
+        ensure!(join.review.is_none(), "invitation not confirmed");
         if join.deadline <= now() {
             self.join = None;
             anyhow::bail!("invitation expired");
@@ -591,7 +658,13 @@ impl Sdk {
                     Box::pin(join.client.fetch(Probe::start(cutoff), &actor, None)).await?
                 {
                     let join = self.join.take().unwrap();
-                    self.insert(join.client, state.view, state.pending, state.root)?;
+                    self.insert(
+                        join.client,
+                        state.view,
+                        state.pending,
+                        state.root,
+                        Origin::Invitation,
+                    )?;
                     Ok(true)
                 } else {
                     anyhow::bail!("permission denied")
@@ -641,10 +714,14 @@ impl Sdk {
         self.sync(true).await?;
         Ok(())
     }
-    pub fn verified(&self, key: &str) -> bool {
+    pub fn background_status(&self, key: &str) -> Option<bool> {
         self.background
             .get(key)
-            .is_some_and(|watch| watch.available)
+            .filter(|watch| watch.next != 0)
+            .map(|watch| watch.available)
+    }
+    pub fn verified(&self, key: &str) -> bool {
+        self.background_status(key) == Some(true)
     }
     pub fn blocked(&self, key: &str) -> bool {
         self.clients.get(key).is_some_and(Client::blocked)
@@ -670,6 +747,7 @@ impl Sdk {
                     continue;
                 }
                 let handle = watch.active.take().unwrap();
+                changed |= watch.next == 0;
                 let previous = watch.available;
                 watch.available = false;
                 watch.next = at + 3;
@@ -796,6 +874,7 @@ impl Sdk {
                     );
                 }
                 let mut next = Cache {
+                    origin: cache.origin,
                     link: cache.link.clone(),
                     view,
                     pending,
