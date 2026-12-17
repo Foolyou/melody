@@ -129,20 +129,17 @@ export async function appleResult(context, get) {
 
 export async function selectSimulator(context, get, wait = delay) {
   if (!context.trusted || context.attempt !== 1) return
-  for (let i = 0; i <= 36; i++) {
-    let result
-    try {
-      result = await appleResult({...context,time:Date.now()},get)
-    } catch {
-      return
-    }
+  const interval = 20000
+  const polls = 12 * 60 * 1000 / interval
+  let missing = context.expectApple ? 4 : 0
+  for (let i = 0; i <= polls; i++) {
+    const result = await appleResult({...context,time:Date.now()},get).catch(() => undefined)
     if (result?.failed) throw new Error('Xcode Cloud UI tests failed')
-    if (!result && context.expectApple && i < 2) {
-      await wait(20000)
-      continue
-    }
-    if (!result?.pending) return result?.id
-    if (i < 36) await wait(20000)
+    if (result?.id) return result.id
+    if (result?.pending) missing = 2
+    else if (!missing) return
+    else missing--
+    if (i < polls) await wait(interval)
   }
 }
 

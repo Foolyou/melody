@@ -161,13 +161,22 @@ test('only the exact Apple UI test on this commit can replace the simulator', as
   assert.equal(await selectSimulator(context,list(pending),async () => {}),undefined)
   assert.equal(await selectSimulator(context,async () => {throw Error()}),undefined)
   await assert.rejects(selectSimulator(context,list({...check,conclusion:'failure'})))
-  let silent=0
-  assert.equal(await selectSimulator({...context,expectApple:true},list(),async () => { silent++ }),undefined)
-  assert.equal(silent,2)
-  let published=0
-  assert.equal(await selectSimulator({...context,expectApple:true},() => (++published < 2 ? list() : list(check))(),async () => {}),30)
-  let calls=0
-  assert.equal(await selectSimulator(context,() => list(calls++ === 0 ? pending : check)(),async () => {}),30)
+  let elapsed=0
+  const wait=async ms => { elapsed+=ms }
+  assert.equal(await selectSimulator(context,list(),wait),undefined)
+  assert.equal(elapsed,0)
+  assert.equal(await selectSimulator({...context,expectApple:true},list(),wait),undefined)
+  assert.equal(elapsed,80000)
+  elapsed=0
+  const outage=async () => { throw Error('Transient outage') }
+  const late=[list(),outage,list(),list(pending),outage,list(check)]
+  assert.equal(await selectSimulator({...context,expectApple:true},() => late.shift()(),wait),30)
+  assert.equal(elapsed,100000)
+  elapsed=0
+  assert.equal(await selectSimulator(context,list(pending),wait),undefined)
+  assert.equal(elapsed,720000)
+  const failed=[list(pending),outage,list({...check,conclusion:'failure'})]
+  await assert.rejects(selectSimulator(context,() => failed.shift()(),wait),/UI tests failed/)
 })
 
 test('pairing, recovery and authorization examples are withheld', () => {
@@ -217,6 +226,26 @@ test('CLI selects the documentation path and a working gate with actual commits'
       cwd,env:{...env,...current,HEAD_REV:head},windowsHide:true,stdio:'pipe'
     }),err => err.status===1 && err.stderr.toString().includes('incomplete'))
     assert.match(run(process.execPath,[privacy,base]),/passed for 1 files/)
+    function candidateKeys() {
+      writeFileSync(env.GITHUB_OUTPUT,'')
+      const full=run(process.execPath,[scope,base,git('rev-parse','HEAD')])
+      assert.ok(full.includes('Required checks ' + all.join(', ')))
+      return JSON.parse(readFileSync(env.GITHUB_OUTPUT,'utf8').match(/^keys=(.+)$/m)[1])
+    }
+    const first=candidateKeys()
+    mkdirSync(join(cwd,'ios','MelodyUITests'),{recursive:true})
+    writeFileSync(join(cwd,'ios','MelodyUITests','Example.swift'),'Example')
+    git('add','ios')
+    git('commit','-m','Change only iPhone UI tests')
+    const changed=candidateKeys()
+    assert.deepEqual(all.filter(id => first[id] !== changed[id]),['ios'])
+    writeFileSync(join(cwd,'docs','guide.md'),'Updated example')
+    git('add','docs')
+    git('commit','-m','Update instructions')
+    assert.deepEqual(candidateKeys(),changed)
+    git('rm','ios/MelodyUITests/Example.swift')
+    git('commit','-m','Restore previous test inputs')
+    assert.deepEqual(candidateKeys(),first)
     writeFileSync(join(cwd,'note.txt'),['M1','fixture.invalid:443','x'.repeat(86)].join(' '))
     git('add','note.txt')
     assert.throws(() => execFileSync(process.execPath,[privacy,base,'--staged'],{
