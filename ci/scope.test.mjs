@@ -7,11 +7,12 @@ import { fileURLToPath } from 'node:url'
 import { cacheKey, cachePaths } from './cache.mjs'
 import { risky } from './privacy.mjs'
 import assert from 'node:assert/strict'
-import { classify, inputKeys, jobTiming, names as all, passes, runners } from './scope.mjs'
+import { classify, inputKeys, jobTiming, names as all, passes, runners, scope } from './scope.mjs'
 import { accepted, appleResult, previousJobs, selectSimulator, verifyJobs } from './evidence.mjs'
 
 const apple = ['ios', 'ios_device']
 const android = ['android_x86','android_arm']
+const withoutSimulator = all.filter(id => id !== 'ios')
 const changes = (...fields) => fields.join('\0') + '\0'
 test('input scope follows both sides of renames and includes deletions', () => {
   assert.deepEqual(classify(changes('D','docs/old.md','A','docs/icons/preview.svg')), [])
@@ -20,7 +21,8 @@ test('input scope follows both sides of renames and includes deletions', () => {
   assert.deepEqual(classify(changes('M','scripts/build-crypto-windows.ps1')), ['windows','windows_package',...android])
   assert.deepEqual(classify(changes('M','scripts/test-windows.ps1')), ['windows'])
   assert.deepEqual(classify(changes('D','crates/engine/src/store.rs')), all)
-  assert.deepEqual(classify(changes('R087','apps/melody/src/lib.rs','docs/example.md')), all)
+  assert.deepEqual(classify(changes('R087','apps/melody/src/lib.rs','docs/example.md')), withoutSimulator)
+  assert.deepEqual(classify(changes('R087','crates/engine/src/store.rs','docs/example.md')), all)
   assert.deepEqual(classify(changes('C099','docs/old.md','new.config')), all)
   assert.deepEqual(classify(changes('M','README.md','A','unknown.md')), all)
   assert.deepEqual(classify(changes('M','docs/one.md','D','scripts/package-android.ps1')), android)
@@ -32,6 +34,32 @@ test('input scope follows both sides of renames and includes deletions', () => {
   assert.deepEqual(classify(changes('R100','packaging/windows/old','ios/BuildScripts/client.sh')), ['windows_package',...apple])
   assert.deepEqual(classify(changes('M','ios/Melody/ClientLifetime.swift','D','apps/melody/src/ios.rs')), all)
   for (const input of ['', 'M\0docs/file.md',changes('C999','a','b'),changes('M','docs/x\n.md')]) assert.deepEqual(classify(input),all)
+})
+
+test('routine changes use device builds, risky or unidentified inputs keep the simulator', () => {
+  for (const file of ['apps/melody/src/lib.rs','apps/melody/src/bus/stream.rs','apps/melody/src/settings.rs',
+    'crates/domain/src/jobs.rs','crates/engine/src/wire/calls.rs']) {
+    assert.deepEqual(scope(changes('M',file)),{checks:withoutSimulator,devices:['Android','iPhone']})
+  }
+  for (const file of ['ios/Melody/InvitationCamera.swift','ios/Melody/en.lproj/InfoPlist.strings',
+    'ios/Melody/Assets.xcassets/AppIcon.appiconset/Contents.json']) {
+    assert.deepEqual(scope(changes('M',file)),{checks:['ios_device'],devices:['iPhone']})
+  }
+  assert.deepEqual(scope(changes('M','scripts/package-android.ps1')),{checks:android,devices:['Android']})
+  assert.deepEqual(scope(changes('M','docs/ios.md')),{checks:[],devices:[]})
+  assert.deepEqual(scope(changes('M','scripts/test-mobile.py','M','ci/mobile.test.py')),
+    {checks:[],devices:['Android','iPhone']})
+  for (const file of ['crates/security/src/vault.rs','crates/engine/src/store.rs','crates/engine/src/ios.rs',
+    'crates/engine/src/sdk.rs','crates/engine/src/history.rs','apps/melody/src/privacy.rs','Cargo.lock',
+    'crates/engine/Cargo.toml','apps/melody/src/unrecognized.rs','ci/scope.mjs','.github/workflows/verify.yml']) {
+    assert.deepEqual(classify(changes('M','apps/melody/src/lib.rs','D',file)),all)
+    assert.deepEqual(classify(changes('R100',file,'apps/melody/src/lib.rs')),all)
+    assert.deepEqual(classify(changes('C080','apps/melody/src/lib.rs',file)),all)
+  }
+  for (const file of ['ios/Melody/ClientLifetime.swift','ios/BuildScripts/client.sh','ios/ci_scripts/test_results.py',
+    'ios/Melody.xcodeproj/project.pbxproj','ios/Melody/Unknown.swift']) {
+    assert.deepEqual(classify(changes('R100',file,'ios/Melody/InvitationCamera.swift')),apple)
+  }
 })
 
 const base = 'a'.repeat(40)
@@ -53,6 +81,8 @@ test('each check covers the complete relevant tree including file modes, tools a
   assert.deepEqual(changed(tree.replace('100644','100755')),all)
   assert.deepEqual(changed(tree.replace(head,prior)),all)
   assert.deepEqual(changed(tree + row('.github/workflows/verify.yml')),all)
+  assert.deepEqual(changed(tree + row('apps/melody/src/lib.rs')),all)
+  assert.deepEqual(changed(tree + row('ios/Melody/InvitationCamera.swift')),apple)
   assert.deepEqual(changed(tree + row('unknown')),all)
   assert.deepEqual(changed(tree,head),all)
   assert.deepEqual(changed(tree,base,7),all)
@@ -133,7 +163,12 @@ test('only the independently computed scope can pass a draft, candidate or warm-
   assert.equal(passes(context,{},success),true)
   assert.equal(passes(context,{},skipped),false)
   assert.equal(passes({...context,trusted:false},evidence,skipped),false)
-  assert.equal(passes({...context,seed:true},{},{...success,apple:'skipped'}),true)
+  const warm = {...context,trusted:false,seed:true,required:withoutSimulator}
+  assert.equal(passes(warm,{},{...success,apple:'skipped',ios:'skipped'}),true)
+  for (const id of withoutSimulator) {
+    assert.equal(passes(warm,{},{...success,apple:'skipped',ios:'skipped',[id]:'skipped'}),false)
+  }
+  assert.equal(passes(warm,{},{...success,apple:'skipped'}),false)
   assert.equal(passes({...context,required:['ios']},{},{...skipped,apple:'success',ios:'success'}),true)
   for (const id of ['windows','windows_package']) {
     const partial={...context,required:[id]}
@@ -218,7 +253,7 @@ test('CLI selects the documentation path and a working gate with actual commits'
     git('add','docs')
     git('commit','-m','Documentation')
     const result=run(process.execPath,[scope,base,git('rev-parse','HEAD')])
-    assert.match(result,/Documentation or icon previews only/)
+    assert.match(result,/Required checks scope and privacy/)
     const output=readFileSync(env.GITHUB_OUTPUT,'utf8').split('\n')
     const outputs=Object.fromEntries(output.filter(Boolean).map(line => line.split('=')))
     for (const id of all) assert.equal(JSON.parse(outputs.jobs)[id],false)
@@ -231,6 +266,19 @@ test('CLI selects the documentation path and a working gate with actual commits'
     const head=git('rev-parse','HEAD')
     assert.ok(run(process.execPath,[scope,base,head]).includes('Required checks ' + all.join(', ')))
     assert.match(run(process.execPath,[scope,base,head],{DRAFT:'true'}),/Required checks core\n/)
+    const push={GITHUB_EVENT_NAME:'push',GITHUB_REPOSITORY:'fixture'}
+    writeFileSync(env.GITHUB_OUTPUT,'')
+    assert.ok(run(process.execPath,[scope,base,head],push).includes('Required checks ' + withoutSimulator.join(', ')))
+    const main=Object.fromEntries(readFileSync(env.GITHUB_OUTPUT,'utf8').trimEnd().split('\n').map(line=>line.split('=')))
+    assert.deepEqual(JSON.parse(main.jobs),{...Object.fromEntries(all.map(id=>[id,true])),ios:false})
+    assert.equal(main.expect_apple,'false')
+    const prepared={...needs,plan:{result:'success',outputs:main}}
+    for (const id of withoutSimulator) prepared[id]={result:'success'}
+    assert.match(run(process.execPath,[scope,'gate'],{...push,BASE_REV:base,HEAD_REV:head,
+      NEEDS:JSON.stringify(prepared)}),/Required checks passed/)
+    assert.throws(() => execFileSync(process.execPath,[scope,'gate'],{
+      cwd,env:{...env,BASE_REV:base,HEAD_REV:head,NEEDS:JSON.stringify(prepared)},windowsHide:true,stdio:'pipe'
+    }),err => err.status===1 && err.stderr.toString().includes('incomplete'))
     assert.throws(() => execFileSync(process.execPath,[scope,'gate'],{
       cwd,env:{...env,...current,HEAD_REV:head},windowsHide:true,stdio:'pipe'
     }),err => err.status===1 && err.stderr.toString().includes('incomplete'))

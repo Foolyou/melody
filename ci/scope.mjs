@@ -10,15 +10,16 @@ export const runners = {
   windows_package: 'windows-2025',
   android_x86: 'ubuntu-24.04',
   android_arm: 'ubuntu-24.04',
-  ios: 'macos-26',
+  ios: 'macos-26-intel',
   ios_device: 'macos-26-intel'
 }
 export const names = Object.keys(runners)
 const sha = /^[a-f0-9]{40}$/
 const git = args => execFileSync('git', args, { encoding: 'utf8', maxBuffer: 64 * 1024 * 1024 })
 
-function affected(file) {
+function inputs(file) {
   if (!file || /[\r\n\\\uFFFD]/.test(file) || file.includes('..')) return names
+  if (file === 'scripts/test-mobile.py' || file === 'ci/mobile.test.py') return []
   if (/^(?:README\.md|AGENTS\.md|\.github\/pull_request_template\.md|docs\/.+\.md|docs\/icons\/[^/]+\.(png|svg))$/.test(file)) return []
   if (/^(?:packaging\/windows\/|scripts\/package-windows\.ps1$|ci\/(?:package|install)-test\.ps1$)/.test(file)) return ['windows_package']
   if (file === 'scripts/build-crypto-windows.ps1') return ['windows', 'windows_package', 'android_x86', 'android_arm']
@@ -29,19 +30,52 @@ function affected(file) {
   return names
 }
 
-export function classify(raw) {
+const sharedWithoutSimulator = names.filter(id => id !== 'ios')
+const mobile = ['Android','iPhone']
+const ordinaryModules = new Set([
+  ...['access','bus','bus/stream','camera','controls','delegation','desktop','desktop/tests',
+    'lib','main','network','planning','resources','settings','workspace'].map(name => 'apps/melody/src/' + name + '.rs'),
+  ...['codex','codex/policy','link','link/recheck','monitor','native','pipe','runner','station',
+    'wire','wire/calls','wire/commands','wire/model','wire/tests','workstation','workstation/startup',
+    'workstation/supervisor'].map(name => 'crates/engine/src/' + name + '.rs'),
+  'crates/engine/examples/latency_peer.rs','crates/transport/src/net.rs','crates/transport/tests/network.rs'
+])
+
+function triggered(file) {
+  if (/^ios\/Melody\/(?:InvitationCamera\.swift$|Assets\.xcassets\/|(?:en|zh-Hans)\.lproj\/InfoPlist\.strings$)/.test(file)) return ['ios_device']
+  if (ordinaryModules.has(file) || /^crates\/(?:(?:cli|domain)\/(?:src|tests)|engine\/tests)\/[\w/-]+\.rs$/.test(file)) {
+    return sharedWithoutSimulator
+  }
+  return inputs(file)
+}
+
+export function scope(raw) {
   const fields = raw.split('\0')
-  if (fields.pop() !== '' || !fields.length) return names
+  const unknown = { checks:names, devices:mobile }
+  if (fields.pop() !== '' || !fields.length) return unknown
   const checks = new Set()
+  const devices = new Set()
   for (let i = 0; i < fields.length;) {
     const status = fields[i++]
-    if (!/^(?:[AMDT]|[RC](?:0\d\d|100))$/.test(status)) return names
+    if (!/^(?:[AMDT]|[RC](?:0\d\d|100))$/.test(status)) return unknown
     const count = /^[RC]/.test(status) ? 2 : 1
     for (let k = 0; k < count; k++) {
-      for (const id of affected(fields[i++])) checks.add(id)
+      const file = fields[i++]
+      if (!file || /[\r\n\\\uFFFD]/.test(file) || file.includes('..')) return unknown
+      for (const id of triggered(file)) checks.add(id)
+      if (file === 'scripts/test-mobile.py') for (const device of mobile) devices.add(device)
+      if (/^ios\/(?:Melody\/|Melody\.xcodeproj\/|BuildScripts\/)/.test(file)) devices.add('iPhone')
+      if (/^(?:packaging\/android\/|scripts\/package-android\.ps1$)/.test(file)) devices.add('Android')
+      if (/^(?:apps\/melody\/|crates\/(?:domain|engine|security|transport)\/(?:src\/|Cargo\.toml$)|Cargo\.(?:toml|lock)$)/.test(file)) {
+        for (const device of mobile) devices.add(device)
+      }
     }
   }
-  return names.filter(id => checks.has(id))
+  return { checks:names.filter(id => checks.has(id)), devices:mobile.filter(id => devices.has(id)) }
+}
+
+export function classify(raw) {
+  return scope(raw).checks
 }
 
 export function inputKeys(tree, base, pr) {
@@ -51,22 +85,24 @@ export function inputKeys(tree, base, pr) {
   for (const row of rows) {
     const path = row.match(/^100(?:644|755) blob [0-9a-f]{40}\t(.+)$/)?.[1]
     if (!path || path.includes('\uFFFD')) throw new Error('Unrecognized tree entry')
-    for (const id of affected(path)) hashes.get(id).update(row + '\0')
+    for (const id of inputs(path)) hashes.get(id).update(row + '\0')
   }
   return Object.fromEntries(names.map(id => [id,hashes.get(id).digest('hex')]))
 }
 
 export function plan(base, head, env = process.env) {
   if (!sha.test(base) || !sha.test(head) || git(['rev-parse', 'HEAD']).trim() !== head) throw new Error('Invalid revisions or checkout')
-  const checks = classify(git(['diff','--find-renames','--find-copies-harder','--name-status','-z',base + '...' + head,'--']))
+  const {checks,devices} = scope(git(['diff','--find-renames','--find-copies-harder','--name-status','-z',base + '...' + head,'--']))
   const draft = env.DRAFT === 'true'
   const seed = env.GITHUB_EVENT_NAME === 'push'
   const pr = Number(env.PR_NUMBER || 0)
   const before = sha.test(env.PREVIOUS_HEAD) ? env.PREVIOUS_HEAD : head + '^'
   let expectApple = false
-  if (checks.includes('ios') && env.GITHUB_HEAD_REF?.startsWith('codex/') && env.SAME_REPO === 'true') {
+  const required = checks.filter(id => seed ? id !== 'ios' : !draft || id === 'core')
+  if (required.includes('ios') && env.GITHUB_HEAD_REF?.startsWith('codex/') && env.SAME_REPO === 'true') {
     try {
-      expectApple = Boolean(git(['diff','--name-only',before,head,'--','ios/']))
+      const native = git(['diff','--name-status','-z',before,head,'--','ios/'])
+      expectApple = Boolean(native) && classify(native).includes('ios')
     } catch {
       expectApple = true
     }
@@ -76,7 +112,7 @@ export function plan(base, head, env = process.env) {
     expectApple, repo: env.GITHUB_REPOSITORY, branch: env.GITHUB_HEAD_REF, current: Number(env.GITHUB_RUN_ID),
     trusted: env.SAME_REPO === 'true' && env.GITHUB_EVENT_NAME === 'pull_request' && Number.isSafeInteger(pr) && pr > 0,
     attempt: Number(env.GITHUB_RUN_ATTEMPT), time: Date.now(), base, head, pr, draft, seed, checks,
-    required: draft ? checks.filter(id => id === 'core') : checks,
+    required, devices,
     keys: keysFor(head), runners,
     ancestorKeys(revision) {
       if (!sha.test(revision) || git(['merge-base',head,revision]).trim() !== revision) return {}
@@ -119,8 +155,10 @@ async function decide(context) {
   output('check_ios',checks.includes('ios') || checks.includes('ios_device'))
   summary([
     (draft ? 'Draft feedback' : seed ? 'Dependency preparation' : 'Candidate') + ' ' + head + ' against ' + base,
-    checks.length ? 'PR scope ' + checks.join(', ') : 'Documentation or icon previews only',
+    ...(!seed && checks.length ? ['PR scope ' + checks.join(', ')] : []),
     'Required checks ' + (required.join(', ') || 'scope and privacy'),
+    ...(!seed && context.devices.length ? ['Local device review (not run by CI): ' + context.devices.join(', ') +
+      '. Record the installed build and interactions separately. See docs/build.md.'] : []),
     'Selection took ' + Math.round(performance.now() - started) + ' ms',
     ...Object.entries(previous).map(([id,p]) =>
       'Reused [' + id + ' at ' + p.head + '](https://github.com/' + repo + '/actions/runs/' + p.run + '/job/' + p.job + ')' +
