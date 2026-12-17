@@ -10,12 +10,19 @@ from xml.etree import ElementTree
 root = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(root / "ci_scripts"))
 from configure_signing import configure
+from test_results import verified
 
 
 def require(value, message):
     if not value:
         raise SystemExit(message)
 
+
+complete = {"passedTests": 1, "failedTests": 0, "skippedTests": 0}
+require(verified(complete), "Valid simulator results rejected")
+for change in ({"passedTests": 0}, {"failedTests": 1}, {"skippedTests": 1}, {"expectedFailures": 1}, {"testFailures": [{}]}):
+    require(not verified({**complete, **change}), "Incomplete simulator results accepted")
+require(not verified({}), "Missing simulator results accepted")
 
 xcode = root / "Melody.xcodeproj"
 project = (xcode / "project.pbxproj").read_text(encoding="utf-8")

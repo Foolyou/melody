@@ -6,6 +6,7 @@ if [[ "${CI_XCODE_CLOUD:-}" != TRUE && "${CI_XCODE_CLOUD:-}" != true ]]; then
     exit 0
 fi
 
+if [[ "${CI_XCODEBUILD_ACTION:-}" == test-without-building ]]; then exit 0; fi
 python3 ios/ci_scripts/configure_signing.py
 case "$(uname -m)" in
     arm64) host=aarch64-apple-darwin; digest=aeb4105778ca1bd3c6b0e75768f581c656633cd51368fa61289b6a71696ac7e1 ;;
@@ -20,7 +21,9 @@ curl --fail --silent --show-error --location --retry 3 --proto '=https' \
 echo "$digest  rustup-init" | shasum -a 256 -c -
 chmod 700 rustup-init
 export CARGO_HOME="$tools/cargo" RUSTUP_HOME="$tools/rustup"
-./rustup-init -y --no-modify-path --profile minimal --default-toolchain 1.97.0 --target aarch64-apple-ios
-if [[ "${CI_XCODEBUILD_ACTION:-}" != archive ]]; then
+./rustup-init -y --no-modify-path --profile minimal --default-toolchain 1.97.0
+if [[ "${CI_XCODEBUILD_ACTION:-}" == build-for-testing ]]; then
     "$CARGO_HOME/bin/rustup" target add --toolchain 1.97.0 aarch64-apple-ios-sim x86_64-apple-ios
+else
+    "$CARGO_HOME/bin/rustup" target add --toolchain 1.97.0 aarch64-apple-ios
 fi

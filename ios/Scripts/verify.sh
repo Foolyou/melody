@@ -2,13 +2,23 @@
 set -euo pipefail
 umask 077
 cd "$(dirname "$0")/../.."
-sandbox="$(mktemp -d "${RUNNER_TEMP:-${TMPDIR:-/tmp}}/melody-XXXXXX")"
+if [[ "${1:-}" == simulator-test ]]; then
+    sandbox="${MELODY_TEST_BUILD:?}"
+    [[ "$(dirname "$sandbox")" == "${RUNNER_TEMP:?}" && "$(basename "$sandbox")" =~ ^melody-[[:alnum:]]{6}$ ]]
+    [[ -d "$sandbox/Simulator/Build/Products" && ! -L "$sandbox" ]]
+else
+    sandbox="$(mktemp -d "${RUNNER_TEMP:-${TMPDIR:-/tmp}}/melody-XXXXXX")"
+fi
 udid=""
-cleanup() {
+discard_phone() {
     if [[ -n "$udid" ]]; then
         xcrun simctl shutdown "$udid" >/dev/null 2>&1 || true
         xcrun simctl delete "$udid" >/dev/null 2>&1 || true
+        udid=""
     fi
+}
+cleanup() {
+    discard_phone
     if [[ -d "$sandbox" && "$sandbox" == */melody-?????? ]]; then rm -rf -- "$sandbox"; fi
 }
 trap cleanup EXIT
@@ -41,45 +51,68 @@ run_xcode() {
     local log="$sandbox/build.log" started="$SECONDS"
     if ! xcodebuild -project ios/Melody.xcodeproj -scheme Melody -hideShellScriptEnvironment "$@" 2>&1 |
         python3 ios/Scripts/progress.py "$log"; then
-        if [[ -d "$sandbox/Test.xcresult" ]]; then
-            xcrun xcresulttool get test-results summary --path "$sandbox/Test.xcresult" >"$sandbox/results.json" 2>/dev/null || true
+        if [[ -n "${bundle:-}" && -d "$bundle" ]]; then
+            xcrun xcresulttool get test-results summary --path "$bundle" >"$sandbox/results.json" 2>/dev/null || true
         fi
         python3 ios/Scripts/report.py "$log" "$sandbox/results.json"
-        if [[ "$1" == test ]]; then probe_storage || true; fi
+        if [[ "$1" == test-without-building ]]; then probe_storage || true; fi
         return 1
     fi
     echo "Melody $1 completed in $((SECONDS - started))s"
+}
+
+build_simulator() {
+    run_xcode build-for-testing -configuration Debug -destination 'generic/platform=iOS Simulator' \
+        -derivedDataPath "$sandbox/Simulator" -enableCodeCoverage NO ONLY_ACTIVE_ARCH=YES ARCHS="$(uname -m)"
+}
+
+boot_phone() {
+    udid="$(xcrun simctl create MelodyPhone com.apple.CoreSimulator.SimDeviceType.iPhone-17 "$runtime" 2>/dev/null)" || return 1
+    [[ -n "$udid" ]] || return 1
+    xcrun simctl boot "$udid" >/dev/null 2>&1 || return 1
+    xcrun simctl bootstatus "$udid" -b >/dev/null 2>&1 || return 1
+}
+
+test_simulator() {
+    local runtime bundle attempt
+    runtime="$(xcrun simctl list runtimes available -j | python3 -c 'import json,sys;print(max((r for r in json.load(sys.stdin)["runtimes"] if r.get("isAvailable") and ".iOS-" in r["identifier"]),key=lambda r:tuple(map(int,r["version"].split("."))))["identifier"])')"
+    echo "Using $runtime"
+    for attempt in 1 2; do
+        echo "Booting isolated iPhone Simulator, attempt $attempt"
+        if boot_phone; then break; fi
+        discard_phone
+        if [[ "$attempt" == 2 ]]; then echo "Simulator boot failed twice" >&2; return 1; fi
+        echo "Retrying simulator setup with the same test build"
+    done
+    if ! xcrun simctl privacy "$udid" deny camera app.melody.ios >/dev/null 2>&1; then
+        echo "Camera denial unavailable. Checking the simulator fallback."
+    fi
+    bundle="$sandbox/Test-$1.xcresult"
+    run_xcode test-without-building -configuration Debug -destination "platform=iOS Simulator,id=$udid" \
+        -test-timeouts-enabled YES -default-test-execution-time-allowance 240 \
+        -derivedDataPath "$sandbox/Simulator" -enableCodeCoverage NO -parallel-testing-enabled NO \
+        -resultBundlePath "$bundle" -testLanguage en -testRegion US
+    xcrun xcresulttool get test-results summary --path "$bundle" | python3 -B ios/ci_scripts/test_results.py
+    probe_storage
+    discard_phone
 }
 
 xcodebuild -version
 plutil -lint ios/Melody.xcodeproj/project.pbxproj ios/Melody/PrivacyInfo.xcprivacy
 case "${1:-}" in
     simulator)
-        runtime="$(xcrun simctl list runtimes available -j | python3 -c 'import json,sys;print(max((r for r in json.load(sys.stdin)["runtimes"] if r.get("isAvailable") and ".iOS-" in r["identifier"]),key=lambda r:tuple(map(int,r["version"].split("."))))["identifier"])')"
-        echo "Using $runtime"
-        udid="$(xcrun simctl create MelodyPhone com.apple.CoreSimulator.SimDeviceType.iPhone-17 "$runtime")"
-        echo "Booting isolated iPhone Simulator"
-        xcrun simctl boot "$udid"
-        xcrun simctl bootstatus "$udid" -b >/dev/null
-        if ! xcrun simctl privacy "$udid" deny camera app.melody.ios >/dev/null 2>&1; then
-            echo "Camera denial unavailable. Checking the simulator fallback."
-        fi
-        run_xcode test -configuration Debug -destination "platform=iOS Simulator,id=$udid" \
-            -test-timeouts-enabled YES -default-test-execution-time-allowance 240 \
-            -derivedDataPath "$sandbox/Simulator" -enableCodeCoverage NO -parallel-testing-enabled NO \
-            -resultBundlePath "$sandbox/Test.xcresult" -testLanguage en -testRegion US
-        xcrun xcresulttool get test-results summary --path "$sandbox/Test.xcresult" >"$sandbox/results.json"
-        python3 - "$sandbox/results.json" <<'PY'
-import json
-import sys
-from pathlib import Path
-
-stats = json.loads(Path(sys.argv[1]).read_text())
-if not (stats["passedTests"] >= 1 and stats["failedTests"] == 0 and stats["skippedTests"] == 0):
-    raise SystemExit("iOS UI validation incomplete")
-print("UI tests passed", stats["passedTests"])
-PY
-        probe_storage
+        [[ "${2:-1}" == 1 || "${2:-1}" == 2 ]] || exit 2
+        build_simulator
+        test_simulator 1
+        if [[ "${2:-1}" == 2 ]]; then test_simulator 2; fi
+        ;;
+    simulator-build)
+        build_simulator
+        echo "directory=$sandbox" >> "${GITHUB_OUTPUT:?}"
+        trap - EXIT
+        ;;
+    simulator-test)
+        test_simulator 1
         ;;
     device)
         run_xcode archive -configuration Release -destination 'generic/platform=iOS' \

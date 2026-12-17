@@ -126,6 +126,7 @@ final class MelodyUITests: XCTestCase {
         expectEmptyInvitation()
         enter("another", in: "Single-use invitation")
         app.terminate()
+        app.launchArguments.append("-VerifyMelodyTestVault")
         app.launch()
         XCTAssertTrue(button("Unlock").waitForExistence(timeout: 10))
         XCTAssertFalse(button("Request access").exists)
