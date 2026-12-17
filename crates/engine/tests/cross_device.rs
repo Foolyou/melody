@@ -252,7 +252,18 @@ async fn trusted_onboarding_is_scoped_and_revocable() -> Result<()> {
         fingerprint: a.fingerprint(),
         allow: true,
     };
-    mobile.execute(decide.clone()).await?;
+    let ack = mobile.execute(decide.clone()).await?;
+    {
+        let reloaded = Sdk::open(&dir.join("mobile"), &pass)?;
+        let [record] = reloaded.current()?.decisions.as_slice() else {
+            panic!("expected one decision receipt")
+        };
+        assert_eq!(record.receipt.command, ack.command);
+        assert_eq!(record.receipt.object, sid);
+        assert!(record.allowed);
+        assert_eq!(record.approval.detail, a.detail);
+        assert_eq!(record.approval.fingerprint(), a.fingerprint());
+    }
     assert!(owner.execute(decide).await.is_err());
     assert_eq!(master.lock().unwrap().ledger.pending.len(), 1);
     let recovery = Recovery::generate();

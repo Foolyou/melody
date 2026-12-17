@@ -48,10 +48,30 @@ pub struct Cache {
     checkpoint: String,
     pub pending: Vec<Candidate>,
     pub outbox: Vec<Queued>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub decisions: Vec<DecisionReceipt>,
     #[serde(skip)]
     streams: crate::replica::live::Streams,
 }
 impl Cache {
+    fn trim_decisions(&mut self) {
+        self.decisions.retain(|r| {
+            r.approval.epoch == self.view.epoch
+                && r.receipt.when >= self.history_from
+                && self.view.sessions.contains_key(&r.receipt.object)
+        });
+        self.decisions
+            .sort_by_key(|r| std::cmp::Reverse((r.receipt.version, r.receipt.when)));
+        self.decisions.truncate(100);
+        for entry in &mut self.outbox {
+            if entry.cmd.epoch != self.view.epoch
+                || entry.cmd.issued < self.history_from
+                || entry.status == Delivery::Rejected
+            {
+                entry.review = None;
+            }
+        }
+    }
     pub fn previews(&self) -> BTreeMap<String, Message> {
         self.streams.rows(&self.view)
     }
@@ -60,6 +80,14 @@ impl Cache {
 pub struct Queued {
     pub cmd: Command,
     pub status: Delivery,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    review: Option<Box<Approval>>,
+}
+#[derive(Clone, Serialize, Deserialize)]
+pub struct DecisionReceipt {
+    pub receipt: Receipt,
+    pub approval: Approval,
+    pub allowed: bool,
 }
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Delivery {
@@ -422,6 +450,7 @@ impl Sdk {
             history_from: self.cutoff(),
             checkpoint,
             outbox: vec![],
+            decisions: vec![],
             streams: Default::default(),
         };
         cache.view.trim_cache(cache.history_from);
@@ -467,8 +496,10 @@ impl Sdk {
                     "workspace changed, refresh before retry"
                 );
                 cache.outbox = saved.outbox;
+                cache.decisions = saved.decisions;
                 cache.view.trim_cache(cutoff);
                 cache.history_from = cache.history_from.max(cutoff);
+                cache.trim_decisions();
                 cache.checkpoint.clear();
                 db.set_book(&cached(key), cache)?;
             }
@@ -882,6 +913,7 @@ impl Sdk {
                     checkpoint: root,
                     history_from: cutoff,
                     outbox: vec![],
+                    decisions: vec![],
                     streams: Default::default(),
                 };
                 self.store.write(|db| {
@@ -911,6 +943,8 @@ impl Sdk {
                         }
                     }
                     next.outbox = saved.outbox;
+                    next.decisions = saved.decisions;
+                    next.trim_decisions();
                     next.outbox.retain(|q| {
                         q.cmd
                             .action
