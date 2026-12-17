@@ -9,7 +9,7 @@ esac
 cd "$SRCROOT/.."
 catalog="$SRCROOT/Melody/Assets.xcassets/AppIcon.appiconset"
 env -u SDKROOT -u SWIFT_EXEC -u TOOLCHAINS -u SWIFT_MODULE_CACHE_PATH \
-    xcrun --sdk macosx swift "$SRCROOT/BuildScripts/Icon.swift" "$SRCROOT/BuildScripts/Note.svg" "$catalog/AppIcon.png"
+    xcrun --sdk macosx swift "$SRCROOT/BuildScripts/Icon.swift" "apps/melody/assets/Note.svg" "$catalog/AppIcon.png"
 
 tools="$SRCROOT/build/cloud"
 out="$SRCROOT/build/rust"

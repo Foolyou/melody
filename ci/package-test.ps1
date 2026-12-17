@@ -3,6 +3,25 @@ $expected = @{}
 foreach ($binary in 'melody.exe','melody-app.exe') {
     $expected[$binary] = (Get-FileHash -LiteralPath (Join-Path 'target/release' $binary) -Algorithm SHA256).Hash
 }
+Add-Type -AssemblyName System.Drawing
+$icon = [Drawing.Icon]::ExtractAssociatedIcon((Resolve-Path 'target/release/melody-app.exe').Path)
+$expectedIcon = [Drawing.Icon]::new((Resolve-Path 'packaging/windows/Melody.ico').Path, $icon.Width, $icon.Height)
+$actualBitmap = $icon.ToBitmap()
+$expectedBitmap = $expectedIcon.ToBitmap()
+try {
+    for ($x = 0; $x -lt $icon.Width; $x++) {
+        for ($y = 0; $y -lt $icon.Height; $y++) {
+            if ($actualBitmap.GetPixel($x, $y).ToArgb() -ne $expectedBitmap.GetPixel($x, $y).ToArgb()) {
+                throw 'Windows application icon does not match the shared artwork'
+            }
+        }
+    }
+} finally {
+    $actualBitmap.Dispose()
+    $expectedBitmap.Dispose()
+    $icon.Dispose()
+    $expectedIcon.Dispose()
+}
 $tool = Join-Path $env:RUNNER_TEMP 'inno.exe'
 Invoke-WebRequest 'https://github.com/jrsoftware/issrc/releases/download/is-7_1_1/innosetup-7.1.1-x64.exe' -OutFile $tool
 if ((Get-FileHash $tool).Hash -ne '8a5a6711c3766a6e5fb74f280ba0e3551e719ce94538d901fdbd1f8f9920b3f0') { throw 'Invalid installer tool' }

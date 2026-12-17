@@ -1,4 +1,5 @@
 use super::*;
+use nsh_core::element::ImageSrc;
 pub(super) struct Palette {
     pub base: Hsla,
     pub ink: Hsla,
@@ -61,19 +62,12 @@ pub(super) fn brand() -> View {
         .gap_2()
         .items_center()
         .child(
-            view()
-                .bg(rgb(0x09664f))
-                .rounded(px(10.))
-                .w(px(36.))
-                .h(px(36.))
-                .justify_center()
-                .items_center()
-                .child(
-                    text("♫")
-                        .accessible(false)
-                        .text_color(rgb(0xffffff))
-                        .text_size(px(24.)),
-                ),
+            svg(ImageSrc::svg_markup(include_str!("../assets/Note.svg")))
+                .w(px(32.))
+                .h(px(32.))
+                .rounded(px(9.))
+                .overflow_hidden()
+                .accessible(false),
         )
         .child(
             text("Melody")

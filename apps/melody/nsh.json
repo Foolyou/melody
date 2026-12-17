@@ -5,6 +5,7 @@
   "build": 1,
   "rust": ".",
   "root": "App",
+  "icon": "assets/Note.png",
   "capabilities": { "clipboard": true, "application": true },
   "android": { "allowBackup": false, "permissions": ["CAMERA"] }
 }
