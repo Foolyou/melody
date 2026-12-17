@@ -30,7 +30,13 @@ scheme = ElementTree.parse(xcode / "xcshareddata/xcschemes/Melody.xcscheme")
 for item in scheme.findall(".//BuildableReference"):
     identifier = item.attrib["BlueprintIdentifier"]
     require(f"{identifier} = {{\n\t\t\tisa = PBXNativeTarget;" in project, "Unknown scheme target")
-require(len(scheme.findall(".//TestableReference[@skipped='NO']")) > 0, "No enabled tests")
+tests = scheme.find("./TestAction[@buildConfiguration='Debug']")
+require(tests is not None, "Missing Debug test action")
+enabled = tests.findall("./Testables/TestableReference[@skipped='NO']/BuildableReference")
+require(any(item.get("BuildableName") == "MelodyUITests.xctest" for item in enabled), "UI tests disabled")
+if sys.platform != "win32":
+    for script in ("ci_post_clone.sh", "ci_post_xcodebuild.sh"):
+        require((root / "ci_scripts" / script).stat().st_mode & 0o100, "Xcode Cloud hook not executable")
 require("CODE_SIGN_STYLE = Automatic;" in project, "Unexpected signing mode")
 require("DEVELOPMENT_TEAM" not in project, "Team settings must stay outside the project")
 require(not re.search(r"PROVISIONING_PROFILE|CODE_SIGN_IDENTITY", project), "Signing override detected")
