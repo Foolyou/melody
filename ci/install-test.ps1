@@ -1,5 +1,8 @@
 [CmdletBinding()]
-param([Parameter(Mandatory)] [string] $Installer)
+param(
+    [Parameter(Mandatory)] [string] $Installer,
+    [hashtable] $ExpectedBinaries
+)
 $ErrorActionPreference = 'Stop'
 $setup = (Resolve-Path -LiteralPath $Installer).Path
 $key = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\Melody.Workstation_is1'
@@ -38,6 +41,13 @@ function Stop-DemoInstance {
 
 try {
     if ((Invoke-SetupTest $setup $options) -ne 0) { throw 'Installation failed' }
+    if ($ExpectedBinaries) {
+        foreach ($binary in 'melody.exe','melody-app.exe') {
+            $hash = (Get-FileHash -LiteralPath (Join-Path $bin $binary) -Algorithm SHA256).Hash
+            if ($hash -cne $ExpectedBinaries[$binary]) { throw 'Installed program differs from release build' }
+        }
+        Write-Output 'Verified release binaries in the installer'
+    }
     if ((Get-ItemProperty -LiteralPath $key).InstallLocation.TrimEnd('\') -ne $bin) { throw 'Incorrect destination' }
     $state = Invoke-DemoCli @('init','--demo')
     if (!$state.server -or !$state.manager) { throw 'Services did not start' }
