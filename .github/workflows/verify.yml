@@ -61,7 +61,7 @@ jobs:
           PREVIOUS_HEAD: ${{ github.event.before }}
           GH_TOKEN: ${{ github.token }}
         run: node ci/scope.mjs "$BASE_REV" "$HEAD_REV"
-      - name: Check iOS project, test contracts and simulator retries
+      - name: Check iOS project and test scripts on Linux
         if: steps.plan.outputs.check_ios == 'true'
         run: |
           python3 -B ios/Scripts/check.py
@@ -217,9 +217,9 @@ jobs:
     name: ios / ${{ fromJSON(needs.plan.outputs.keys).ios }}
     needs: [plan, apple]
     if: >-
-      !cancelled() && needs.plan.result == 'success' && fromJSON(needs.plan.outputs.jobs).ios &&
-      (github.event_name == 'push' || (needs.apple.result == 'success' && !needs.apple.outputs.check))
-    runs-on: ${{ github.run_attempt > 1 && 'macos-26-intel' || 'macos-26' }}
+      github.event_name == 'pull_request' && !cancelled() && needs.plan.result == 'success' &&
+      fromJSON(needs.plan.outputs.jobs).ios && needs.apple.result == 'success' && !needs.apple.outputs.check
+    runs-on: macos-26-intel
     timeout-minutes: 90
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
@@ -246,7 +246,6 @@ jobs:
           lane: ios
           phase: save
       - name: Pairing, reactivation and protected storage without rebuilding
-        if: github.event_name == 'pull_request'
         env:
           MELODY_TEST_BUILD: ${{ steps.build.outputs.directory }}
         run: bash ios/Scripts/verify.sh simulator-test
