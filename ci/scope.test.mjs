@@ -93,6 +93,23 @@ test('accepts original successful jobs only from matching complete trusted runs'
   assert.deepEqual(Object.keys(accepted(run,jobs,{...context,keys:{...keys,ios:'new'}})),all.filter(id => id !== 'ios'))
 })
 
+test('a live PR reference can advance while the source run and jobs must retain the tested commit', async () => {
+  const reference = (sha,number=3,target=base) => ({...run,pull_requests:[{number,base:{sha:target},head:{sha}}]})
+  const live = reference(head)
+  const get = async (_,path) => path.includes('workflows/') ? {workflow_runs:[live]} :
+    path.includes('/jobs') ? {total_count:jobs.length,jobs} : live
+  const previous = await previousJobs(context,get)
+  assert.deepEqual(previous,evidence)
+  assert.ok(Object.values(previous).every(proof => proof.head === prior))
+  await verifyJobs(context,previous,get)
+  for (const other of [reference(base),reference(head,4),reference(head,3,prior),{...live,head_sha:head}]) {
+    assert.deepEqual(accepted(other,jobs,context),{})
+  }
+  assert.deepEqual(accepted(live,jobs.map(job => ({...job,head_sha:head})),context),{})
+  assert.deepEqual(accepted(live,jobs,{...context,ancestorKeys:() => ({})}),{})
+  await assert.rejects(verifyJobs(context,previous,async () => reference(base)))
+})
+
 test('rechecks every proof at the gate and falls back on missing or partial evidence', async () => {
   const get = async (_,path) => path.includes('workflows/') ? {workflow_runs:[run]} :
     path.includes('/jobs') ? {total_count:jobs.length,jobs} : run

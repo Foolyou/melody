@@ -25,7 +25,8 @@ function eligible(run, context) {
     run.path === '.github/workflows/verify.yml' && run.head_branch === branch &&
     run.head_repository?.full_name === repo && run.repository?.full_name === repo &&
     run.display_title === 'Verify PR ' + pr + ' against ' + base &&
-    run.pull_requests?.some(item => item.number === pr && item.base?.sha === base && item.head?.sha === run.head_sha) &&
+    run.pull_requests?.some(item => item.number === pr && item.base?.sha === base &&
+      (item.head?.sha === run.head_sha || item.head?.sha === context.head)) &&
     Number.isFinite(age) && age >= 0 && age < lifetime
 }
 
