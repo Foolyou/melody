@@ -177,12 +177,7 @@ fn collect(a: Ui) -> Pane {
     pane.timeline = a.timeline.get_untracked();
     pane.tabs = a.tabs.get_untracked();
     pane.active = active(a);
-    let split = a.split.get_untracked();
-    pane.split = pane
-        .active
-        .as_ref()
-        .filter(|_| !split.is_empty())
-        .map(|key| Destination::session(&key.space, &split));
+    pane.split = a.split.get_untracked();
     pane.positions = a.positions.get_untracked().into_iter().collect();
     a.status
         .with_untracked(|snapshot| pane.tidy(|key| permitted(snapshot, key)));
@@ -308,11 +303,8 @@ fn close_tab(a: Ui, key: &Destination) {
             last.remove(&key.space);
         }
     });
-    if key.session_id() == Some(a.split.get_untracked().as_str())
-        && a.status
-            .with_untracked(|s| s.view.as_ref().is_some_and(|v| v.id == key.space))
-    {
-        a.split.set(String::new());
+    if a.split.get_untracked().as_ref() == Some(key) {
+        a.split.set(None);
     }
     if Some(key) == active(a).as_ref() {
         let next = a
@@ -323,7 +315,7 @@ fn close_tab(a: Ui, key: &Destination) {
             a.navigate(next, false);
         } else {
             a.selected.set(String::new());
-            a.split.set(String::new());
+            a.split.set(None);
             a.message.set(String::new());
             a.anchor.set(None);
             a.go(Page::Workspace);
@@ -688,7 +680,7 @@ pub(super) fn strip(a: Ui) -> View {
         if page == Page::Workspace {
             bar = bar.child(tool(
                 Icon::Split,
-                if a.split.get().is_empty() {
+                if a.split.get().is_none() && !a.nav.menu.get() {
                     a.t("分屏对照", "Split")
                 } else {
                     a.t("结束分屏", "Close split")
@@ -706,8 +698,9 @@ pub(super) fn strip(a: Ui) -> View {
 }
 
 fn split(a: Ui) {
-    if !a.split.get_untracked().is_empty() {
-        a.split.set(String::new());
+    if a.split.get_untracked().is_some() || a.nav.menu.get_untracked() {
+        a.nav.menu.set(false);
+        a.split.set(None);
         return;
     }
     let snapshot = a.frame();
@@ -726,7 +719,13 @@ fn split(a: Ui) {
                 .map(|s| s.id.as_str())
         });
     if let Some(other) = other {
-        a.split.set(other.to_owned());
+        a.split.set(Some(Destination::session(&v.id, other)));
+    } else if snapshot
+        .spaces
+        .iter()
+        .any(|s| s.id != v.id && !s.titles.is_empty())
+    {
+        a.nav.menu.set(true);
     } else {
         a.alert.set(
             a.t(

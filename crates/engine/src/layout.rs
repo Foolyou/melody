@@ -77,9 +77,10 @@ impl Pane {
         self.split = self.split.take().filter(|item| {
             item.session_id().is_some()
                 && authorized(item)
-                && self.active.as_ref().is_some_and(|active| {
-                    active.session_id().is_some() && active.space == item.space && active != item
-                })
+                && self
+                    .active
+                    .as_ref()
+                    .is_some_and(|active| active.session_id().is_some() && active != item)
         });
         self.positions.retain(|(item, _)| {
             item.session_id().is_some()
@@ -122,8 +123,11 @@ mod tests {
         pane.split = Some(home.clone());
         pane.positions = vec![(alpha.clone(), 14), (home.clone(), 22)];
         pane.tidy(|_| true);
-        assert_eq!(pane.split, None);
+        assert_eq!(pane.split, Some(home.clone()));
         assert_eq!(pane.tabs.len(), 3);
+        pane.tidy(|item| item.space == "work");
+        assert_eq!(pane.split, None);
+        assert!(!pane.tabs.contains(&home));
         pane.split = Some(beta.clone());
         pane.tidy(|item| item.space == "work");
         assert_eq!(pane.split, Some(beta.clone()));

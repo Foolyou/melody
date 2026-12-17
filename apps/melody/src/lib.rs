@@ -2,6 +2,8 @@ mod access;
 mod bus;
 #[cfg(target_os = "android")]
 mod camera;
+#[cfg(windows)]
+mod comparison;
 mod composition;
 mod controls;
 mod delegation;
@@ -61,6 +63,7 @@ enum Page {
     Setup,
     Find,
     Plans,
+    Receipts,
 }
 fn permitted(state: &Snapshot, target: &Destination) -> bool {
     state.spaces.iter().any(|space| {
@@ -135,7 +138,7 @@ struct Ui {
     tabs: Signal<Vec<Destination>>,
     pending: Signal<Option<Navigation>>,
     timeline: Signal<bool>,
-    split: Signal<String>,
+    split: Signal<Option<Destination>>,
     side: Signal<f32>,
     message: Signal<String>,
     anchor: Signal<Option<Target>>,
@@ -241,18 +244,12 @@ impl Ui {
             TabFocus::Session(id) => {
                 self.show_session(&id, read);
                 if let Some(other) = split
-                    && other.space == target.space
-                    && let Some(right) = other.session_id()
-                    && right != id
+                    && other.session_id().is_some()
+                    && other != Destination::session(&target.space, &id)
                     && self.selected.get_untracked() == id
-                    && self.status.with_untracked(|s| {
-                        permitted(s, &other)
-                            && s.view
-                                .as_ref()
-                                .is_some_and(|v| v.sessions.contains_key(right))
-                    })
+                    && self.status.with_untracked(|s| permitted(s, &other))
                 {
-                    self.split.set(right.to_owned());
+                    self.split.set(Some(other));
                 }
             }
         }
@@ -276,8 +273,12 @@ impl Ui {
             return;
         };
         let key = Destination::session(&space, id);
-        if self.split.get_untracked() == id {
-            self.split.set(self.selected.get_untracked());
+        if self.split.get_untracked().as_ref() == Some(&key) {
+            let previous = self.selected.get_untracked();
+            self.split.set(
+                (!previous.is_empty() && previous != id)
+                    .then(|| Destination::session(&space, &previous)),
+            );
         }
         self.confirmation.set(String::new());
         self.access.set(None);
@@ -387,10 +388,10 @@ impl Ui {
             self.selected,
             self.project,
             self.new_bot,
-            self.split,
         ] {
             s.set(String::new());
         }
+        self.split.set(None);
         self.anchor.set(None);
         self.access.set(None);
         #[cfg(windows)]
@@ -442,8 +443,14 @@ impl Ui {
                         && !v.projects.contains_key(&self.project.get_untracked()))
                 {
                     self.erase();
-                } else if !split.is_empty() && !v.sessions.contains_key(&split) {
-                    self.split.set(String::new());
+                } else if split.as_ref().is_some_and(|right| {
+                    !permitted(&next, right)
+                        || (right.space == v.id
+                            && right
+                                .session_id()
+                                .is_none_or(|sid| !v.sessions.contains_key(sid)))
+                }) {
+                    self.split.set(None);
                 }
             }
         }
@@ -578,7 +585,7 @@ fn surface_on(bus: &'static Bus, slot: u8) -> impl IntoElement {
         tabs: signal(Vec::new()),
         pending: signal(None),
         timeline: signal(false),
-        split: signal(String::new()),
+        split: signal(None),
         side: signal(298.),
         message: signal(String::new()),
         anchor: signal(None),
@@ -602,6 +609,21 @@ fn surface_on(bus: &'static Bus, slot: u8) -> impl IntoElement {
     };
     #[cfg(windows)]
     desktop::mount(app);
+    #[cfg(windows)]
+    effect(move || {
+        let target = app.split.get();
+        if app.status.with_untracked(|s| s.unlocked) {
+            let remote = target.filter(|d| {
+                app.status
+                    .with_untracked(|s| s.view.as_ref().is_some_and(|v| v.id != d.space))
+            });
+            if remote.is_some() || app.status.with_untracked(|s| s.comparison.is_some()) {
+                app.status.with_untracked(|snap| {
+                    app.bus.send(app.window_id, snap, Event::Compare(remote))
+                });
+            }
+        }
+    });
     #[cfg(target_os = "android")]
     camera::permission(app);
     let code_started = signal(0u64);
@@ -825,14 +847,17 @@ fn frame(a: Ui) -> View {
     }
     let main = match page {
         Page::Pair | Page::Manage | Page::Settings => settings::page(a, page),
-        Page::Compose | Page::Plans | Page::Find => workspace::edit(a, page),
+        Page::Compose | Page::Plans | Page::Receipts | Page::Find => workspace::edit(a, page),
         Page::Project => workspace::project(a),
         _ => workspace::main(a),
     };
     if compact {
         let root = view().flex_1().child(main);
         if (page == Page::Workspace && !a.selected.get().is_empty())
-            || matches!(page, Page::Compose | Page::Pair | Page::Plans | Page::Find)
+            || matches!(
+                page,
+                Page::Compose | Page::Pair | Page::Plans | Page::Receipts | Page::Find
+            )
             || page == Page::Manage && !a.nav.section.get().root()
         {
             root

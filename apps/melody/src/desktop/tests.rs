@@ -570,6 +570,25 @@ fn MultiWorkspace() -> impl IntoElement {
             .title("Melody")
             .default_size(size(px(1260.), px(800.)))
             .content(move || {
+                let remote = other.clone();
+                let session = sid.clone();
+                on_key("ctrl+g", move |_| {
+                    bus.preview_update(|state| {
+                        state.comparison = comparison::read(
+                            &remote,
+                            &state.device,
+                            0,
+                            &Destination::session(&remote.id, &session),
+                            None,
+                        );
+                    })
+                });
+                on_key("ctrl+d", move |_| {
+                    bus.preview_update(|state| {
+                        state.spaces.truncate(1);
+                        state.comparison = None;
+                    })
+                });
                 let other = other.clone();
                 on_key("ctrl+r", move |_| {
                     bus.preview_update(|state| {
@@ -633,6 +652,34 @@ fn multi() -> Result<Headless, String> {
     let mut app = Headless::start(config).map_err(|e| e.to_string())?;
     app.wait_for("Rehearsal")?;
     Ok(app)
+}
+
+#[test]
+fn cross_workspace_comparison_is_read_only_and_revocation_preserves_active_draft()
+-> Result<(), String> {
+    let mut app = multi()?;
+    app.press("Alto")?;
+    app.wait_for("id:composer")?;
+    app.type_text("id:composer", "Keep this in Studio")?;
+    app.press("Split")?;
+    app.wait_for("id:pick-comparison")?;
+    app.press("id:pick-comparison")?;
+    app.wait_for("label:Remote · Alto")?;
+    app.press("label:Remote · Alto")?;
+    app.press_key("ctrl+g")?;
+    app.wait_for("Read only · cached on this device")?;
+    app.wait_for("No cached messages.")?;
+    assert_eq!(
+        app.screen().input_text("id:composer")?,
+        Some("Keep this in Studio")
+    );
+    app.press_key("ctrl+d")?;
+    app.wait_for_gone("id:pick-comparison", Duration::from_secs(1))?;
+    assert_eq!(
+        app.screen().input_text("id:composer")?,
+        Some("Keep this in Studio")
+    );
+    Ok(())
 }
 
 fn review_waiting(app: &mut Headless) -> Result<(), String> {

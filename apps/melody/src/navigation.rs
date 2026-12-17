@@ -256,7 +256,7 @@ impl Ui {
             self.go(Page::Setup);
             return true;
         }
-        if page == Page::Plans {
+        if matches!(page, Page::Plans | Page::Receipts) {
             self.page.set(Page::Workspace);
             self.confirmation.set(String::new());
             return true;
@@ -274,7 +274,7 @@ impl Ui {
         }
         if !self.selected.get_untracked().is_empty() {
             self.selected.set(String::new());
-            self.split.set(String::new());
+            self.split.set(None);
             self.message.set(String::new());
             self.anchor.set(None);
             return true;

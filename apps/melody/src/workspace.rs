@@ -738,20 +738,23 @@ pub(super) fn main(a: Ui) -> View {
             ),
         );
     }
-    let mut panes = view()
+    let panes = view()
         .flex_1()
         .flex_row()
         .child(conversation(a, &id, false));
-    let split = a.split.get();
-    if !a.compact.get() && !split.is_empty() && id != split {
-        panes = panes.child(
+    #[cfg(windows)]
+    let panes = if !a.compact.get() && (a.split.with(|split| split.is_some()) || a.nav.menu.get()) {
+        panes.child(
             view()
                 .flex_1()
+                .min_w(px(0.))
                 .border_l_1()
                 .border_color(palette().line)
-                .child(conversation(a, &split, true)),
-        );
-    }
+                .child(comparison::pane(a)),
+        )
+    } else {
+        panes
+    };
     panes
 }
 
@@ -853,7 +856,28 @@ pub(super) fn connection(a: Ui, s: &Snapshot) -> View {
         )
     };
     let mut v = view().gap_1().child(help(line));
-    if !s.online && !s.syncing {
+    if s.trust_failure {
+        let id = s.view.as_ref().map(|v| v.id.clone()).unwrap_or_default();
+        if a.page.get() == Page::Manage && a.nav.section.get() == Section::Server {
+            v = v
+                .child(help(a.t(
+                    "只会使用已固定的可信身份重新验证，不能跳过检查。",
+                    "Recheck against the pinned identity. No bypass.",
+                )))
+                .child(button(
+                    a.t("复验原身份", "Recheck original identity"),
+                    false,
+                    move || a.send(Event::Retry),
+                ));
+        } else {
+            v = v.child(command(
+                Icon::Shield,
+                a.t("核对身份", "Review identity"),
+                false,
+                move || a.open_section(Section::Server, &id),
+            ));
+        }
+    } else if !s.online && !s.syncing {
         v = v.child(button(a.t("重新连接", "Reconnect"), false, move || {
             a.send(Event::Retry)
         }))
@@ -1201,7 +1225,7 @@ fn decision_record(
     Some((allowed, m.device == device))
 }
 
-fn bubble(
+pub(super) fn bubble(
     a: Ui,
     author: Author,
     live: bool,
@@ -1287,7 +1311,7 @@ fn bubble(
 
 fn narrow_pane(a: Ui) -> bool {
     a.compact.get()
-        || !a.split.get().is_empty()
+        || a.split.get().is_some()
         || window().width.0 - if a.collapsed.get() { 0. } else { a.side.get() } < 575.
 }
 fn flow_width(a: Ui, inner: View) -> View {
@@ -1297,7 +1321,7 @@ fn flow_width(a: Ui, inner: View) -> View {
         .px(px(if narrow_pane(a) { 15. } else { 24. }))
         .child(inner.max_w(px(820.)).w_full())
 }
-fn conversation(a: Ui, id: &str, secondary: bool) -> View {
+pub(super) fn conversation(a: Ui, id: &str, secondary: bool) -> View {
     let sid = id.to_string();
     let key = id.to_string();
     let count = move || {
@@ -1521,7 +1545,7 @@ fn header(a: Ui, id: &str, secondary: bool) -> View {
         format!("{workspace} · {node}")
     };
     let project = &v.projects[&s.project].name;
-    if compact || secondary || !a.split.get().is_empty() {
+    if compact || secondary || a.split.get().is_some() {
         line = line.child(
             view()
                 .flex_1()
@@ -1545,10 +1569,14 @@ fn header(a: Ui, id: &str, secondary: bool) -> View {
         }
     }
     if secondary {
+        #[cfg(windows)]
+        {
+            line = line.child(comparison::picker_button(a));
+        }
         line = line.child(tool(
             Icon::Close,
             a.t("关闭对照", "Close comparison"),
-            move || a.split.set(String::new()),
+            move || a.split.set(None),
         ));
     } else {
         line = line.child(
@@ -1559,12 +1587,81 @@ fn header(a: Ui, id: &str, secondary: bool) -> View {
         );
     }
     let mut header = view().child(line).child(hairline());
+    if !secondary && snap.receipts.iter().any(|r| r.receipt.object == id) {
+        header = header.child(
+            row()
+                .px_3()
+                .flex_wrap()
+                .justify_between()
+                .child(small(a.t("已签收审批决定", "Decision acknowledged")))
+                .child(link(a.t("查看回执", "View receipts"), move || {
+                    a.go(Page::Receipts)
+                })),
+        );
+    }
     if !snap.online || snap.trust_failure || needs_attention(&snap) {
         header = header.child(view().bg(p.base).px_3().py_1().child(connection(a, &snap)));
     }
     header
 }
 
+fn receipt_history(a: Ui) -> View {
+    let snap = a.status.get();
+    let Some(v) = snap.view.as_ref() else {
+        return view();
+    };
+    let key = a.selected.get();
+    let Some(s) = v.sessions.get(&key).filter(|session| {
+        v.grant(&snap.device, now())
+            .is_ok_and(|g| g.allows(session))
+    }) else {
+        return view();
+    };
+    let mut content=view().gap_3()
+        .child(heading(s.title.clone()))
+        .child(help(format!("{} · {} · {}",snap.label(&v.id),v.projects[&s.project].name,v.nodes[&s.node].name)))
+        .child(help(a.t("回执只证明执行端已签收该次决定。执行结果请回原会话查看。本机加密保留最近 100 条审批回执，受历史期限和授权范围限制。","The receipt confirms the decision was received. Check the conversation for execution results. Up to 100 receipts are retained in the encrypted local cache, subject to access and retention.")));
+    for record in snap.receipts.iter().filter(|r| r.receipt.object == key) {
+        let receipt = &record.receipt;
+        let approval = &record.approval;
+        let action = if record.allowed {
+            a.t("批准一次", "Allowed once")
+        } else {
+            a.t("已拒绝", "Denied")
+        };
+        let first = row()
+            .flex_wrap()
+            .child(icon(Icon::Shield, 18., palette().accent))
+            .child(heading(action))
+            .child(small(ago(a, receipt.when)));
+        let mut card = panel()
+            .child(first)
+            .child(body(approval.action.clone()))
+            .child(
+                view()
+                    .p_3()
+                    .rounded(px(9.))
+                    .bg(palette().base)
+                    .selectable(true)
+                    .child(body(approval.detail.clone())),
+            );
+        for (label, value) in [
+            (a.t("原请求编号", "Original request"), approval.id.clone()),
+            (a.t("请求指纹", "Fingerprint"), approval.fingerprint()),
+            (a.t("签收编号", "Command receipt"), receipt.command.clone()),
+        ] {
+            card = card.child(
+                view()
+                    .gap_1()
+                    .selectable(true)
+                    .child(small(label))
+                    .child(body(value)),
+            );
+        }
+        content = content.child(card);
+    }
+    content
+}
 fn actionable(snapshot: &Snapshot, s: &Session) -> bool {
     snapshot.online
         && !snapshot.syncing
@@ -1676,6 +1773,14 @@ fn decision(a: Ui, sid: &str, secondary: bool, expired: bool) -> View {
                 "对照栏只读，请在主栏核对。",
                 "Compare only. Open in the main pane to decide.",
             )));
+        } else if snap.trust_failure {
+            card = card.child(
+                help(a.t(
+                    "身份校验失败，操作已阻断。",
+                    "Trust check failed. Actions blocked.",
+                ))
+                .text_color(p.danger),
+            );
         } else if let Some(status) = status {
             let hint = match status {
                 bus::DecisionState::Accepted => a.t(
@@ -1694,7 +1799,7 @@ fn decision(a: Ui, sid: &str, secondary: bool, expired: bool) -> View {
             card = card.child(help(hint)).child(button(
                 a.t("核对回执", "Check receipt"),
                 false,
-                move || a.send(Event::Retry),
+                move || a.send(Event::CheckReceipts),
             ));
         } else if expired || s.pending_approval(book.epoch, now()).is_none() {
             card = card.child(
@@ -1787,6 +1892,8 @@ fn decision(a: Ui, sid: &str, secondary: bool, expired: bool) -> View {
             );
         }
         section = section.child(card);
+    } else if s.state == State::Unconfirmed && (secondary || snap.trust_failure) {
+        section = section.child(help(a.t("尚无执行结果", "Result not confirmed")));
     } else if s.state == State::Unconfirmed {
         section = section.child(
             panel()
@@ -1799,7 +1906,7 @@ fn decision(a: Ui, sid: &str, secondary: bool, expired: bool) -> View {
                     Icon::Retry,
                     a.t("核对结果", "Check status"),
                     false,
-                    move || a.send(Event::Retry),
+                    move || a.send(Event::CheckReceipts),
                 )),
         );
     } else if !secondary
@@ -2333,6 +2440,7 @@ pub(super) fn edit(a: Ui, page: Page) -> View {
                 .child(title(match page {
                     Page::Find => a.t("搜索", "Search"),
                     Page::Plans => a.t("会话详情", "Session details"),
+                    Page::Receipts => a.t("审批回执", "Decision receipts"),
                     _ => a.t("新会话", "New session"),
                 })),
         )
@@ -2340,6 +2448,9 @@ pub(super) fn edit(a: Ui, page: Page) -> View {
     match page {
         Page::Find => {
             content = content.child(search(a));
+        }
+        Page::Receipts => {
+            content = content.child(dynamic(move || receipt_history(a)));
         }
         Page::Plans => {
             if let Some(session) = v.sessions.get(&a.selected.get()) {

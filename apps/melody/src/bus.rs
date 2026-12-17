@@ -34,6 +34,7 @@ pub enum Event {
     ClearInvite,
     Choose(String),
     Retry,
+    CheckReceipts,
     DismissRejected,
     CacheDays(u64),
     Earlier,
@@ -59,6 +60,8 @@ pub enum Event {
     Service(&'static str, bool),
     #[cfg(windows)]
     Startup(&'static str, bool),
+    #[cfg(windows)]
+    Compare(Option<melody_engine::layout::Destination>),
     #[cfg(windows)]
     Arrange(melody_engine::layout::Layout),
     #[cfg(windows)]
@@ -118,6 +121,8 @@ pub enum DecisionState {
 pub struct Snapshot {
     #[cfg(windows)]
     pub layout: Arc<melody_engine::layout::Layout>,
+    #[cfg(windows)]
+    pub comparison: Option<Arc<super::comparison::ReadOnly>>,
     pub revision: u64,
     pub(super) generation: u64,
     pub exists: bool,
@@ -157,6 +162,7 @@ pub struct Snapshot {
     pub staged: usize,
     pub uncertain: usize,
     pub decisions: BTreeMap<String, DecisionState>,
+    pub receipts: Arc<Vec<melody_engine::sdk::DecisionReceipt>>,
     pub sending: BTreeMap<String, Delivery>,
     pub rejected: usize,
     pub trust_failure: bool,
@@ -434,6 +440,8 @@ impl Bus {
             let searching = matches!(event, Event::Search(_));
             let unlocking = matches!(event, Event::Unlock(_));
             let quiet = local || refresh || searching || matches!(event, Event::Load(_));
+            #[cfg(windows)]
+            let quiet = quiet || matches!(event, Event::Compare(_));
             if !quiet {
                 task.ui.busy = true;
                 self.publish(epoch, &task);
@@ -744,6 +752,8 @@ impl Worker {
                 local: BTreeMap::new(),
                 #[cfg(windows)]
                 discovered: None,
+                #[cfg(windows)]
+                comparison: None,
                 ..initial.clone()
             };
             Peer {
@@ -797,6 +807,7 @@ impl Worker {
                 self.ui.loaded = None;
                 self.ui.created = None;
                 self.ui.decisions.clear();
+                self.ui.receipts = Default::default();
                 self.ui.sending.clear();
                 self.ui.sent = None;
                 self.due.clear();
@@ -804,6 +815,7 @@ impl Worker {
                 #[cfg(windows)]
                 {
                     self.ui.discovered = None;
+                    self.ui.comparison = None;
                 }
             }
             self.ui.unlocked = true;
@@ -939,6 +951,10 @@ impl Worker {
                     })
                 })
                 .collect();
+            #[cfg(windows)]
+            if let Some(old) = &self.ui.comparison {
+                self.ui.comparison = super::comparison::load(sdk, &old.target, Some(old));
+            }
             if let Ok(c) = sdk.current() {
                 self.ui.previews = if self.ui.online && !self.ui.trust_failure {
                     Arc::new(c.previews())
@@ -983,6 +999,16 @@ impl Worker {
                 }
                 self.ui.pending = c.pending.clone();
                 self.ui.synced = c.last_verified;
+                if self.ui.receipts.len() != c.decisions.len()
+                    || !self
+                        .ui
+                        .receipts
+                        .iter()
+                        .zip(&c.decisions)
+                        .all(|(a, b)| a.receipt.command == b.receipt.command)
+                {
+                    self.ui.receipts = Arc::new(c.decisions.clone());
+                }
                 self.ui.decisions.retain(|id, status| {
                     *status == DecisionState::Accepted
                         && c.view
@@ -1061,6 +1087,11 @@ impl Worker {
             Event::Unlock(_) | Event::Lock => unreachable!(),
             #[cfg(windows)]
             Event::CloseWindow => unreachable!(),
+            #[cfg(windows)]
+            Event::Compare(target) => {
+                self.ui.comparison =
+                    target.and_then(|key| super::comparison::load(sdk, &key, None));
+            }
             #[cfg(windows)]
             Event::Arrange(layout) => {
                 sdk.save_desktop_layout(layout.clone())?;
@@ -1400,6 +1431,24 @@ impl Worker {
                 sdk.dismiss_rejections()?;
                 self.ui.state = "";
             }
+            Event::CheckReceipts => {
+                ensure!(
+                    !self.ui.trust_failure && !sdk.blocked(&sdk.book.selected),
+                    "trust check failed"
+                );
+                sdk.check_receipts().await?;
+                sdk.sync(false).await?;
+                self.ui.state = if sdk
+                    .current()?
+                    .outbox
+                    .iter()
+                    .any(|q| q.status == Delivery::Unconfirmed)
+                {
+                    "仍在等待原请求的回执 · Still waiting for confirmation"
+                } else {
+                    "已重新核对，未重复发送 · Checked without resending"
+                };
+            }
             Event::Retry => {
                 sdk.connection()?.disconnect();
                 sdk.sync(true).await?;
@@ -1574,6 +1623,20 @@ mod tests {
             let mut view = View::empty(name);
             view.devices
                 .insert(sdk.id(), Grant::owner(sdk.id(), "Fixture".into()));
+            view.nodes.insert(
+                "local".into(),
+                melody_engine::domain::Node {
+                    id: "local".into(),
+                    name: name.into(),
+                    platform: "Windows".into(),
+                    available: true,
+                    preferred: true,
+                    last_seen: now(),
+                    capabilities: Default::default(),
+                    resources: Default::default(),
+                    agent_issue: None,
+                },
+            );
             let project = view.project(name, "workspace");
             let mut s = Session::new(&project, "local", "Example", now());
             s.id = "same".into();
@@ -1605,6 +1668,12 @@ mod tests {
             pane.tabs = tabs.clone();
             pane.active = Some(key.clone());
             pane.positions.push((key.clone(), slot + 3));
+            let remote = &tabs[1 - slot];
+            task.process(Event::Compare(Some(remote.clone()))).await?;
+            task.project_all();
+            assert_eq!(&task.ui.comparison.as_ref().unwrap().target, remote);
+            assert_eq!(&task.sdk.as_ref().unwrap().book.selected, &key.space);
+            pane.split = Some(remote.clone());
             layout.windows.push(pane);
         }
         task.process(Event::Arrange(layout.clone())).await?;
