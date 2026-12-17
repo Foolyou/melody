@@ -33,7 +33,7 @@ Android 使用 NSH 0.9.0、Android SDK 35、NDK 27.1.12297006。Windows 还需�
 
 在本地 Python 3 环境中运行 [test-mobile.py](../scripts/test-mobile.py)。Android 需要 ADB、已启用 USB 调试的 ARM64 手机和可用的应用界面。iPhone 需要已受信任的设备、Apple USB 驱动和装有 `pymobiledevice3` 的本地 Python 环境。交互检查还要求开发者服务可用。已测试 Python 3.14 与 `pymobiledevice3` 11.77.5。工具不自动建立信任关系。
 
-- Android 用本次构建记录的 SHA-256 设置 `MELODY_APK_SHA256`。从[打包脚本](../scripts/package-android.ps1)的输出取得，先核对原始 APK。脚本只使用 USB 硬件传输，模拟器同时在线也不会被选中。
+- Android 用本次构建记录的 SHA-256 设置 `MELODY_APK_SHA256`。从[打包脚本](../scripts/package-android.ps1)的输出取得，先核对原始 APK。脚本只使用 USB 硬件传输，模拟器同时在线也不会被选中。如果已配置 `ANDROID_SERIAL`，目标还须与它匹配。
 - iPhone 从内部构建记录核对 App 的产品标识、版本和构建号。在本地进程环境设置 `MELODY_IOS_BUNDLE_ID`、`MELODY_IOS_VERSION` 和 `MELODY_IOS_BUILD`。勿将本机配置写入仓库。使用 [TestFlight 或 Ad Hoc](ios.md) 已安装的对应版本。
 
 ```powershell
@@ -41,7 +41,7 @@ python -IB scripts/test-mobile.py android --sha256 $env:MELODY_APK_SHA256 --resu
 python -IB scripts/test-mobile.py ios --version $env:MELODY_IOS_VERSION --build $env:MELODY_IOS_BUILD --resume
 ```
 
-去掉 `--resume` 只核对安装版本。加上它会启动 Melody、按 Home 并返回，检查切换前后的进程和可识别控件。建议从锁定页或配对页开始。在本机内存里读取必要的系统状态与界面树，结果只输出通过或脱敏的失败原因。设备不可用、版本不符、锁屏或无法确认控件时，记录未完成并排查，不能把这次运行计入交互验收。
+去掉 `--resume` 只核对安装版本。加上它会启动 Melody、按 Home 并返回，确认 Android 前台切换，或观察同一 iPhone 进程挂起、恢复，再检查原进程和可识别控件。建议从锁定页或配对页开始。在本机内存里读取必要的系统状态与界面树，结果只输出通过或脱敏的失败原因。设备不可用、版本不符、锁屏或无法确认控件时，记录未完成并排查，不能把这次运行计入交互验收。
 
 对照改动补测具体行为，例如输入邀请码后切出再返回、退出后清空、重启锁定、使用相机、拒绝越权操作。分别记录设备平台、来源提交、安装版本、交互和实际网络结果。检查结束后撤销本次临时授权。无法使用真机时可以用独立模拟器定位问题，保留未覆盖项。常规 GitHub 作业只运行 `python -IB ci/mobile.test.py` 的合成测试。
 

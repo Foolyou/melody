@@ -1,3 +1,4 @@
+import asyncio
 import os
 import runpy
 import sys
@@ -19,9 +20,13 @@ class DeviceChecks(unittest.TestCase):
             with self.assertRaisesRegex(Failed, "local only"):
                 bench["main"]()
 
+    @patch.dict(os.environ, {"ANDROID_SERIAL": "fixture"})
     def test_android_transport_cannot_switch_to_an_emulator(self):
         devices = "fixture device transport_id:2\nemulator-5554 device transport_id:4"
         shell = bench["android_shell"]
+        with patch.dict(shell.__globals__, {"adb": lambda *args: "other"}):
+            with self.assertRaisesRegex(Failed, "target"):
+                shell()
         with patch.dict(shell.__globals__, {"adb": lambda *args: "fixture" if args[0] == "-d" else devices + "\n" + devices}):
             with self.assertRaisesRegex(Failed, "Ambiguous"):
                 shell()
@@ -58,8 +63,19 @@ class DeviceChecks(unittest.TestCase):
         with self.assertRaises(Failed):
             bench["verify_iphone"]({"org.example.other": app}, bundle, "1.0", "5")
 
+    def test_iphone_observations_require_the_same_process_and_state(self):
+        async def notifications():
+            yield {"unrelated": "event"}
+            yield ("state", [{"pid": 15, "state_description": "Running"}])
+            yield ("state", [{"pid": 17, "state_description": "Suspended"}])
+
+        observe = bench["iphone_state"]
+        asyncio.run(observe(notifications(), 17, "Suspended"))
+        with self.assertRaises(Failed):
+            asyncio.run(observe(notifications(), 17, "Running"))
+
     def test_no_success_after_lock_blank_screen_or_process_replacement(self):
-        for condition in ("normal", "locked", "blank", "restarted", "wrong launcher", "still active"):
+        for condition in ("normal", "locked", "blank", "restarted", "wrong launcher", "still active", "unknown"):
             starts = 0
             active = False
 
@@ -80,7 +96,9 @@ class DeviceChecks(unittest.TestCase):
                 if args[:2] == ("dumpsys", "window"):
                     return "" if condition == "locked" else "showing=false\ninputRestricted=false"
                 if args[:2] == ("dumpsys", "activity"):
-                    return f"topResumedActivity={package}/.Main" if active else ""
+                    if active:
+                        return f"topResumedActivity={package}/.Main"
+                    return "" if condition == "unknown" else "topResumedActivity=org.example.home/.Home"
                 return "mWakefulness=Awake"
 
             with self.subTest(condition=condition), patch("time.sleep"):

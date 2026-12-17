@@ -35,6 +35,7 @@ def adb(*args):
 def android_shell():
     serial = adb("-d", "get-serialno")
     require(serial and serial != "unknown", "Expected one authorized USB phone.")
+    require(os.environ.get("ANDROID_SERIAL", serial) == serial, "Configured Android target does not match USB.")
     transports = re.findall(
         rf"^{re.escape(serial)}[ \t]+device[ \t]+.*\btransport_id:(\d+)[ \t]*$",
         adb("devices", "-l"), re.M,
@@ -74,7 +75,9 @@ def android_resume(shell):
 
     def foreground():
         info = shell("dumpsys", "activity", "activities")
-        return any(PACKAGE + "/" in line for line in info.splitlines() if "topResumedActivity=" in line)
+        active = [line for line in info.splitlines() if "topResumedActivity=" in line and "/" in line]
+        require(len(active) == 1, "Cannot determine the Android foreground activity.")
+        return bool(re.search(r"(?<![\w.])" + re.escape(PACKAGE) + "/", active[0]))
 
     def start():
         unlocked()
@@ -107,12 +110,23 @@ def verify_iphone(rows, bundle, version, build):
             "Installed iPhone version or build differs from the recorded build.")
 
 
+async def iphone_state(events, pid, expected):
+    async for event in events:
+        if isinstance(event, (tuple, list)) and len(event) == 2 and isinstance(event[1], list):
+            for row in event[1]:
+                if isinstance(row, dict) and row.get("pid") == pid and row.get("state_description") == expected:
+                    return
+    raise CheckFailed("iPhone application state unavailable.")
+
+
 async def iphone_resume(rsd, bundle):
     from pymobiledevice3.remote.core_device.app_service import AppServiceService
     from pymobiledevice3.remote.core_device.hid_service import (
         HID_BUTTON_STATE_DOWN, HID_BUTTON_STATE_UP, IndigoHIDService,
     )
     from pymobiledevice3.services.accessibilityaudit import AccessibilityAudit
+    from pymobiledevice3.services.dvt.instruments.dvt_provider import DvtProvider
+    from pymobiledevice3.services.dvt.instruments.notifications import Notifications
     from pymobiledevice3.services.notification_proxy import RemoteNotificationProxyService
 
     async def unlocked():
@@ -138,14 +152,16 @@ async def iphone_resume(rsd, bundle):
 
     first = await start()
     await unlocked()
-    async with IndigoHIDService(rsd) as hid:
-        await hid.send_button(0x0C, 0x40, HID_BUTTON_STATE_DOWN)
-        try:
-            await asyncio.sleep(0.05)
-        finally:
-            await hid.send_button(0x0C, 0x40, HID_BUTTON_STATE_UP)
-    await asyncio.sleep(1)
-    require(await start() == first, "iPhone restarted Melody during the switch.")
+    async with DvtProvider(rsd) as provider, Notifications(provider) as events:
+        async with IndigoHIDService(rsd) as hid:
+            await hid.send_button(0x0C, 0x40, HID_BUTTON_STATE_DOWN)
+            try:
+                await asyncio.sleep(0.05)
+            finally:
+                await hid.send_button(0x0C, 0x40, HID_BUTTON_STATE_UP)
+        await asyncio.wait_for(iphone_state(events, first, "Suspended"), 15)
+        require(await start() == first, "iPhone restarted Melody during the switch.")
+        await asyncio.wait_for(iphone_state(events, first, "Running"), 10)
 
 
 async def iphone(args):
