@@ -3,13 +3,13 @@ use crate::{
     security::Key,
     station::{Setup, Station},
     store::Store,
-    transport::{Endpoint, un64},
+    transport::{Endpoint, un64, write_private},
 };
 use anyhow::{Context, Result, ensure};
 use std::{
     fs::{self, File, OpenOptions},
     io::Read,
-    os::unix::fs::{MetadataExt, OpenOptionsExt},
+    os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt, PermissionsExt},
     path::Path,
     sync::{Arc, Mutex},
 };
@@ -74,8 +74,14 @@ impl Manager {
         let parent = root.join("manager");
         let dest = Self::directory(root, name)?;
         ensure!(!dest.try_exists()?, "already initialized");
-        fs::create_dir_all(&parent)?;
-        let stage = tempfile::tempdir_in(&parent)?;
+        fs::DirBuilder::new()
+            .recursive(true)
+            .mode(0o700)
+            .create(&parent)?;
+        let stage = tempfile::Builder::new()
+            .permissions(fs::Permissions::from_mode(0o700))
+            .tempdir_in(&parent)?;
+        write_private(&stage.path().join("vault.sqlite"), &[])?;
         let station = Station::initialize(
             Store::keyed(stage.path(), key)?,
             Setup {
@@ -140,8 +146,7 @@ impl Manager {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::transport::{Identity, b64, random, write_private};
-    use std::os::unix::fs::PermissionsExt;
+    use crate::transport::{Identity, b64, random};
 
     #[test]
     fn service_credential_must_be_private_and_exactly_one_key() -> Result<()> {
@@ -169,6 +174,16 @@ mod tests {
         assert!(Manager::create(root, "../bad", "Alto", &owner, server.clone(), &key).is_err());
         assert!(Manager::create(root, "node", "Alto", "short", server.clone(), &key).is_err());
         let link = Manager::create(root, "node", "Alto", &owner, server.clone(), &key)?;
+        let instance = Manager::directory(root, "node")?;
+        assert_eq!(root.join("manager").metadata()?.mode() & 0o777, 0o700);
+        assert_eq!(instance.metadata()?.mode() & 0o777, 0o700);
+        assert_eq!(
+            instance.join("vault.sqlite").metadata()?.mode() & 0o777,
+            0o600
+        );
+        fs::set_permissions(&instance, fs::Permissions::from_mode(0o750))?;
+        assert!(Manager::resume(root, "node", &key).is_err());
+        fs::set_permissions(&instance, fs::Permissions::from_mode(0o700))?;
         assert!(link.server.is_none() && link.ipc.is_none() && link.lan.is_none());
         assert!(!serde_json::to_string(&link)?.contains(&server.access));
         assert!(Manager::create(root, "node", "Other", &owner, server, &key).is_err());
