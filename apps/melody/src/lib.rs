@@ -163,15 +163,12 @@ impl Ui {
         self.status
             .with_untracked(|s| self.bus.send(self.window_id, s, event));
     }
+    fn current_target(self, id: &str) -> Option<Target> {
+        self.frame().view.as_ref()?.sessions.get(id).map(Target::at)
+    }
     fn edit(self, id: &str, text: String, target: Option<Target>) {
         self.bus.touch();
-        let Some(target) = target.or_else(|| {
-            self.frame()
-                .view
-                .as_ref()
-                .and_then(|v| v.sessions.get(id))
-                .map(Target::at)
-        }) else {
+        let Some(target) = target.or_else(|| self.current_target(id)) else {
             return;
         };
         self.message.set(text.clone());

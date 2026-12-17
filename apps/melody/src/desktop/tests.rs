@@ -180,6 +180,27 @@ fn sidebar_project_and_window_shortcuts() -> Result<(), String> {
 }
 
 #[test]
+fn marked_text_must_be_confirmed_before_sending() -> Result<(), String> {
+    let mut app = workspace()?;
+    let input = "id:composer";
+    app.press("Alto")?;
+    app.wait_for(input)?;
+    app.type_text(input, "one\u{2006}two ")?;
+    app.compose(input, "ni\u{2006}hao")?;
+    app.wait_for("Finish typing")?;
+    assert!(!app.screen().texts().contains(&"Send"));
+    app.compose(input, "")?;
+    app.wait_for("Send")?;
+    assert_eq!(app.screen().input_text(input)?, Some("one\u{2006}two "));
+    app.compose(input, "ni")?;
+    app.wait_for("Finish typing")?;
+    app.type_text(input, "你")?;
+    app.wait_for("Send")?;
+    assert_eq!(app.screen().input_text(input)?, Some("one\u{2006}two 你"));
+    Ok(())
+}
+
+#[test]
 fn chinese_draft_split_and_keyboard_transfer() -> Result<(), String> {
     let mut app = workspace()?;
     app.press("Alto")?;
