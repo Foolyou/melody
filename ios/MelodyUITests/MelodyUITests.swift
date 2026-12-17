@@ -40,10 +40,12 @@ final class MelodyUITests: XCTestCase {
             XCTFail("Missing button in state \(state())", file: file, line: line)
             return
         }
-        if !target.isHittable { app.swipeUp() }
-        guard target.isHittable else {
-            XCTFail("Unreachable button in state \(state())", file: file, line: line)
-            return
+        if !target.isHittable {
+            app.swipeUp()
+            guard target.isHittable else {
+                XCTFail("Unreachable button in state \(state())", file: file, line: line)
+                return
+            }
         }
         target.tap()
     }
@@ -82,8 +84,10 @@ final class MelodyUITests: XCTestCase {
             XCTFail("Missing secure field in state \(state())", file: file, line: line)
             return
         }
-        if !field.isHittable { app.swipeUp() }
-        XCTAssertTrue(field.isHittable, file: file, line: line)
+        if !field.isHittable {
+            app.swipeUp()
+            XCTAssertTrue(field.isHittable, file: file, line: line)
+        }
         field.tap()
         for offset in stride(from: 0, to: value.count, by: 4) {
             let chunk = value.dropFirst(offset).prefix(4)
@@ -100,15 +104,20 @@ final class MelodyUITests: XCTestCase {
         XCTAssertTrue(value.isEmpty || value == field.placeholderValue, file: file, line: line)
     }
 
-    func testPairingSurvivesAnAppSwitchButNotARelaunch() {
+    private func createWorkspace(arguments: [String] = []) -> String {
         continueAfterFailure = false
         let passphrase = String(UInt64.random(in: 1_000_000_000_000_000...9_999_999_999_999_999))
-        app.launchArguments = ["-AppleLanguages", "(en)", "-AppleLocale", "en_US"]
+        app.launchArguments = ["-AppleLanguages", "(en)", "-AppleLocale", "en_US"] + arguments
         app.launch()
         enter(passphrase, in: "Master password")
         enter(passphrase, in: "Repeat password")
         press("Create and continue")
         press("Join workspace")
+        return passphrase
+    }
+
+    func testInvitationSurvivesSwitchAndClearsOnExit() {
+        _ = createWorkspace(arguments: ["-MelodyPairingTestWorkspace"])
         press("Scan QR code")
         expect("No valid invitation. Try again or enter it manually.")
         enter("invalid", in: "Single-use invitation")
@@ -124,8 +133,13 @@ final class MelodyUITests: XCTestCase {
         press("Back")
         press("Join workspace")
         expectEmptyInvitation()
+    }
+
+    func testRelaunchLocksVaultAndClearsInvitation() {
+        let passphrase = createWorkspace()
         enter("another", in: "Single-use invitation")
         app.terminate()
+        XCTAssertTrue(app.wait(for: .notRunning, timeout: 10))
         app.launchArguments.append("-VerifyMelodyTestVault")
         app.launch()
         XCTAssertTrue(button("Unlock").waitForExistence(timeout: 10))

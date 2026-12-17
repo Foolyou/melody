@@ -13,6 +13,8 @@ phases = [
     ("Starting test", "Starting XCTest"),
     ("Testing started", "Starting XCTest"),
     ("Test Suite ", "Running iPhone tests"),
+    ("Test Case '-[MelodyUITests.MelodyUITests testInvitationSurvivesSwitchAndClearsOnExit]' started", "Checking invitation after app switch"),
+    ("Test Case '-[MelodyUITests.MelodyUITests testRelaunchLocksVaultAndClearsInvitation]' started", "Checking locked relaunch"),
     ("Test Case ", "Running iPhone tests"),
     ("Touch ", "Assembling application"),
 ]

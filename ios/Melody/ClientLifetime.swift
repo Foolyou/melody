@@ -130,6 +130,11 @@ func workspaceDirectory() throws -> URL {
     var base = try files.url(for: .applicationSupportDirectory, in: .userDomainMask,
                              appropriateFor: nil, create: true)
         .appendingPathComponent("MelodyRust", isDirectory: true)
+    #if DEBUG && targetEnvironment(simulator)
+    if CommandLine.arguments.contains("-MelodyPairingTestWorkspace") {
+        base.appendPathComponent("PairingUITest", isDirectory: true)
+    }
+    #endif
     let attributes: [FileAttributeKey: Any] = [.protectionKey: FileProtectionType.complete]
     try files.createDirectory(at: base, withIntermediateDirectories: true, attributes: attributes)
     try files.setAttributes(attributes, ofItemAtPath: base.path)

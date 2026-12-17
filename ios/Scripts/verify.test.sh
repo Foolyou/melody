@@ -48,7 +48,8 @@ xcrun() {
             elif [[ "$CASE" == ax-* && ( "$CASE" != ax-once || "$*" == *Test-1-1.xcresult ) ]]; then
                 echo '{"passedTests":0,"failedTests":0,"skippedTests":0,"totalTestCount":0}'
             elif [[ "$CASE" == empty ]]; then echo '{}'
-            else echo '{"passedTests":1,"failedTests":0,"skippedTests":0}'; fi ;;
+            elif [[ "$CASE" == partial ]]; then echo '{"passedTests":1,"failedTests":0,"skippedTests":0}'
+            else echo '{"passedTests":2,"failedTests":0,"skippedTests":0}'; fi ;;
         *) return 1 ;;
     esac
 }
@@ -71,7 +72,7 @@ CASE=pass bash "$verify" simulator 2 >/dev/null
 CASE=ax-once bash "$verify" simulator >"$RUNNER_TEMP/diagnostic"
 grep -q 'Retrying simulator setup with the same test build' "$RUNNER_TEMP/diagnostic"
 [[ "$(cat "$TRACE")" == $'build-for-testing\ncreate\ntest-without-building\ndelete\ncreate\ntest-without-building\ndelete' ]]
-for failure in offline ax-always ax-boot ax-started ax-assertion ax-missing assertion empty plaintext; do
+for failure in offline ax-always ax-boot ax-started ax-assertion ax-missing assertion empty partial plaintext; do
     : > "$TRACE"
     if [[ "$failure" == plaintext ]]; then printf 'SQLite format 3\0' | dd of="$store/vault.sqlite" conv=notrunc 2>/dev/null; fi
     if CASE="$failure" bash "$verify" simulator >"$RUNNER_TEMP/diagnostic" 2>&1; then exit 1; fi
@@ -91,5 +92,7 @@ for phase in build-for-testing archive; do
     CASE=empty CI_XCODEBUILD_ACTION="$phase" bash ios/ci_scripts/ci_post_xcodebuild.sh
 done
 bash ios/ci_scripts/ci_post_xcodebuild.sh >/dev/null
-if CASE=empty bash ios/ci_scripts/ci_post_xcodebuild.sh >/dev/null 2>&1; then exit 1; fi
+for incomplete in empty partial; do
+    if CASE="$incomplete" bash ios/ci_scripts/ci_post_xcodebuild.sh >/dev/null 2>&1; then exit 1; fi
+done
 echo "Checked simulator reuse, bounded setup retry, diagnostics, test failure and storage rejection"
