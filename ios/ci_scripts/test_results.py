@@ -3,11 +3,15 @@ import sys
 
 
 def verified(stats):
+    if not isinstance(stats, dict):
+        return False
+    passed = stats.get("passedTests")
+    total = stats.get("totalTestCount", passed)
+    other = (stats.get("failedTests"), stats.get("skippedTests"), stats.get("expectedFailures", 0))
     return (
-        stats.get("passedTests", 0) >= 1
-        and stats.get("failedTests") == 0
-        and stats.get("skippedTests") == 0
-        and stats.get("expectedFailures", 0) == 0
+        type(passed) is int and passed > 0
+        and type(total) is int and total == passed
+        and all(type(count) is int and count == 0 for count in other)
         and not stats.get("testFailures")
     )
 

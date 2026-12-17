@@ -20,9 +20,13 @@ def require(value, message):
 
 complete = {"passedTests": 1, "failedTests": 0, "skippedTests": 0}
 require(verified(complete), "Valid simulator results rejected")
-for change in ({"passedTests": 0}, {"failedTests": 1}, {"skippedTests": 1}, {"expectedFailures": 1}, {"testFailures": [{}]}):
+require(verified({**complete, "totalTestCount": 1}), "Complete simulator run rejected")
+for change in (
+    {"passedTests": 0}, {"passedTests": True}, {"failedTests": False}, {"skippedTests": 1},
+    {"failedTests": 1}, {"expectedFailures": 1}, {"testFailures": [{}]}, {"totalTestCount": 2},
+):
     require(not verified({**complete, **change}), "Incomplete simulator results accepted")
-require(not verified({}), "Missing simulator results accepted")
+require(not verified({}) and not verified(None), "Missing simulator results accepted")
 
 xcode = root / "Melody.xcodeproj"
 project = (xcode / "project.pbxproj").read_text(encoding="utf-8")
