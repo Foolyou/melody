@@ -130,6 +130,7 @@ final class MelodyUITests: XCTestCase {
         app.launch()
         XCTAssertTrue(button("Unlock").waitForExistence(timeout: 10))
         XCTAssertFalse(button("Request access").exists)
+        XCTAssertFalse(secure("Single-use invitation").exists)
         enter(String(passphrase.dropLast()), in: "Master password")
         press("Unlock")
         expect("Check password")
