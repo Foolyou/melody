@@ -4,8 +4,13 @@ cd "$(dirname "$0")/../.."
 export RUNNER_TEMP
 scratch="${TMPDIR:-/tmp}"
 RUNNER_TEMP="$(mktemp -d "${scratch%/}/verification-XXXXXX")"
-trap 'if [[ "$RUNNER_TEMP" == */verification-?????? && ! -L "$RUNNER_TEMP" ]]; then rm -rf -- "$RUNNER_TEMP"; fi' EXIT
-trap 'echo "Verification fixture failed at line $LINENO" >&2' ERR
+phase=setup
+cleanup() {
+    local code=$?
+    if [[ "$code" != 0 ]]; then echo "Verification fixture failed during $phase at line $1" >&2; fi
+    if [[ "$RUNNER_TEMP" == */verification-?????? && ! -L "$RUNNER_TEMP" ]]; then rm -rf -- "$RUNNER_TEMP"; fi
+}
+trap 'cleanup "$LINENO"' EXIT
 export GITHUB_OUTPUT="$RUNNER_TEMP/output" TRACE="$RUNNER_TEMP/trace" CASE=retry
 store="$RUNNER_TEMP/phone/Library/Application Support/MelodyRust/client/default"
 mkdir -p "$store"
@@ -71,28 +76,40 @@ for name in plutil xcodebuild xcrun; do
 done
 export PATH="$RUNNER_TEMP/bin:$PATH"
 verify=ios/Scripts/verify.sh
+phase=invalid-build
 other="$RUNNER_TEMP/not-a-test-build"
 mkdir -p "$other/Simulator/Build/Products"
 if MELODY_TEST_BUILD="$other" bash "$verify" simulator-test >/dev/null 2>&1; then exit 1; fi
 [[ -d "$other" && ! -e "$TRACE" ]]
+phase=simulator-build
 bash "$verify" simulator-build >/dev/null
 export MELODY_TEST_BUILD
 MELODY_TEST_BUILD="$(sed 's/^directory=//' "$GITHUB_OUTPUT")"
+phase=simulator-test
 bash "$verify" simulator-test >/dev/null
 [[ ! -e "$MELODY_TEST_BUILD" ]]
 [[ "$(cat "$TRACE")" == $'build-for-testing\ncreate\ndelete\ncreate\ntest-without-building\ndelete' ]]
 : > "$TRACE"
+phase=repeat
 CASE=pass bash "$verify" simulator 2 >/dev/null
 [[ "$(cat "$TRACE")" == $'build-for-testing\ncreate\ntest-without-building\ndelete\ncreate\ntest-without-building\ndelete' ]]
 for setup in ax-daemon-once ax-future-once; do
+    phase="$setup"
     : > "$TRACE"
     CASE="$setup" bash "$verify" simulator >"$RUNNER_TEMP/diagnostic"
     grep -q 'Retrying simulator setup with the same test build' "$RUNNER_TEMP/diagnostic"
     [[ "$(cat "$TRACE")" == $'build-for-testing\ncreate\ntest-without-building\ndelete\ncreate\ntest-without-building\ndelete' ]]
 done
 for failure in offline ax-always ax-boot ax-started ax-future-started ax-assertion ax-future-assertion ax-other ax-missing assertion empty partial plaintext; do
+    phase="$failure"
     : > "$TRACE"
-    if [[ "$failure" == plaintext ]]; then printf 'SQLite format 3\0' | dd of="$store/vault.sqlite" conv=notrunc 2>/dev/null; fi
+    if [[ "$failure" == plaintext ]]; then
+        python3 - "$store/vault.sqlite" <<'PY'
+import sys
+with open(sys.argv[1], "r+b") as fixture:
+    fixture.write(b"SQLite format 3\x00")
+PY
+    fi
     if CASE="$failure" bash "$verify" simulator >"$RUNNER_TEMP/diagnostic" 2>&1; then exit 1; fi
     if [[ "$failure" == offline ]]; then
         [[ "$(cat "$TRACE")" == $'build-for-testing\ncreate\ndelete\ncreate\ndelete' ]]
@@ -104,13 +121,16 @@ for failure in offline ax-always ax-boot ax-started ax-future-started ax-asserti
         [[ "$(cat "$TRACE")" == $'build-for-testing\ncreate\ntest-without-building\ndelete' ]]
     fi
 done
+phase=post-clone
 export CI_XCODEBUILD_ACTION=test-without-building CI_RESULT_BUNDLE_PATH="$RUNNER_TEMP/fixture"
 CI_XCODE_CLOUD=TRUE CI_PRIMARY_REPOSITORY_PATH="$RUNNER_TEMP" bash ios/ci_scripts/ci_post_clone.sh
 for phase in build-for-testing archive; do
     CASE=empty CI_XCODEBUILD_ACTION="$phase" bash ios/ci_scripts/ci_post_xcodebuild.sh
 done
+phase=post-build
 bash ios/ci_scripts/ci_post_xcodebuild.sh >/dev/null
 for incomplete in empty partial; do
+    phase="post-build-$incomplete"
     if CASE="$incomplete" bash ios/ci_scripts/ci_post_xcodebuild.sh >/dev/null 2>&1; then exit 1; fi
 done
 echo "Checked simulator reuse, bounded setup retry, diagnostics, test failure and storage rejection"
