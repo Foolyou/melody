@@ -9,8 +9,10 @@ workflows:
       cache_paths:
         - $CM_BUILD_DIR/ios/build/codemagic-cache
     scripts:
+      - name: Prepare device toolchain and check test harness
+        script: node ios/Scripts/codemagic.mjs device prepare
       - name: Verify arm64 device archive
-        script: node ios/Scripts/codemagic.mjs device
+        script: node ios/Scripts/codemagic.mjs device verify
   ios-simulator:
     name: iOS simulator verification
     instance_type: mac_mini_m2
@@ -21,5 +23,7 @@ workflows:
       cache_paths:
         - $CM_BUILD_DIR/ios/build/codemagic-cache
     scripts:
+      - name: Prepare simulator toolchain and check test harness
+        script: node ios/Scripts/codemagic.mjs simulator prepare
       - name: Verify iPhone UI and storage
-        script: node ios/Scripts/codemagic.mjs simulator
+        script: node ios/Scripts/codemagic.mjs simulator verify

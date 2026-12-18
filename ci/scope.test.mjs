@@ -1,6 +1,6 @@
 import { test } from 'node:test'
 import { execFileSync } from 'node:child_process'
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
+import { existsSync, linkSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { tmpdir } from 'node:os'
 import { fileURLToPath } from 'node:url'
@@ -93,7 +93,7 @@ test('Codemagic only verifies explicitly selected first-party commits on demand'
   assert.doesNotMatch(yaml,/triggering|schedules|integrations|publishing|artifacts|ios_signing|groups:|encrypted|webhook/i)
   assert.deepEqual(Array.from(yaml.matchAll(/^  ([\w-]+):/gm),m=>m[1]),['ios-device','ios-simulator'])
   assert.deepEqual(Array.from(yaml.matchAll(/^ +script: (.+)$/gm),m=>m[1]),
-    ['device','simulator'].map(mode=>'node ios/Scripts/codemagic.mjs ' + mode))
+    ['device','simulator'].flatMap(mode=>['prepare','verify'].map(step=>'node ios/Scripts/codemagic.mjs ' + mode + ' ' + step)))
   for (const item of ['instance_type: mac_mini_m2','max_build_duration: 45','- $CM_BUILD_DIR/ios/build/codemagic-cache']) {
     assert.equal(yaml.split(item).length,3)
   }
@@ -125,6 +125,14 @@ test('only Cargo packages and dependencies from the selected Apple profile round
       mkdirSync(join(file,'..'),{recursive:true})
       writeFileSync(file,'x')
     }
+    const script = 'rust/release/build/example/build_script_build-0123456789abcdef'
+    const alias = 'rust/release/build/example/build-script-build'
+    const foreign = 'rust/release/build/example/build_script_build-fedcba9876543210'
+    writeFileSync(join(root,'build',script),'x')
+    linkSync(join(root,'build',script),join(root,'build',alias))
+    linkSync(join(root,'build','cloud/cargo/credentials.toml'),join(root,'build',foreign))
+    keep.push(script)
+    skip.push(alias,foreign)
     const cache = join(root,'cache')
     const restored = join(root,'restored')
     assert.equal(copyCache(join(root,'build'),cache,settings),keep.length)
@@ -370,7 +378,7 @@ test('CLI selects the documentation path and a working gate with actual commits'
 })
 
 test('compiler caches are separate by ABI, profile, toolchain, scripts and dependency versions', () => {
-  const lanes=[...all,'windows_crypto','android_arm_crypto','android_x86_crypto']
+  const lanes=[...all,...apple,'windows_crypto','android_arm_crypto','android_x86_crypto']
   const key=(id,input=tree,version='platform') => cacheKey(id,input,[version])
   assert.equal(new Set(lanes.map(id => key(id))).size,lanes.length)
   for (const id of lanes) {
