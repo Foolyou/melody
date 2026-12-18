@@ -196,7 +196,7 @@ fn delegation(a: Ui, v: &Book, s: &Session) -> View {
     };
     panel()
         .child(sub(a.t("任务调度", "Delegate work")))
-        .child(field(a, goal, a.t("要完成的目标", "Goal"), false))
+        .child(field(a, goal, a.t("要完成的目标", "Goal"), FieldKind::Text))
         .child(help(a.t(
             "Codex 读取目标、项目背景和已确认决定，先给出方案供你核对。",
             "Codex proposes steps using this goal, bot background and confirmed decisions.",
@@ -243,7 +243,7 @@ fn checks(a: Ui, v: &Book, s: &Session) -> View {
     let target = signal(None::<String>);
     let mut block=panel().child(sub(a.t("同版本检查","Verify a Git commit")))
         .child(help(a.t("从已授权的提交读取文档、清单及锁文件，不读取未提交的改动。","Checks the README, manifest and lockfile at one authorized commit. Uncommitted changes are excluded.")))
-        .child(field(a,version,a.t("完整 Git 提交号","Full commit hash"),false));
+        .child(field(a,version,a.t("完整 Git 提交号","Full commit hash"),FieldKind::Text));
     let mut select = view().gap_1().child(dynamic(move || {
         tab(
             a.t("自动匹配执行环境", "Select by capability"),
@@ -371,7 +371,7 @@ fn bot_controls(a: Ui, v: &Book, s: &Session, owner: bool) -> View {
                 a,
                 decision,
                 a.t("记录已确认的决定", "Add a confirmed decision"),
-                false,
+                FieldKind::Text,
             ))
             .child(button(
                 a.t("保存决定", "Save decision"),
@@ -406,12 +406,12 @@ fn bot_controls(a: Ui, v: &Book, s: &Session, owner: bool) -> View {
                         bot: (!lead).then(|| b.id.clone()),
                     },
                 ))
-                .child(field(a, name, a.t("Bot 名称", "Bot name"), false))
+                .child(field(a, name, a.t("Bot 名称", "Bot name"), FieldKind::Text))
                 .child(field(
                     a,
                     background,
                     a.t("项目背景", "Project background"),
-                    false,
+                    FieldKind::Text,
                 ))
                 .child(button(
                     a.t("保存配置", "Save configuration"),
@@ -494,184 +494,31 @@ pub(super) fn details(a: Ui, v: &Book, s: &Session, device: &str) -> View {
     ));
     if grant.admin() && s.archived && v.can_remove(&s.id) {
         let id = s.id.clone();
-        let prompt = format!("delete/{}", s.id);
-        let yes = a.confirmation.get() == prompt;
-        content = content
-            .child(help(a.t(
-                "删除后所有已连接设备都会移除此会话。外部 Codex 记录不受影响。",
-                "Delete from synced devices. Original Codex data is retained.",
-            )))
-            .child(button(
-                if yes {
-                    a.t("确认从工作区删除", "Confirm deletion from space")
-                } else {
-                    a.t("删除已归档会话", "Delete archived conversation")
-                },
-                false,
-                move || {
-                    if yes {
-                        a.send(Event::Submit(Action::Delete {
-                            session: id.clone(),
-                        }));
-                        a.go(Page::Workspace);
-                    } else {
-                        a.confirmation.set(prompt.clone());
-                    }
-                },
+        let snapshot = a.status.get();
+        if !snapshot.online || snapshot.syncing || snapshot.trust_failure {
+            return content.child(help(
+                a.t("连接验证通过后可删除。", "Connect and verify to delete."),
             ));
+        }
+        let review = Review {
+            key: format!("delete/{}/{}/{}/{}", v.id, s.id, s.generation, s.updated),
+            target: format!("{} / {} / {}", v.name, v.projects[&s.project].name, s.title),
+            effect: a.t(
+                "删除后所有已连接设备都会移除此会话。外部 Codex 记录不受影响。",
+                "Deletes this conversation from synced devices. Original Codex data is retained.",
+            ),
+            confirm: a.t("确认从工作区删除", "Confirm deletion from space"),
+        };
+        content = content.child(review.show(
+            a,
+            a.t("删除已归档会话", "Delete archived conversation"),
+            move || {
+                a.send(Event::Submit(Action::Delete {
+                    session: id.clone(),
+                }));
+                a.go(Page::Workspace);
+            },
+        ));
     }
     content
-}
-pub(super) fn compose(a: Ui, v: &Book, device: &str) -> View {
-    let Ok(grant) = v.grant(device, now()) else {
-        return view();
-    };
-    let admin = grant.admin();
-    if grant.role == melody_engine::domain::Role::Viewer || !grant.permits("codex") {
-        return view().child(help(a.t(
-            "当前设备没有新建 Codex 会话的权限",
-            "This device cannot start Codex sessions",
-        )));
-    }
-    let desired = a.new_bot.get();
-    let assigned = v.bots.get(&desired);
-    let mut content = view()
-        .gap_3()
-        .child(field(a, a.query, a.t("会话名称", "Title"), false));
-    for p in v
-        .projects
-        .values()
-        .filter(|p| assigned.is_none_or(|bot| bot.project == p.id))
-    {
-        let bot = signal(assigned.map(|bot| bot.id.clone()));
-        let mut group = panel().child(sub(p.name.clone())).child(dynamic(move || {
-            tab(
-                a.t("独立会话", "Independent"),
-                bot.get().is_none(),
-                move || bot.set(None),
-            )
-        }));
-        for b in v.bots.values().filter(|b| b.project == p.id) {
-            let id = b.id.clone();
-            let name = b.name.clone();
-            group = group.child(dynamic(move || {
-                let key = id.clone();
-                tab(&name, bot.get().as_ref() == Some(&id), move || {
-                    bot.set(Some(key.clone()))
-                })
-            }));
-        }
-        for node in v
-            .nodes
-            .values()
-            .filter(|n| !v.verifiers.contains_key(&n.id))
-        {
-            let device = node.id.clone();
-            let project = p.id.clone();
-            group = group.child(dynamic(move || {
-                let state = a.status.get();
-                let Some(v) = state.view.as_ref() else {
-                    return view();
-                };
-                let Some(node) = v.nodes.get(&device) else {
-                    return view();
-                };
-                if !node.configured("codex") || !admin && !node.capabilities.contains("codex") {
-                    return view();
-                }
-                let chosen = bot.get();
-                let config = chosen
-                    .as_ref()
-                    .and_then(|id| v.bots.get(id))
-                    .map(|b| b.execution.clone())
-                    .unwrap_or_default();
-                if !config.compatible(&device) {
-                    return view();
-                }
-                let label = format!("{} · Codex · {}", a.t("创建", "Create"), node.name);
-                let mut line = view().gap_1();
-                if !state.online || state.trust_failure || !node.ready(&config.needs(), now()) {
-                    line = line.child(help(a.t(
-                        "可建会话，暂不能执行",
-                        "Create a session now. Execution is unavailable.",
-                    )));
-                }
-                let project = project.clone();
-                let device = device.clone();
-                line.child(button(&label, true, move || {
-                    let title = a.query.get_untracked();
-                    if title.trim().is_empty() {
-                        a.alert.set(a.t("请填写会话名称", "Enter a title").into());
-                        return;
-                    }
-                    a.send(Event::Submit(Action::Create {
-                        project: project.clone(),
-                        node: device.clone(),
-                        title,
-                        bot: chosen.clone(),
-                    }))
-                }))
-            }));
-        }
-        if admin {
-            let project = p.id.clone();
-            let name = signal(String::new());
-            let background = signal(String::new());
-            let more = signal(false);
-            group = group
-                .child(link(
-                    a.t("添加项目 Bot", "Add project bot"),
-                    move || more.update(|b| *b = !*b),
-                ))
-                .child(dynamic(move || {
-                    if !more.get() {
-                        return view();
-                    }
-                    let key = project.clone();
-                    view()
-                        .gap_2()
-                        .child(field(a, name, a.t("Bot 名称", "Bot name"), false))
-                        .child(field(a, background, a.t("背景", "Background"), false))
-                        .child(button(a.t("创建 Bot", "Create bot"), false, move || {
-                            if name.get_untracked().trim().is_empty() {
-                                return;
-                            }
-                            a.send(Event::Submit(Action::NewBot {
-                                project: key.clone(),
-                                name: name.get_untracked(),
-                                background: background.get_untracked(),
-                            }));
-                            a.page.set(Page::Workspace);
-                        }))
-                }));
-            #[cfg(windows)]
-            if a.status.get_untracked().route == "IPC" {
-                group = group.child(native_picker(a, &p.id));
-            }
-        }
-        content = content.child(group);
-    }
-    content
-}
-#[cfg(windows)]
-fn native_picker(a: Ui, project: &str) -> View {
-    let id = project.to_string();
-    let scope = id.clone();
-    view().gap_2().child(link(a.t("查看此目录的 Codex 会话","Find local Codex threads"),move||a.send(Event::Discover(id.clone()))))
-        .child(dynamic(move||{
-            let snapshot=a.status.get();
-            let mut list=view().gap_1();
-            let Some((_,threads))=snapshot.discovered.as_ref().filter(|(p,_)|p==&scope) else {return list};
-            if threads.is_empty(){return list.child(help(a.t("没有匹配的本机会话","No matching conversations")))}
-            list=list.child(help(a.t("确认后对本项目已授权的设备开放该会话文字。原客户端占用时只能查看。","Linking shares text with authorized project devices. Threads held by the original app remain read-only.")));
-            for item in threads {
-                let item=item.clone();let project=scope.clone();let key=format!("link/{}",item.id);
-                let confirm=a.confirmation.get()==key;
-                let title=if confirm{a.t("确认关联原会话","Confirm link").to_string()}else{item.title.clone()};
-                list=list.child(button(&title,confirm,move||{
-                    if confirm {a.send(Event::Attach(project.clone(),item.clone()));}else{a.confirmation.set(key.clone());}
-                }));
-            }
-            list
-        }))
 }

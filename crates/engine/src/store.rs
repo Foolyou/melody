@@ -79,7 +79,7 @@ impl Store {
         let key = Zeroizing::new(bytes.as_slice().try_into()?);
         Self::keyed(dir, &key)
     }
-    fn keyed(dir: &Path, key: &Key) -> Result<Self> {
+    pub(crate) fn keyed(dir: &Path, key: &Key) -> Result<Self> {
         let db = Connection::open(dir.join("vault.sqlite"))?;
         let code = unsafe { rusqlite::ffi::sqlite3_key(db.handle(), key.as_ptr().cast(), 32) };
         ensure!(code == rusqlite::ffi::SQLITE_OK, "cannot set database key");

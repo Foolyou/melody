@@ -613,7 +613,7 @@ pub(crate) async fn save(station: &Shared, actor: Option<&str>) -> Result<String
     let _ = cleanup(station, &mut channel).await;
     Ok(mark)
 }
-#[cfg(windows)]
+#[cfg(any(windows, target_os = "linux"))]
 pub(crate) async fn periodic(station: Shared) {
     loop {
         if guard(&station).is_ok_and(|m| m.authority.is_some()) {
@@ -809,7 +809,13 @@ impl Sdk {
                 && snapshot.view.devices.len() == 1,
             "recovery not confirmed"
         );
-        self.insert(peer, snapshot.view, snapshot.pending, snapshot.root)?;
+        self.insert(
+            peer,
+            snapshot.view,
+            snapshot.pending,
+            snapshot.root,
+            crate::sdk::Origin::Recovery,
+        )?;
         Ok(backed_up)
     }
 }

@@ -46,7 +46,18 @@ pub enum Work {
         lan: bool,
         #[arg(long)]
         endpoint: Option<PathBuf>,
+        #[arg(long, requires="endpoint", conflicts_with_all=["demo","lan","project"])]
+        allow_folders: bool,
     },
+    #[command(about = "Import Manager links from standard input or a trusted local setup pipe")]
+    ConnectManager {
+        #[arg(long)]
+        pipe: Option<String>,
+    },
+    #[command(about = "Verify a fresh signed response from this Manager via its Server")]
+    ProbeManager,
+    #[command(about = "Open a new project by absolute directory on the selected Manager")]
+    OpenProject,
     Status,
     Manager {
         #[command(subcommand)]
@@ -247,6 +258,20 @@ fn read(c: &Config, english: &str, chinese: &str, hide: bool) -> Result<Zeroizin
 fn password(c: &Config) -> Result<Zeroizing<String>> {
     read(c, "Master password", "主密码", true)
 }
+fn client(c: &Config, dir: &Path) -> Result<Sdk> {
+    let pass = password(c)?;
+    if c.interactive {
+        ensure!(
+            *pass == *read(c, "Confirm password", "确认主密码", true)?,
+            "password mismatch"
+        );
+    }
+    if melody_engine::store::Store::exists(dir) {
+        Sdk::open(dir, &pass)
+    } else {
+        Sdk::create(dir, &pass)
+    }
+}
 fn confirm(c: &Config) -> Result<()> {
     ensure!(c.interactive, "interactive input required");
     ensure!(
@@ -275,6 +300,7 @@ pub async fn start(c: &Config) -> Result<()> {
                     demo: false,
                     lan: false,
                     endpoint: None,
+                    allow_folders: false,
                 },
             )
             .await
@@ -288,6 +314,7 @@ pub async fn start(c: &Config) -> Result<()> {
                     demo: true,
                     lan: false,
                     endpoint: None,
+                    allow_folders: false,
                 },
             )
             .await
@@ -329,13 +356,22 @@ pub async fn work(c: &Config, cmd: Work) -> Result<()> {
         Work::Manager {
             action: Manager::Run,
         } => return i.run().await,
+        Work::ConnectManager { pipe: Some(pipe) } => {
+            let mut sdk = client(c, &dir)?;
+            i.enroll(&mut sdk, &pipe).await?;
+            return status(c).await;
+        }
         Work::Init {
             project,
             demo,
             lan,
             endpoint: path,
+            allow_folders,
         } => {
-            ensure!(demo == project.is_empty(), "invalid projects");
+            ensure!(
+                (demo || allow_folders) == project.is_empty(),
+                "invalid projects"
+            );
             let projects = if demo {
                 vec![
                     ("Project Alpha".into(), "sample/alpha".into()),
@@ -350,28 +386,21 @@ pub async fn work(c: &Config, cmd: Work) -> Result<()> {
                     .collect()
             };
             let external = path.as_deref().map(endpoint).transpose()?;
-            let pass = password(c)?;
-            if c.interactive {
-                ensure!(
-                    *pass == *read(c, "Confirm password", "确认主密码", true)?,
-                    "password mismatch"
-                );
-            }
-            let mut sdk = if melody_engine::store::Store::exists(&dir) {
-                Sdk::open(&dir, &pass)?
-            } else {
-                Sdk::create(&dir, &pass)?
-            };
+            let mut sdk = client(c, &dir)?;
             if let Some(server) = external {
                 ensure!(!lan, "configure one path at a time");
-                i.configure(
-                    &mut sdk,
-                    projects,
-                    "Workspace".into(),
-                    Some(server),
-                    None,
-                    demo,
-                )?;
+                if allow_folders {
+                    i.configure_folders(&mut sdk, server, i.name.clone())?;
+                } else {
+                    i.configure(
+                        &mut sdk,
+                        projects,
+                        "Workspace".into(),
+                        Some(server),
+                        None,
+                        demo,
+                    )?;
+                }
                 i.start("manager").await?;
             } else {
                 i.create_local(&mut sdk, projects, "Workspace".into(), demo, lan)
@@ -417,6 +446,25 @@ pub async fn work(c: &Config, cmd: Work) -> Result<()> {
     }
     let old = password(c)?;
     let mut sdk = Sdk::open(&dir, &old)?;
+    if matches!(cmd, Work::ProbeManager) {
+        let (path, node) = sdk.probe_manager().await?;
+        let caps = node.usable();
+        c.print("Manager verified","已验证执行端",json!({"state":"connected","path":path,"codex":caps.contains("codex"),"folders":caps.contains("project:open")}));
+        return Ok(());
+    }
+    if matches!(cmd, Work::ConnectManager { pipe: None }) {
+        ensure!(!io::stdin().is_terminal(), "private setup input required");
+        let line = read(c, "Manager link", "执行端连接信息", true)?;
+        ensure!(line.len() <= 65536, "invalid manager link");
+        let link = serde_json::from_str(&line).context("invalid manager link")?;
+        sdk.connect_manager(link).await?;
+        c.print(
+            "Manager verified",
+            "已验证执行端",
+            json!({"state":"connected"}),
+        );
+        return Ok(());
+    }
     if matches!(cmd, Work::ChangePassword) {
         let next = read(c, "New password", "新主密码", true)?;
         ensure!(
@@ -502,7 +550,7 @@ pub async fn work(c: &Config, cmd: Work) -> Result<()> {
             c.print(
                 "Devices",
                 "设备",
-                json!({"paired":v.devices,"requests":current.pending}),
+                json!({"current":sdk.id(),"paired":v.devices,"requests":current.pending}),
             );
             return Ok(());
         }
@@ -645,6 +693,11 @@ pub async fn work(c: &Config, cmd: Work) -> Result<()> {
             );
             return Ok(());
         }
+        Work::OpenProject => Action::OpenProject {
+            node: current.link.peer.id(),
+            name: read(c, "Project name", "项目名称", false)?.to_string(),
+            directory: read(c, "Absolute folder path", "工作目录绝对路径", false)?.to_string(),
+        },
         Work::Create { project, node } => Action::Create {
             project,
             node,

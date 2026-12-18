@@ -46,12 +46,7 @@ fn project_path(station: &Station, actor: &str, project: &str) -> Result<PathBuf
         station.online && !station.setup().synthetic && v.grant(actor, now())?.admin(),
         "owner confirmation required"
     );
-    Ok(PathBuf::from(
-        &v.projects
-            .get(project)
-            .context("unknown project")?
-            .directory,
-    ))
+    station.checked_folder(project)
 }
 fn read_messages(s: &mut Session, history: &Value) -> Result<()> {
     let turns = history["turns"]

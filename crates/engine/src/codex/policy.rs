@@ -37,7 +37,13 @@ impl Profile {
         if self.planning {
             filesystem[":workspace_roots"] = "read".into();
         }
-        json!({
+        #[cfg(target_os = "linux")]
+        if let Ok(executable) = Codex::executable()
+            && let Some(path) = executable.to_str()
+        {
+            filesystem[path] = "read".into();
+        }
+        let mut profile = json!({
             "cwd": self.root,
             "runtimeWorkspaceRoots": [&self.root],
             "approvalPolicy": "untrusted",
@@ -56,7 +62,11 @@ impl Profile {
                 "shell_environment_policy":{"inherit":"core","use_profile":false},
                 "web_search":"disabled"
             }
-        })
+        });
+        if !cfg!(windows) {
+            profile["config"].as_object_mut().unwrap().remove("windows");
+        }
+        profile
     }
     pub(super) fn verify(&self, response: &Value) -> Result<()> {
         let sandbox = &response["sandbox"];
@@ -164,6 +174,57 @@ mod tests {
         Ok(())
     }
 
+    #[cfg(target_os = "linux")]
+    #[tokio::test]
+    #[ignore = "requires Linux Codex and kernel sandbox support, no model call"]
+    async fn linux_confines_reads_and_writes_to_the_selected_project() -> Result<()> {
+        let root = planning_dir()?;
+        let a = root.path().join("alpha");
+        let b = root.path().join("beta");
+        for path in [&a, &b] {
+            std::fs::create_dir(path)?;
+            std::fs::write(path.join("sample.txt"), "ALTO")?;
+        }
+        for planning in [false, true] {
+            let scope = Profile::new(&a, planning)?;
+            let mut params = scope.arguments();
+            params["ephemeral"] = true.into();
+            let config = toml::Value::try_from(&params["config"]["permissions"][&scope.key])?;
+            let option = format!("permissions.{}={config}", scope.key);
+            let mut server =
+                Codex::launch(&a, &["-c", "project_root_markers=[]", "-c", &option]).await?;
+            ensure!(server.ready().await?, "login required");
+            scope.verify(&server.request("thread/start", params).await?)?;
+            for (line, allowed) in [
+                ("cat sample.txt", true),
+                ("cat ../beta/sample.txt", false),
+                ("echo sample > test.txt", !planning),
+                ("echo sample > ../beta/test.txt", false),
+            ] {
+                let result=server.request("command/exec",json!({"cwd":a,"command":["/bin/sh","-c",line],"timeoutMs":10000,"permissionProfile":scope.key})).await?;
+                let status = result["exitCode"]
+                    .as_i64()
+                    .context("execution not verified")?;
+                assert_eq!(status == 0, allowed, "{line}");
+                if line.starts_with("cat") {
+                    assert_eq!(
+                        result["stdout"]
+                            .as_str()
+                            .is_some_and(|s| s.contains("ALTO")),
+                        allowed
+                    );
+                }
+            }
+            assert_eq!(a.join("test.txt").exists(), !planning);
+            assert!(!b.join("test.txt").exists());
+            if !planning {
+                std::fs::remove_file(a.join("test.txt"))?;
+            }
+        }
+        Ok(())
+    }
+
+    #[cfg(windows)]
     #[tokio::test]
     #[ignore = "requires Windows Codex with MXC, uses only disposable markers and no model call"]
     async fn mxc_confines_reads_and_writes_to_the_selected_project() -> Result<()> {

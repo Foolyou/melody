@@ -2,8 +2,15 @@ mod access;
 mod bus;
 #[cfg(target_os = "android")]
 mod camera;
+#[cfg(windows)]
+mod comparison;
+mod composition;
 mod controls;
 mod delegation;
+mod icons;
+mod navigation;
+use icons::{Icon, icon};
+use navigation::{Filter, Section, Setup};
 #[cfg(windows)]
 mod desktop;
 #[cfg(target_os = "ios")]
@@ -56,6 +63,7 @@ enum Page {
     Setup,
     Find,
     Plans,
+    Receipts,
 }
 fn permitted(state: &Snapshot, target: &Destination) -> bool {
     state.spaces.iter().any(|space| {
@@ -112,6 +120,7 @@ impl InvitationInput {
 #[derive(Clone, Copy)]
 struct Ui {
     bus: &'static Bus,
+    nav: navigation::Controls,
     window_id: u64,
     #[cfg(windows)]
     slot: u8,
@@ -121,6 +130,7 @@ struct Ui {
     new_bot: Signal<String>,
     collapsed: Signal<bool>,
     compact: Memo<bool>,
+    second: Signal<u64>,
     status: Signal<Arc<Snapshot>>,
     page: Signal<Page>,
     zh: Signal<bool>,
@@ -128,7 +138,7 @@ struct Ui {
     tabs: Signal<Vec<Destination>>,
     pending: Signal<Option<Navigation>>,
     timeline: Signal<bool>,
-    split: Signal<String>,
+    split: Signal<Option<Destination>>,
     side: Signal<f32>,
     message: Signal<String>,
     anchor: Signal<Option<Target>>,
@@ -149,6 +159,8 @@ struct Ui {
     #[cfg(windows)]
     lan: Signal<bool>,
     density: Signal<u8>,
+    appearance: Signal<Appearance>,
+    note: Signal<String>,
 }
 impl Ui {
     fn t(self, zh: &'static str, en: &'static str) -> &'static str {
@@ -162,6 +174,42 @@ impl Ui {
         self.confirmation.set(String::new());
         self.status
             .with_untracked(|s| self.bus.send(self.window_id, s, event));
+    }
+    fn take_review(self, key: &str) -> bool {
+        if !self.confirmation.with_untracked(|k| k == key) {
+            return false;
+        }
+        self.confirmation.set(String::new());
+        let current = self.frame();
+        let shown = self.status.get_untracked();
+        let snapshot_key =
+            |s: &Snapshot| s.view.as_ref().map(|v| (v.id.clone(), v.epoch, v.revision));
+        let mut ready = current.unlocked
+            && !current.busy
+            && shown.generation == current.generation
+            && shown.device == current.device
+            && snapshot_key(&shown) == snapshot_key(&current);
+        #[cfg(windows)]
+        if key.starts_with("service/") {
+            return ready
+                && shown.server == current.server
+                && shown.manager == current.manager
+                && shown.startup == current.startup;
+        }
+        ready &= current.online
+            && !current.trust_failure
+            && !current.syncing
+            && current
+                .view
+                .as_ref()
+                .is_some_and(|v| v.grant(&current.device, now()).is_ok());
+        if !ready {
+            self.alert.set(
+                self.t("状态已变化，请重新核对。", "State changed. Review again.")
+                    .into(),
+            );
+        }
+        ready
     }
     fn current_target(self, id: &str) -> Option<Target> {
         self.frame().view.as_ref()?.sessions.get(id).map(Target::at)
@@ -185,6 +233,18 @@ impl Ui {
                 changed: true,
             },
         ));
+    }
+    fn append_draft(self, session: &str, extra: &str) {
+        let extra = extra.trim();
+        if extra.is_empty() || self.selected.get_untracked() != session {
+            return;
+        }
+        let mut original = self.message.get_untracked();
+        if !original.is_empty() && !original.ends_with('\n') {
+            original.push('\n');
+        }
+        original.push_str(extra);
+        self.edit(session, original, self.anchor.get_untracked());
     }
     fn follow(self, target: Destination) {
         self.navigate(target, true);
@@ -220,7 +280,12 @@ impl Ui {
         }
         self.pending.set(None);
         match target.focus {
-            TabFocus::Manage => self.go(Page::Manage),
+            TabFocus::Manage => {
+                self.go(Page::Manage);
+                if self.nav.source.get_untracked() == Some(Page::Inbox) {
+                    self.nav.section.set(Section::Clients);
+                }
+            }
             TabFocus::Project(ref id) => {
                 self.go(Page::Project);
                 self.project.set(id.clone());
@@ -229,18 +294,12 @@ impl Ui {
             TabFocus::Session(id) => {
                 self.show_session(&id, read);
                 if let Some(other) = split
-                    && other.space == target.space
-                    && let Some(right) = other.session_id()
-                    && right != id
+                    && other.session_id().is_some()
+                    && other != Destination::session(&target.space, &id)
                     && self.selected.get_untracked() == id
-                    && self.status.with_untracked(|s| {
-                        permitted(s, &other)
-                            && s.view
-                                .as_ref()
-                                .is_some_and(|v| v.sessions.contains_key(right))
-                    })
+                    && self.status.with_untracked(|s| permitted(s, &other))
                 {
-                    self.split.set(right.to_owned());
+                    self.split.set(Some(other));
                 }
             }
         }
@@ -264,13 +323,29 @@ impl Ui {
             return;
         };
         let key = Destination::session(&space, id);
-        if self.split.get_untracked() == id {
-            self.split.set(self.selected.get_untracked());
+        if self.split.get_untracked().as_ref() == Some(&key) {
+            let previous = self.selected.get_untracked();
+            self.split.set(
+                (!previous.is_empty() && previous != id)
+                    .then(|| Destination::session(&space, &previous)),
+            );
         }
         self.confirmation.set(String::new());
         self.access.set(None);
         #[cfg(windows)]
         resources::clear(self);
+        match self.page.get_untracked() {
+            Page::Pair => self.leave_pair(),
+            Page::Setup => self.exit_setup(),
+            Page::Manage if self.nav.section.get_untracked() == Section::Invite => {
+                self.send(Event::ClearInvite)
+            }
+            _ => {}
+        }
+        self.nav.dismiss();
+        self.nav.last.update(|last| {
+            last.insert(space.clone(), id.to_owned());
+        });
         self.selected.set(id.to_owned());
         self.page.set(Page::Workspace);
         self.message.set(String::new());
@@ -294,6 +369,32 @@ impl Ui {
     }
     fn go(self, p: Page) {
         self.bus.touch();
+        self.nav.dismiss();
+        if p != Page::Compose {
+            self.nav.draft_project.set(String::new());
+        }
+        let previous = self.page.get_untracked();
+        if p != previous {
+            if previous == Page::Pair {
+                self.leave_pair();
+            }
+            if previous == Page::Setup {
+                self.exit_setup();
+            }
+            if previous == Page::Manage && self.nav.section.get_untracked() == Section::Invite {
+                self.send(Event::ClearInvite);
+            }
+            if p != Page::Manage {
+                self.nav.section.set(Section::Overview);
+                self.nav.inspecting.set(String::new());
+            }
+            if matches!(
+                p,
+                Page::Inbox | Page::Find | Page::Settings | Page::Setup | Page::Compose
+            ) {
+                self.nav.source.set(None);
+            }
+        }
         self.new_bot.set(String::new());
         if p != self.page.get_untracked() {
             self.query.set(String::new());
@@ -330,6 +431,7 @@ impl Ui {
             self.confirm,
             self.message,
             self.confirmation,
+            self.note,
             self.code,
             self.query,
             self.folder,
@@ -337,10 +439,10 @@ impl Ui {
             self.selected,
             self.project,
             self.new_bot,
-            self.split,
         ] {
             s.set(String::new());
         }
+        self.split.set(None);
         self.anchor.set(None);
         self.access.set(None);
         #[cfg(windows)]
@@ -354,6 +456,7 @@ impl Ui {
         }
         #[cfg(windows)]
         desktop::save();
+        self.nav.clear();
         self.bus.lock();
         self.tabs.set(vec![]);
         self.pending.set(None);
@@ -362,26 +465,6 @@ impl Ui {
         desktop::reset(self);
         self.status.set(self.frame());
     }
-    fn back(self) -> bool {
-        #[cfg(any(target_os = "android", target_os = "ios"))]
-        if keyboard_height().0 > 0.0 {
-            dismiss_keyboard();
-            return true;
-        }
-        if self.page.get_untracked() != Page::Workspace {
-            if self.page.get_untracked() == Page::Pair {
-                self.send(Event::Cancel);
-                self.code.set(String::new());
-            }
-            self.go(Page::Workspace);
-            return true;
-        }
-        if !self.selected.get_untracked().is_empty() {
-            self.selected.set(String::new());
-            return true;
-        }
-        false
-    }
     fn tick(self) {
         let next = self.frame();
         let last = self.status.get_untracked();
@@ -389,7 +472,27 @@ impl Ui {
             return;
         }
         let switched = next.view.as_ref().map(|v| &v.id) != last.view.as_ref().map(|v| &v.id);
+        if next.trust_failure != last.trust_failure
+            || next.online != last.online
+            || next.view.as_ref().map(|v| v.epoch) != last.view.as_ref().map(|v| v.epoch)
+        {
+            self.confirmation.update(|key| match key.as_str() {
+                "queue" | "keep-draft" => *key = "keep-draft".into(),
+                _ => key.clear(),
+            });
+        }
+        #[cfg(windows)]
+        if (next.manager != last.manager
+            || next.server != last.server
+            || next.startup != last.startup)
+            && self
+                .confirmation
+                .with_untracked(|key| key.starts_with("service/"))
+        {
+            self.confirmation.set(String::new());
+        }
         if !next.unlocked {
+            self.nav.clear();
             self.tabs.set(vec![]);
             self.pending.set(None);
             #[cfg(windows)]
@@ -410,13 +513,38 @@ impl Ui {
                         && !v.projects.contains_key(&self.project.get_untracked()))
                 {
                     self.erase();
-                } else if !split.is_empty() && !v.sessions.contains_key(&split) {
-                    self.split.set(String::new());
+                } else if split.as_ref().is_some_and(|right| {
+                    !permitted(&next, right)
+                        || (right.space == v.id
+                            && right
+                                .session_id()
+                                .is_none_or(|sid| !v.sessions.contains_key(sid)))
+                }) {
+                    self.split.set(None);
                 }
             }
         }
         if (!next.unlocked && (last.unlocked || last.generation != next.generation)) || switched {
             self.erase();
+            self.nav.clear_secrets();
+            self.nav.dismiss();
+            self.nav.draft_project.set(String::new());
+            self.nav.section.set(Section::Overview);
+            self.nav.inspecting.set(String::new());
+            self.nav.archived.set(false);
+            self.nav.setup.set(Setup::Methods);
+            #[cfg(windows)]
+            if next.unlocked
+                && next.enrollment.is_some()
+                && !next.enrolled.is_empty()
+                && last.enrolled.is_empty()
+            {
+                self.page.set(Page::Setup);
+            }
+        }
+        if next.review.is_some() || next.waiting {
+            self.code.set(String::new());
+            self.nav.clear_secrets();
         }
         if switched && let Some(navigation) = self.pending.get_untracked() {
             self.pending.set(None);
@@ -504,6 +632,7 @@ fn surface_on(bus: &'static Bus, slot: u8) -> impl IntoElement {
     let window_id = 0;
     let app = Ui {
         bus,
+        nav: navigation::Controls::new(),
         window_id,
         #[cfg(windows)]
         slot,
@@ -516,6 +645,7 @@ fn surface_on(bus: &'static Bus, slot: u8) -> impl IntoElement {
         project: signal(String::new()),
         new_bot: signal(String::new()),
         collapsed: signal(false),
+        second: signal(now()),
         #[cfg(windows)]
         compact: desktop::compact(),
         #[cfg(not(windows))]
@@ -525,8 +655,8 @@ fn surface_on(bus: &'static Bus, slot: u8) -> impl IntoElement {
         tabs: signal(Vec::new()),
         pending: signal(None),
         timeline: signal(false),
-        split: signal(String::new()),
-        side: signal(286.),
+        split: signal(None),
+        side: signal(298.),
         message: signal(String::new()),
         anchor: signal(None),
         confirmation: signal(String::new()),
@@ -546,9 +676,34 @@ fn surface_on(bus: &'static Bus, slot: u8) -> impl IntoElement {
         #[cfg(windows)]
         lan: signal(false),
         density: signal(1),
+        appearance: signal(Appearance::System),
+        note: signal(String::new()),
     };
+    effect(move || {
+        let reviewing = app
+            .confirmation
+            .with(|key| key.starts_with("decision:") && key.ends_with(":false"));
+        if !reviewing && !app.note.get_untracked().is_empty() {
+            app.note.set(String::new());
+        }
+    });
     #[cfg(windows)]
     desktop::mount(app);
+    #[cfg(windows)]
+    effect(move || {
+        let target = app.split.get();
+        if app.status.with_untracked(|s| s.unlocked) {
+            let remote = target.filter(|d| {
+                app.status
+                    .with_untracked(|s| s.view.as_ref().is_some_and(|v| v.id != d.space))
+            });
+            if remote.is_some() || app.status.with_untracked(|s| s.comparison.is_some()) {
+                app.status.with_untracked(|snap| {
+                    app.bus.send(app.window_id, snap, Event::Compare(remote))
+                });
+            }
+        }
+    });
     #[cfg(target_os = "android")]
     camera::permission(app);
     let code_started = signal(0u64);
@@ -560,11 +715,34 @@ fn surface_on(bus: &'static Bus, slot: u8) -> impl IntoElement {
             code_started.set(now())
         }
     });
+    #[cfg(windows)]
+    let picked_at = signal(0u64);
+    #[cfg(windows)]
+    effect(move || {
+        if app.nav.credentials.with(|v| v.is_empty()) && app.nav.manager.with(|v| v.is_empty()) {
+            picked_at.set(0)
+        } else if picked_at.get_untracked() == 0 {
+            picked_at.set(now())
+        }
+    });
     let hidden = signal(0u64);
+    let _clock = set_interval(Duration::from_secs(1), move || app.second.set(now()));
     let _refresh = set_interval(Duration::from_millis(16), move || {
         app.tick();
         #[cfg(target_os = "ios")]
         ios::uncover(app);
+        #[cfg(windows)]
+        if picked_at.get_untracked() != 0 && now().saturating_sub(picked_at.get_untracked()) >= 300
+        {
+            app.exit_setup();
+            app.alert.set(
+                app.t(
+                    "接入材料已过期，请重新选择文件。",
+                    "Review time expired. Select files again.",
+                )
+                .into(),
+            );
+        }
         let entered = code_started.get_untracked();
         if entered != 0 && now().saturating_sub(entered) >= 300 {
             app.code.set(String::new());
@@ -601,7 +779,22 @@ fn surface_on(bus: &'static Bus, slot: u8) -> impl IntoElement {
         on_back_press(move || app.back());
     }
     on_key("ctrl+l", move |_| app.lock());
-    on_key("ctrl+k", move |_| app.go(Page::Find));
+    on_key("ctrl+k", move |_| {
+        if app
+            .status
+            .with_untracked(|s| s.unlocked && s.view.is_some())
+        {
+            app.go(Page::Find);
+        }
+    });
+    on_key("ctrl+n", move |_| {
+        if app
+            .status
+            .with_untracked(|s| s.unlocked && s.view.is_some())
+        {
+            app.go(Page::Compose);
+        }
+    });
     on_key("escape", move |_| {
         app.back();
     });
@@ -610,7 +803,7 @@ fn surface_on(bus: &'static Bus, slot: u8) -> impl IntoElement {
     let obscured = computed(move || {
         cfg!(any(target_os = "ios", target_os = "android")) && lifecycle() != Lifecycle::Active
     });
-    let surface = view().flex_1().bg(move || palette().base).p_safe_area();
+    let surface = view().flex_1().bg(move || palette().field).p_safe_area();
     #[cfg(any(target_os = "ios", target_os = "android"))]
     let surface = surface.pb(|| px(safe_area().bottom.0.max(keyboard_height().0)));
     surface.child(dynamic(move || {
@@ -628,6 +821,22 @@ fn surface_on(bus: &'static Bus, slot: u8) -> impl IntoElement {
     }))
 }
 fn unlock(a: Ui, exists: bool) -> View {
+    let submit = move || {
+        let pass = Zeroizing::new(a.pin.get_untracked());
+        if !exists && *pass != a.confirm.get_untracked() {
+            a.alert
+                .set(a.t("两次密码不一致", "Passwords differ").into());
+            return;
+        }
+        if a.bus.snapshot().busy {
+            return;
+        }
+        #[cfg(target_os = "ios")]
+        dismiss_keyboard();
+        a.send(Event::Unlock(pass));
+        a.pin.set(String::new());
+        a.confirm.set(String::new());
+    };
     let mut panel = view().w_full().max_w(px(400.)).gap_3().p_5();
     panel = panel
         .child(brand())
@@ -647,31 +856,22 @@ fn unlock(a: Ui, exists: bool) -> View {
                 "Use at least 10 characters. Save it safely. This app never unlocks automatically.",
             )
         }))
-        .child(field(a, a.pin, a.t("主密码", "Master password"), true));
+        .child(form_field(
+            a,
+            a.pin,
+            a.t("主密码", "Master password"),
+            FieldKind::MasterPassword,
+            exists.then_some(submit),
+        ));
     if !exists {
-        panel = panel.child(field(
+        panel = panel.child(form_field(
             a,
             a.confirm,
             a.t("再次输入主密码", "Repeat password"),
-            true,
+            FieldKind::MasterPassword,
+            Some(submit),
         ));
     }
-    let submit = move || {
-        let pass = Zeroizing::new(a.pin.get_untracked());
-        if !exists && *pass != a.confirm.get_untracked() {
-            a.alert
-                .set(a.t("两次密码不一致", "Passwords differ").into());
-            return;
-        }
-        if a.bus.snapshot().busy {
-            return;
-        }
-        #[cfg(target_os = "ios")]
-        dismiss_keyboard();
-        a.send(Event::Unlock(pass));
-        a.pin.set(String::new());
-        a.confirm.set(String::new());
-    };
     panel = panel
         .child(button(
             if exists {
@@ -693,27 +893,27 @@ fn unlock(a: Ui, exists: bool) -> View {
     )
 }
 fn notice(a: Ui) -> View {
+    let state = computed(move || a.status.with(|s| (s.state, s.busy)));
     view().child(dynamic(move || {
-        let s = a.status.get();
-        let hint = a.alert.get();
-        if !hint.is_empty() {
-            return help(hint).text_color(palette().danger);
-        }
-        help(if s.busy {
-            a.t("正在处理…", "Working…").into()
+        let (message, busy) = state.get();
+        let alert = a.alert.get();
+        let p = palette();
+        let (text, ink, symbol) = if !alert.is_empty() {
+            (alert, p.danger, Icon::Alert)
+        } else if busy {
+            (a.t("正在处理…", "Working…").into(), p.soft, Icon::Clock)
+        } else if message.is_empty() || a.nav.editing_server.get() {
+            return view();
         } else {
-            let parts = s.state.split_once(" · ");
-            parts.map_or_else(
-                || s.state.into(),
-                |(zh, en)| {
-                    if a.zh.get() {
-                        zh.to_owned()
-                    } else {
-                        en.to_owned()
-                    }
-                },
-            )
-        })
+            let text = message
+                .split_once(" · ")
+                .map_or(message, |(zh, en)| if a.zh.get() { zh } else { en });
+            (text.to_owned(), p.soft, Icon::Info)
+        };
+        row()
+            .items_start()
+            .child(icon(symbol, 16., ink))
+            .child(help(text).text_color(ink).flex_1())
     }))
 }
 fn frame(a: Ui) -> View {
@@ -727,18 +927,22 @@ fn frame(a: Ui) -> View {
     }
     let main = match page {
         Page::Pair | Page::Manage | Page::Settings => settings::page(a, page),
-        Page::Compose | Page::Plans | Page::Find => workspace::edit(a, page),
+        Page::Compose | Page::Plans | Page::Receipts | Page::Find => workspace::edit(a, page),
         Page::Project => workspace::project(a),
         _ => workspace::main(a),
     };
     if compact {
         let root = view().flex_1().child(main);
         if (page == Page::Workspace && !a.selected.get().is_empty())
-            || matches!(page, Page::Compose | Page::Pair | Page::Plans)
+            || matches!(
+                page,
+                Page::Compose | Page::Pair | Page::Plans | Page::Receipts | Page::Find
+            )
+            || page == Page::Manage && !a.nav.section.get().root()
         {
             root
         } else {
-            root.child(navigation(a, true))
+            root.child(navigation_bar(a))
         }
     } else {
         let mut root = view().flex_1().flex_row();
@@ -747,27 +951,45 @@ fn frame(a: Ui) -> View {
                 view()
                     .w(px(a.side.get()))
                     .flex_shrink_0()
-                    .border_r_1()
-                    .border_color(palette().line)
+                    .bg(palette().base)
+                    .px_3()
+                    .pb_3()
+                    .pt_3()
+                    .gap_2()
                     .child(
-                        view()
-                            .px_3()
-                            .pt_3()
-                            .pb_2()
-                            .flex_row()
-                            .items_center()
-                            .justify_between()
-                            .child(brand())
-                            .child(
-                                link(a.t("收起", "Hide"), move || a.collapsed.set(true))
-                                    .test_id("hide-sidebar"),
-                            ),
+                        row().justify_between().pl_2().child(brand()).child(
+                            tool(Icon::Collapse, a.t("收起侧栏", "Hide"), move || {
+                                a.collapsed.set(true)
+                            })
+                            .bg(palette().base)
+                            .test_id("hide-sidebar"),
+                        ),
                     )
-                    .child(navigation(a, false))
                     .child(workspace::sidebar(a))
-                    .child(view().p_3().child(link(a.t("设置", "Settings"), move || {
-                        a.go(Page::Settings)
-                    }))),
+                    .child(hairline())
+                    .child(nav(
+                        Icon::Network,
+                        a.t("连接与设备", "Manage"),
+                        page == Page::Manage,
+                        move || a.go(Page::Manage),
+                    ))
+                    .child(
+                        row()
+                            .child(
+                                nav(
+                                    Icon::Settings,
+                                    a.t("设置", "Settings"),
+                                    page == Page::Settings,
+                                    move || a.go(Page::Settings),
+                                )
+                                .flex_1(),
+                            )
+                            .child(tool(
+                                Icon::Lock,
+                                a.t("锁定全部窗口", "Lock all windows"),
+                                move || a.lock(),
+                            )),
+                    ),
             );
             #[cfg(windows)]
             {
@@ -777,37 +999,65 @@ fn frame(a: Ui) -> View {
         #[cfg(windows)]
         let main = view()
             .flex_1()
+            .min_w(px(0.))
             .child(dynamic(move || desktop::strip(a)))
             .child(main);
         root.child(main)
     }
 }
-fn navigation(a: Ui, mobile: bool) -> View {
+fn navigation_bar(a: Ui) -> View {
     let p = palette();
-    let items = if mobile {
-        vec![
-            (Page::Workspace, a.t("工作区", "Work")),
-            (Page::Inbox, a.t("收件箱", "Inbox")),
-            (Page::Manage, a.t("管理", "Manage")),
-            (Page::Settings, a.t("我的", "Me")),
-        ]
-    } else {
-        vec![
-            (Page::Workspace, a.t("工作区", "Workspace")),
-            (Page::Manage, a.t("管理", "Manage")),
-        ]
-    };
-    let mut row = view().flex_row().px_2().py_2().gap_1().border_color(p.line);
-    if mobile {
-        row = row.border_t_1();
-    }
-    for (target, label) in items {
-        let selected = a.page.get() == target;
-        row = row.child(
-            view()
-                .flex_1()
-                .child(tab(label, selected, move || a.go(target))),
+    let mut strip = view()
+        .flex_row()
+        .px_1()
+        .pb_1()
+        .border_t_1()
+        .border_color(p.line)
+        .bg(p.field)
+        .role(AccessibilityRole::Tablist)
+        .label(a.t("主导航", "Navigation"));
+    for (dest, symbol, label) in [
+        (Page::Workspace, Icon::Workspace, a.t("工作区", "Work")),
+        (Page::Inbox, Icon::Inbox, a.t("收件箱", "Inbox")),
+        (Page::Manage, Icon::Network, a.t("设备", "Devices")),
+        (Page::Settings, Icon::Settings, a.t("我的", "Me")),
+    ] {
+        let active = a.page.get() == dest;
+        let color = if active { p.accent } else { p.soft };
+        strip = strip.child(
+            interactive(label, active, move || {
+                if dest == Page::Workspace {
+                    a.home()
+                } else {
+                    a.go(dest)
+                }
+            })
+            .role(AccessibilityRole::Tab)
+            .flex_1()
+            .items_center()
+            .gap_1()
+            .min_h(px(60.))
+            .child(view().w(px(38.)).h(px(3.)).rounded(px(2.)).bg(if active {
+                p.accent
+            } else {
+                p.field
+            }))
+            .child(dynamic(move || {
+                let mut cell = row().gap_1().child(icon(symbol, 21., color));
+                if dest == Page::Inbox {
+                    let count = a.status.with(|s| s.count());
+                    if count > 0 {
+                        cell = cell.child(counter(count));
+                    }
+                }
+                cell
+            }))
+            .child(small(label).text_color(color).font_weight(if active {
+                FontWeight::BOLD
+            } else {
+                FontWeight::MEDIUM
+            })),
         );
     }
-    row
+    strip
 }

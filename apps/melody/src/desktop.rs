@@ -177,12 +177,7 @@ fn collect(a: Ui) -> Pane {
     pane.timeline = a.timeline.get_untracked();
     pane.tabs = a.tabs.get_untracked();
     pane.active = active(a);
-    let split = a.split.get_untracked();
-    pane.split = pane
-        .active
-        .as_ref()
-        .filter(|_| !split.is_empty())
-        .map(|key| Destination::session(&key.space, &split));
+    pane.split = a.split.get_untracked();
     pane.positions = a.positions.get_untracked().into_iter().collect();
     a.status
         .with_untracked(|snapshot| pane.tidy(|key| permitted(snapshot, key)));
@@ -300,21 +295,27 @@ fn close_tab(a: Ui, key: &Destination) {
     a.positions.update(|positions| {
         positions.remove(key);
     });
-    if key.session_id() == Some(a.split.get_untracked().as_str())
-        && a.status
-            .with_untracked(|s| s.view.as_ref().is_some_and(|v| v.id == key.space))
-    {
-        a.split.set(String::new());
+    a.nav.last.update(|last| {
+        if key
+            .session_id()
+            .is_some_and(|id| last.get(&key.space).is_some_and(|s| s == id))
+        {
+            last.remove(&key.space);
+        }
+    });
+    if a.split.get_untracked().as_ref() == Some(key) {
+        a.split.set(None);
     }
     if Some(key) == active(a).as_ref() {
         let next = a
             .tabs
             .with_untracked(|items| items.get(index).or(items.last()).cloned());
         if let Some(next) = next {
+            a.nav.source.set(None);
             a.navigate(next, false);
         } else {
             a.selected.set(String::new());
-            a.split.set(String::new());
+            a.split.set(None);
             a.message.set(String::new());
             a.anchor.set(None);
             a.go(Page::Workspace);
@@ -418,6 +419,7 @@ fn cycle(a: Ui, reverse: bool) {
                 (i + 1) % len
             }
         });
+    a.nav.source.set(None);
     a.follow(items[index].clone());
 }
 
@@ -515,7 +517,10 @@ pub(super) fn mount(a: Ui) {
 pub(super) fn divider(a: Ui) -> View {
     let accent = palette().accent;
     view()
-        .w(px(7.))
+        .w(px(6.))
+        .border_r_1()
+        .border_color(palette().line)
+        .bg(palette().base)
         .flex_shrink_0()
         .cursor(Cursor::ColResize)
         .hover(move |s| s.bg(accent))
@@ -530,75 +535,214 @@ pub(super) fn divider(a: Ui) -> View {
 }
 
 pub(super) fn strip(a: Ui) -> View {
-    let mut tools = row()
+    let p = palette();
+    let page = a.page.get();
+    let mut bar = row()
         .px_2()
-        .py_1()
+        .gap_1()
+        .min_h(px(52.))
         .border_b_1()
-        .border_color(palette().line);
+        .border_color(p.line)
+        .bg(p.bar);
     if a.collapsed.get() {
-        tools = tools.child(link(a.t("展开侧栏", "Sidebar"), move || {
-            a.collapsed.set(false)
-        }));
+        bar = bar.child(tool(
+            Icon::Expand,
+            a.t("展开侧栏", "Sidebar"),
+            move || a.collapsed.set(false),
+        ));
     }
-    let mut list = row().gap_1();
     let state = a.status.get();
-    let _ = (a.selected.get(), a.project.get(), a.page.get());
+    let selected = a.selected.get();
+    let _ = a.project.get();
     let current = active(a);
+    if matches!(page, Page::Inbox | Page::Settings | Page::Find) {
+        let back = state
+            .view
+            .as_ref()
+            .and_then(|v| {
+                v.sessions
+                    .get(&selected)
+                    .map(|s| format!("{} · {}", state.label(&v.id), s.title))
+            })
+            .unwrap_or_else(|| a.t("工作区", "Workspace").into());
+        let label = format!("{} {}", a.t("回到", "Back to"), back);
+        return bar.child(
+            view().flex_1().items_start().child(
+                interactive(&label, false, move || a.home())
+                    .flex_row()
+                    .px_3()
+                    .items_center()
+                    .gap_2()
+                    .bg(p.field)
+                    .border_1()
+                    .border_color(p.edge)
+                    .child(icon(Icon::Back, 16., p.ink))
+                    .child(help(label).text_color(p.ink).truncate().flex_shrink(1.)),
+            ),
+        );
+    }
+    let mut list = row()
+        .gap_1()
+        .role(AccessibilityRole::Tablist)
+        .label(a.t("打开的文档", "Open documents"));
     for (index, target) in a.tabs.get().into_iter().enumerate() {
         let Some(space) = state.spaces.iter().find(|s| s.id == target.space) else {
             continue;
         };
-        let title = match &target.focus {
-            TabFocus::Session(id) => space.titles.get(id).cloned(),
-            TabFocus::Project(id) => space
-                .projects
-                .get(id)
-                .map(|name| format!("{} / {name}", a.t("项目", "Project"))),
-            TabFocus::Manage => Some(a.t("管理", "Manage").into()),
+        let (symbol, title) = match &target.focus {
+            TabFocus::Session(id) => (
+                Icon::Message,
+                space.titles.get(id).map(|item| item.name.clone()),
+            ),
+            TabFocus::Project(id) => (
+                Icon::Folder,
+                space
+                    .projects
+                    .get(id)
+                    .map(|name| format!("{} / {name}", a.t("项目", "Project"))),
+            ),
+            TabFocus::Manage => (Icon::Network, Some(a.t("连接与设备", "Connections").into())),
         };
-        let Some(title) = title else {
-            continue;
-        };
+        let Some(title) = title else { continue };
         let label = if state.spaces.len() > 1 {
             format!("{} · {title}", space.label)
         } else {
+            title.clone()
+        };
+        let shown = if state.view.as_ref().is_some_and(|v| v.id == space.id) {
             title
+        } else {
+            label.clone()
         };
         let active = current.as_ref() == Some(&target);
         let close = target.clone();
         let pick = target.clone();
-        let short = if label.chars().count() > 16 {
-            format!("{}…", label.chars().take(15).collect::<String>())
-        } else {
-            label.clone()
-        };
         let close_label = format!("{} {label}", a.t("关闭", "Close"));
+        let color = if active { p.ink } else { p.soft };
+        let mut tab = view()
+            .flex_shrink_0()
+            .overflow_hidden()
+            .rounded(px(9.))
+            .border_1()
+            .border_color(if active { p.edge } else { p.line })
+            .bg(if active { p.field } else { p.tint });
+        if active {
+            tab = tab.child(view().h(px(3.)).bg(p.accent).mx_2());
+        }
         list = list.child(
-            row()
-                .flex_shrink_0()
-                .child(
-                    tab(&short, active, move || a.follow(pick.clone()))
-                        .label(label)
+            tab.child(
+                row()
+                    .gap_0()
+                    .child(
+                        interactive(&label, active, move || {
+                            a.nav.source.set(None);
+                            a.follow(pick.clone());
+                        })
+                        .role(AccessibilityRole::Tab)
                         .test_id(&format!("tab-{index}"))
-                        .on_pan_end(move |e: &PanEvent| dragged(a, &target, e)),
-                )
-                .child(link("×", move || close_tab(a, &close)).label(close_label)),
+                        .on_pan_end(move |e: &PanEvent| dragged(a, &target, e))
+                        .flex_row()
+                        .items_center()
+                        .gap_2()
+                        .pl_3()
+                        .pr_1()
+                        .max_w(px(196.))
+                        .min_h(px(if active { 34. } else { 37. }))
+                        .child(icon(symbol, 15., color))
+                        .child(
+                            text(shown)
+                                .text_size(px(14.))
+                                .truncate()
+                                .flex_shrink(1.)
+                                .text_color(color)
+                                .font_weight(if active {
+                                    FontWeight::SEMIBOLD
+                                } else {
+                                    FontWeight::MEDIUM
+                                }),
+                        ),
+                    )
+                    .child(
+                        tool(Icon::Close, &close_label, move || close_tab(a, &close))
+                            .w(px(30.))
+                            .min_h(px(30.)),
+                    ),
+            ),
         );
     }
-    tools = tools.child(scroll().horizontal().flex_1().child(list));
-    if current.is_some() {
-        tools = tools.child(link(a.t("移到新窗口", "Detach"), move || {
-            detach_active(a)
+    list = list.child(tool(Icon::Add, a.t("新建会话", "New"), move || {
+        a.go(Page::Compose)
+    }));
+    bar = bar.child(scroll().horizontal().flex_1().child(list));
+    if a.collapsed.get() {
+        bar = bar.child(tool(Icon::Search, a.t("搜索", "Find"), move || {
+            a.go(Page::Find)
         }));
     }
-    tools
-        .child(link(a.t("新建", "New"), move || a.go(Page::Compose)))
-        .child(link(a.t("搜索", "Find"), move || a.go(Page::Find)))
+    if current.is_some() {
+        if page == Page::Workspace {
+            bar = bar.child(tool(
+                Icon::Split,
+                if a.split.get().is_none() && !a.nav.menu.get() {
+                    a.t("分屏对照", "Split")
+                } else {
+                    a.t("结束分屏", "Close split")
+                },
+                move || split(a),
+            ));
+        }
+        bar = bar.child(tool(
+            Icon::Window,
+            a.t("移到新窗口", "Detach"),
+            move || detach_active(a),
+        ));
+    }
+    bar
+}
+
+fn split(a: Ui) {
+    if a.split.get_untracked().is_some() || a.nav.menu.get_untracked() {
+        a.nav.menu.set(false);
+        a.split.set(None);
+        return;
+    }
+    let snapshot = a.frame();
+    let Some(v) = &snapshot.view else { return };
+    let selected = a.selected.get_untracked();
+    let tabs = a.tabs.get_untracked();
+    let other = tabs
+        .iter()
+        .filter(|d| d.space == v.id)
+        .filter_map(|d| d.session_id())
+        .find(|id| *id != selected && v.sessions.contains_key(*id))
+        .or_else(|| {
+            v.ordered(false)
+                .into_iter()
+                .find(|s| s.id != selected)
+                .map(|s| s.id.as_str())
+        });
+    if let Some(other) = other {
+        a.split.set(Some(Destination::session(&v.id, other)));
+    } else if snapshot
+        .spaces
+        .iter()
+        .any(|s| s.id != v.id && !s.titles.is_empty())
+    {
+        a.nav.menu.set(true);
+    } else {
+        a.alert.set(
+            a.t(
+                "此工作区没有其他会话可供对照。",
+                "No other session to compare in this workspace.",
+            )
+            .into(),
+        );
+    }
 }
 
 pub(super) fn preferences(a: Ui) -> View {
     panel().child(sub(a.t("桌面窗口","Desktop windows")))
-        .child(help(a.t("拖动标签更换顺序或移至其他窗口。Ctrl+B 收起侧栏，Ctrl+Tab 切换标签，Ctrl+Shift+N 在新窗口打开副本，Ctrl+Shift+M 移动标签。","Drag tabs to reorder or move between windows. Ctrl+B toggles the sidebar. Ctrl+Tab switches tabs. Ctrl+Shift+N opens a copy. Ctrl+Shift+M moves a tab.")))
+        .child(help(a.t("Ctrl+K 搜索，Ctrl+N 新建会话，Ctrl+Enter 发送，Ctrl+L 锁定。拖动标签更换顺序或移至其他窗口。Ctrl+B 收起侧栏，Ctrl+Tab 切换标签，Ctrl+Shift+N 在新窗口打开副本，Ctrl+Shift+M 移动标签。","Ctrl+K searches. Ctrl+N starts a session. Ctrl+Enter sends. Ctrl+L locks. Drag tabs to reorder or move between windows. Ctrl+B toggles the sidebar. Ctrl+Tab switches tabs. Ctrl+Shift+N opens a copy. Ctrl+Shift+M moves a tab.")))
         .child(dynamic(move ||{
             let exit=windows().with(|all|all.exit_on_close);
             let label=if exit {a.t("关闭末窗时退出界面","Quit on last close")}else{a.t("关闭末窗时收至托盘","Minimize to tray on last close")};

@@ -62,9 +62,11 @@ final class ClientLifetime: NSObject {
         let controller = UIViewController()
         controller.view.backgroundColor = .systemBackground
         controller.view.accessibilityViewIsModal = true
-        let symbol = UIImageView(image: UIImage(systemName: "music.note.list"))
-        symbol.tintColor = UIColor(red: 9/255, green: 102/255, blue: 79/255, alpha: 1)
+        let symbol = UIImageView(image: UIImage(named: "Note"))
         symbol.contentMode = .scaleAspectFit
+        symbol.clipsToBounds = true
+        symbol.layer.cornerRadius = 13.5
+        symbol.layer.cornerCurve = .continuous
         symbol.translatesAutoresizingMaskIntoConstraints = false
         controller.view.addSubview(symbol)
         NSLayoutConstraint.activate([
@@ -130,6 +132,13 @@ func workspaceDirectory() throws -> URL {
     var base = try files.url(for: .applicationSupportDirectory, in: .userDomainMask,
                              appropriateFor: nil, create: true)
         .appendingPathComponent("MelodyRust", isDirectory: true)
+    #if DEBUG && targetEnvironment(simulator)
+    if CommandLine.arguments.contains("-MelodyPairingTestWorkspace") {
+        base.appendPathComponent("PairingUITest", isDirectory: true)
+    } else if CommandLine.arguments.contains("-MelodyServerTestWorkspace") {
+        base.appendPathComponent("ServerUITest", isDirectory: true)
+    }
+    #endif
     let attributes: [FileAttributeKey: Any] = [.protectionKey: FileProtectionType.complete]
     try files.createDirectory(at: base, withIntermediateDirectories: true, attributes: attributes)
     try files.setAttributes(attributes, ofItemAtPath: base.path)

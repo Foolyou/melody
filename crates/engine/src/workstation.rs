@@ -1,10 +1,10 @@
+mod enrollment;
+pub use enrollment::{EnrollmentItem, EnrollmentOutcome, EnrollmentPreview, PreparedEnrollment};
 mod startup;
 mod supervisor;
 use crate::{
     domain::checksum,
-    link::relay_service,
     pipe::Pipe,
-    runner,
     sdk::Sdk,
     station::{Setup, Station},
     store::Store,
@@ -115,21 +115,43 @@ impl Instance {
         lan: Option<String>,
         synthetic: bool,
     ) -> Result<()> {
+        self.install(
+            sdk,
+            Setup {
+                root: self.root.clone(),
+                instance: self.name.clone(),
+                label,
+                projects,
+                relay: server,
+                lan,
+                synthetic,
+            },
+            false,
+        )
+    }
+    pub fn configure_folders(&self, sdk: &mut Sdk, server: Endpoint, label: String) -> Result<()> {
+        server.validate()?;
+        self.install(
+            sdk,
+            Setup {
+                root: self.root.clone(),
+                instance: self.name.clone(),
+                label,
+                projects: vec![],
+                relay: Some(server),
+                lan: None,
+                synthetic: false,
+            },
+            true,
+        )
+    }
+    fn install(&self, sdk: &mut Sdk, profile: Setup, allow_folders: bool) -> Result<()> {
         let destination = self.dir("manager");
         ensure!(!destination.try_exists()?, "already initialized");
         fs::create_dir_all(self.root.join("manager"))?;
         let stage = tempfile::tempdir_in(self.root.join("manager"))?;
         let store = Store::service(stage.path(), true)?;
-        let profile = Setup {
-            root: self.root.clone(),
-            instance: self.name.clone(),
-            label,
-            projects,
-            relay: server,
-            lan,
-            synthetic,
-        };
-        let manager = Station::create(store, profile, &sdk.id())?;
+        let manager = Station::initialize(store, profile, &sdk.id(), allow_folders)?;
         let route = manager.route();
         let view = manager.ledger.view.clone();
         drop(manager);
@@ -238,25 +260,10 @@ impl Instance {
         } else {
             None
         };
-        let rpc = service.clone();
-        let mailbox = link.mailbox;
-        let worker = async move {
-            if let Some(endpoint) = link.server {
-                let mut backoff = 200;
-                loop {
-                    let _ = relay_service(&endpoint, &mailbox, rpc.clone()).await;
-                    sleep(Duration::from_millis(backoff)).await;
-                    backoff = (backoff * 2).min(2000);
-                }
-            }
-            std::future::pending::<()>().await;
-        };
         tokio::select! {
             result=self.watch("manager")=>result,
             result=pipe.run(String::new(),local)=>result,
-            _=Box::pin(crate::recovery::periodic(state.clone()))=>anyhow::bail!("backup stopped"),
-            result=runner::run(state)=>result,
-            _=worker=>anyhow::bail!("relay failure"),
+            result=Station::run_manager(state,service)=>result,
         }
     }
 }

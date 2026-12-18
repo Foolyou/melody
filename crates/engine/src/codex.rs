@@ -26,11 +26,19 @@ pub struct Codex {
     ids: u64,
     queued: VecDeque<Value>,
 }
+pub(crate) fn planning_dir() -> Result<tempfile::TempDir> {
+    #[cfg(target_os = "linux")]
+    let dir =
+        tempfile::tempdir_in(dirs::runtime_dir().context("user runtime directory unavailable")?)?;
+    #[cfg(windows)]
+    let dir = tempfile::tempdir()?;
+    Ok(dir)
+}
 impl Codex {
     pub async fn start(dir: &Path) -> Result<Self> {
         Self::launch(dir, &[]).await
     }
-    async fn launch(dir: &Path, overrides: &[&str]) -> Result<Self> {
+    fn executable() -> Result<std::path::PathBuf> {
         let executable = std::env::var_os("MELODY_CODEX_BIN").map(std::path::PathBuf::from);
         if let Some(path) = &executable {
             ensure!(
@@ -38,8 +46,23 @@ impl Codex {
                 "invalid Codex installation"
             );
         }
-        let mut cmd = Command::new(executable.unwrap_or_else(|| "codex.exe".into()));
+        let fallback = if cfg!(windows) {
+            "codex.exe"
+        } else {
+            "/usr/bin/codex"
+        };
+        let path = executable.unwrap_or_else(|| fallback.into());
+        #[cfg(target_os = "linux")]
+        let path = path.canonicalize().context("invalid Codex installation")?;
+        Ok(path)
+    }
+    async fn launch(dir: &Path, overrides: &[&str]) -> Result<Self> {
+        let mut cmd = Command::new(Self::executable()?);
         for name in [
+            "CREDENTIALS_DIRECTORY",
+            "ENCRYPTED_CREDENTIALS_DIRECTORY",
+            "MELODY_HOME",
+            "MELODY_CODEX_BIN",
             "CODEX_APP_TOOLS_PIPE_PATH",
             "CODEX_APP_RUNTIME_CLI_PATH",
             "CODEX_WINDOWS_REGISTERED_CORE",

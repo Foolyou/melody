@@ -19,6 +19,7 @@ DisableProgramGroupPage=yes
 DisableWelcomePage=no
 DisableDirPage=no
 AllowNoIcons=yes
+SetupIconFile=Melody.ico
 UninstallDisplayIcon={app}\melody-app.exe
 OutputDir=..\..\artifacts
 OutputBaseFilename=Melody-{#Version}-windows-x64

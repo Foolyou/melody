@@ -16,7 +16,7 @@ impl Resources {
             && s.as_bytes()[0].is_ascii_lowercase()
             && s.bytes()
                 .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == b'-')
-            && !matches!(s, "codex" | "windows" | "sample")
+            && !matches!(s, "codex" | "windows" | "linux" | "sample")
     }
     fn validate(&self, node: &Node) -> Result<()> {
         ensure!(

@@ -11,7 +11,7 @@ from xml.etree import ElementTree
 
 PACKAGE = "dev.melody.workstation"
 LABELS = ("Unlock", "解锁", "Master password", "主密码", "Create and continue", "创建并继续",
-          "Join workspace", "连接已有工作站", "Request access", "请求加入", "Inbox", "收件箱")
+          "Join workspace", "连接已有工作站", "Review invitation", "核对邀请", "Request access", "请求加入", "Inbox", "收件箱")
 
 
 class CheckFailed(Exception):

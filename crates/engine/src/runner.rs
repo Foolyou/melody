@@ -8,7 +8,6 @@ use anyhow::{Context, Result, ensure};
 use serde_json::{Value, json};
 use std::{
     collections::{BTreeMap as Map, BTreeSet as Set},
-    path::PathBuf,
     sync::MutexGuard,
     time::Duration,
 };
@@ -123,7 +122,7 @@ pub async fn run(shared: Shared) -> Result<()> {
         }
         if let Some(done) = checks.try_join_next() {
             let issue = done.unwrap_or(Some(AgentIssue::Unknown));
-            let mut caps = Set::from(["windows".into()]);
+            let mut caps = Set::from([std::env::consts::OS.into()]);
             if issue.is_none() {
                 caps.insert("codex".into());
             }
@@ -243,7 +242,7 @@ async fn suggest(shared: Shared, job: &Job, mut commands: Controls, sample: bool
                 },
             ]);
         }
-        let dir = tempfile::tempdir()?;
+        let dir = crate::codex::planning_dir()?;
         Codex::suggest(dir.path(), &context, &job.prompt).await
     };
     let planning = tokio::time::timeout(Duration::from_secs(100), generate);
@@ -268,15 +267,10 @@ async fn verify_job(shared: Shared, job: &Job) -> Result<()> {
         let m = guard(&shared)?;
         let view = &m.ledger.view;
         let task = view.assignment(&job.id, now())?;
-        (
-            dunce::simplified(std::path::Path::new(
-                &view.projects[&task.project].directory,
-            ))
-            .to_path_buf(),
-            task,
-        )
+        (m.checked_folder(&task.project)?, task)
     };
-    if !crate::verifier::available(&path, &task).await {
+    let path = dunce::simplified(&path);
+    if !crate::verifier::available(path, &task).await {
         return update(&shared, |v| {
             v.transition(
                 &job.id,
@@ -291,7 +285,8 @@ async fn verify_job(shared: Shared, job: &Job) -> Result<()> {
         v.confirm_assignment(&job.node, &task, now())?;
         v.transition(&job.id, State::Running, "", None, now())
     })?;
-    let result = crate::verifier::verify(&path, task).await;
+    guard(&shared)?.checked_folder(&task.project)?;
+    let result = crate::verifier::verify(path, task).await;
     update(&shared, |v| v.report(&job.node, &result, now()))
 }
 
@@ -400,7 +395,7 @@ struct Question {
     field: String,
 }
 async fn real(shared: Shared, j: &Job, mut commands: Controls) -> Result<()> {
-    let (dir, existing, background, prompt) = {
+    let (project, dir, existing, background, prompt) = {
         let s = guard(&shared)?;
         let v = &s.ledger.view;
         v.check_job(j, now())?;
@@ -412,13 +407,14 @@ async fn real(shared: Shared, j: &Job, mut commands: Controls) -> Result<()> {
             .map(|bot| format!("{}\n{}", bot.background, bot.decisions.join("\n")))
             .filter(|s| !s.trim().is_empty());
         (
-            PathBuf::from(&v.projects[&session.project].directory),
+            session.project.clone(),
+            s.checked_folder(&session.project),
             session.thread.clone(),
             background,
             v.prompt_for(j, now())?,
         )
     };
-    if !dir.is_dir() {
+    let Ok(dir) = dir else {
         return update(&shared, |v| {
             v.transition(
                 &j.id,
@@ -428,7 +424,7 @@ async fn real(shared: Shared, j: &Job, mut commands: Controls) -> Result<()> {
                 now(),
             )
         });
-    }
+    };
     let mut c = match checked_codex(&dir).await {
         Ok(c) => c,
         Err(issue) => {
@@ -439,6 +435,7 @@ async fn real(shared: Shared, j: &Job, mut commands: Controls) -> Result<()> {
         }
     };
     guard(&shared)?.ledger.view.check_job(j, now())?;
+    guard(&shared)?.checked_folder(&project)?;
     let thread = match c
         .open(&dir, existing.as_deref(), background.as_deref())
         .await
@@ -452,10 +449,11 @@ async fn real(shared: Shared, j: &Job, mut commands: Controls) -> Result<()> {
         }
         Err(_) => {
             return update(&shared, |v| {
-                v.transition(&j.id, State::Blocked, "无法核对原线程或项目隔离，消息未发送。请检查 Codex 和 Windows MXC。 · Thread or project sandbox unverified. Message not sent.", None, now())
+                v.transition(&j.id, State::Blocked, "无法核对原线程或项目隔离，消息未发送。请检查 Codex 和系统沙箱。 · Thread or project sandbox unverified. Message not sent.", None, now())
             });
         }
     };
+    guard(&shared)?.checked_folder(&project)?;
     update(&shared, |view| start_job(view, j, thread.clone(), None))?;
     let turn = c.run(&thread, &prompt).await?;
     update(&shared, |v| {
@@ -470,7 +468,10 @@ async fn real(shared: Shared, j: &Job, mut commands: Controls) -> Result<()> {
     loop {
         tokio::select! {
             _=expiry.tick()=>{
-                let authorized=guard(&shared)?.ledger.view.check_job(j,now()).is_ok();
+                let authorized={
+                    let s=guard(&shared)?;
+                    s.ledger.view.check_job(j,now()).is_ok() && s.checked_folder(&project).is_ok()
+                };
                 if !authorized {
                     if let Some((_,req,_))=approval.take(){
                         let _=c.reply(req,json!({"decision":"decline"})).await;
@@ -486,6 +487,7 @@ async fn real(shared: Shared, j: &Job, mut commands: Controls) -> Result<()> {
                 }
             },
             Some(request)=commands.recv()=>{
+                guard(&shared)?.checked_folder(&project)?;
                 let Some(effect)=request.resolve(&shared,j)? else {continue;};
                 match effect{
                     Effect::Respond{approval:key,allow,..}=>{

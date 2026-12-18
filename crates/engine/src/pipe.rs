@@ -58,7 +58,7 @@ fn sid_string(value: PSID) -> Result<String> {
         Ok(result?)
     }
 }
-fn verify_owner(handle: &impl AsRawHandle) -> Result<()> {
+pub(crate) fn verify_owner(handle: &impl AsRawHandle) -> Result<()> {
     unsafe {
         let mut owner = null_mut();
         let mut descriptor = null_mut();

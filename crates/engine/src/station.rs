@@ -1,3 +1,4 @@
+mod folders;
 use crate::{
     domain::*,
     link::{Candidate, Link, Reply, Request, WorkerRequest, rpc_service},
@@ -45,6 +46,8 @@ struct Profile {
     mailbox: String,
     #[serde(default)]
     founder: String,
+    #[serde(default)]
+    allow_folders: bool,
 }
 #[derive(Serialize, Deserialize)]
 pub(crate) struct Event {
@@ -77,22 +80,40 @@ pub struct Station {
 pub type Shared = Arc<Mutex<Station>>;
 impl Station {
     pub fn create(store: Store, setup: Setup, owner: &str) -> Result<Self> {
+        Self::initialize(store, setup, owner, false)
+    }
+    pub fn initialize(
+        store: Store,
+        setup: Setup,
+        owner: &str,
+        allow_folders: bool,
+    ) -> Result<Self> {
+        ensure!(
+            !allow_folders
+                || (!setup.synthetic && setup.relay.is_some() && setup.projects.is_empty()),
+            "external manager required"
+        );
         ensure!(
             store.get::<Profile>("profile")?.is_none(),
             "already initialized"
         );
+        valid_text(&setup.label, 100)?;
         let seed: Key = Zeroizing::new(random());
         let id = Arc::new(Device::from_seed(&seed));
         let mut v = View::empty(&setup.label);
         v.devices
-            .insert(owner.into(), Grant::owner(owner.into(), "Windows".into()));
+            .insert(owner.into(), Grant::owner(owner.into(), "Owner".into()));
         let node = id.public().id();
         v.nodes.insert(
             node.clone(),
             Node {
                 id: node.clone(),
-                name: setup.instance.clone(),
-                platform: format!("Windows {}", std::env::consts::ARCH),
+                name: if allow_folders {
+                    setup.label.clone()
+                } else {
+                    setup.instance.clone()
+                },
+                platform: format!("{} {}", std::env::consts::OS, std::env::consts::ARCH),
                 available: false,
                 preferred: true,
                 capabilities: Set::new(),
@@ -109,12 +130,7 @@ impl Station {
                 ensure!(path.is_dir(), "project directory missing");
                 path.canonicalize()?
             };
-            let project = v.project(label, &directory.to_string_lossy());
-            let bot = v.bot(label, &project)?;
-            let mut session = Session::new(&project, &node, label, now());
-            session.bot = Some(bot.clone());
-            v.bots.get_mut(&bot).unwrap().main = Some(session.id.clone());
-            v.sessions.insert(session.id.clone(), session);
+            v.open_project(&node, label, &directory.to_string_lossy(), now())?;
         }
         if let Some(project) = v.projects.keys().next().cloned() {
             let bot = v.bot("Melody", &project)?;
@@ -132,6 +148,7 @@ impl Station {
             node,
             mailbox: b64(random::<32>()),
             founder: owner.into(),
+            allow_folders,
         };
         let ledger = Ledger::new(v);
         store.transaction(|db| {
@@ -215,7 +232,7 @@ impl Station {
             space: self.ledger.view.id.clone(),
             peer: self.id.public().clone(),
             mailbox: self.profile.mailbox.clone(),
-            ipc: Some(self.profile.setup.pipe()),
+            ipc: cfg!(windows).then(|| self.profile.setup.pipe()),
             lan: self
                 .profile
                 .setup
@@ -236,9 +253,14 @@ impl Station {
     pub(crate) fn set_health(
         &mut self,
         available: bool,
-        capabilities: Set<String>,
+        mut capabilities: Set<String>,
         issue: Option<AgentIssue>,
     ) -> Result<()> {
+        if self.profile.allow_folders {
+            capabilities.insert("project:open".into());
+        } else {
+            capabilities.remove("project:open");
+        }
         let node = self
             .ledger
             .view
@@ -278,6 +300,30 @@ impl Station {
     }
     pub fn service(shared: &Shared) -> Result<Service> {
         Self::endpoint(shared, false)
+    }
+    #[cfg(any(windows, target_os = "linux"))]
+    pub(crate) async fn run_manager(state: Shared, service: Service) -> Result<()> {
+        let link = state
+            .lock()
+            .map_err(|_| anyhow::anyhow!("manager unavailable"))?
+            .route();
+        let worker = async move {
+            if let Some(endpoint) = link.server {
+                let mut backoff = 200;
+                loop {
+                    let _ =
+                        crate::link::relay_service(&endpoint, &link.mailbox, service.clone()).await;
+                    tokio::time::sleep(std::time::Duration::from_millis(backoff)).await;
+                    backoff = (backoff * 2).min(2000);
+                }
+            }
+            std::future::pending::<()>().await;
+        };
+        tokio::select! {
+            _=Box::pin(crate::recovery::periodic(state.clone()))=>anyhow::bail!("backup stopped"),
+            result=crate::runner::run(state)=>result,
+            _=worker=>anyhow::bail!("relay failure"),
+        }
     }
     #[cfg(windows)]
     pub(crate) fn local_service(shared: &Shared) -> Result<Service> {
@@ -347,6 +393,72 @@ impl Station {
             }
         }))
     }
+    fn bind_project(
+        &self,
+        next: &mut View,
+        id: &str,
+        node: &str,
+        directory: &str,
+    ) -> Result<(String, String)> {
+        ensure!(
+            self.profile.allow_folders && node == self.node(),
+            "folder selection disabled"
+        );
+        let input = Path::new(directory);
+        ensure!(input.is_absolute(), "absolute project directory required");
+        #[cfg(windows)]
+        ensure!(
+            matches!(input.components().next(), Some(std::path::Component::Prefix(p)) if matches!(p.kind(),std::path::Prefix::Disk(_))),
+            "local directory required"
+        );
+        let path = input.canonicalize()?;
+        #[cfg(any(target_os = "linux", windows))]
+        ensure!(
+            dunce::simplified(&path) == input,
+            "direct directory required"
+        );
+        let data = self.setup().root.canonicalize()?;
+        ensure!(
+            path.is_dir()
+                && path.parent().is_some()
+                && !path.starts_with(&data)
+                && !data.starts_with(&path),
+            "invalid project directory"
+        );
+        #[cfg(windows)]
+        ensure!(
+            matches!(path.components().next(), Some(std::path::Component::Prefix(p)) if matches!(p.kind(),std::path::Prefix::VerbatimDisk(_) | std::path::Prefix::Disk(_))),
+            "local directory required"
+        );
+        ensure!(
+            !self
+                .ledger
+                .view
+                .projects
+                .values()
+                .any(|p| Path::new(&p.directory) == path),
+            "project exists"
+        );
+        let project = next
+            .sessions
+            .get(id)
+            .context("session missing")?
+            .project
+            .clone();
+        next.projects
+            .get_mut(&project)
+            .context("project missing")?
+            .directory = path.to_str().context("invalid directory")?.into();
+        if next.primary_bot.is_none() {
+            let bot = next.bot("Melody", &project)?;
+            let mut session = Session::new(&project, node, "Melody", now());
+            session.bot = Some(bot.clone());
+            next.bots.get_mut(&bot).unwrap().main = Some(session.id.clone());
+            next.primary_bot = Some(bot);
+            next.sessions.insert(session.id.clone(), session);
+        }
+        Ok((project, folders::identity(&path)?))
+    }
     fn commit(&mut self, actor: &str, cmd: &Command) -> Result<Option<Receipt>> {
         let mut next = self.ledger.clone();
         let at = now();
@@ -360,6 +472,20 @@ impl Station {
         if next.view.revision == self.ledger.view.revision {
             return Ok(Some(receipt));
         }
+        let binding = if let Action::OpenProject {
+            node, directory, ..
+        } = &cmd.action
+        {
+            let Ok(binding) = self.bind_project(&mut next.view, &receipt.object, node, directory)
+            else {
+                self.ledger.refuse(actor, &cmd.id, at);
+                self.save()?;
+                return Ok(None);
+            };
+            Some(binding)
+        } else {
+            None
+        };
         let event = Event {
             revision: receipt.version,
             device: actor.into(),
@@ -368,6 +494,9 @@ impl Station {
             at: receipt.when,
         };
         self.store.transaction(|tx| {
+            if let Some((project, fingerprint)) = binding {
+                tx.set(&format!("folder/{project}"), &fingerprint)?;
+            }
             tx.set_book("ledger", &next)?;
             tx.event(&next.view.id, next.view.revision, &event)?;
             tx.compact(&next.view.id, next.view.revision.saturating_sub(1000))

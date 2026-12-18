@@ -26,8 +26,20 @@ impl Edit {
         }
     }
 }
+#[derive(Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Origin {
+    #[default]
+    Unrecorded,
+    Workstation,
+    Manager,
+    Invitation,
+    Recovery,
+}
+
 #[derive(Clone, Serialize, Deserialize)]
 pub struct Cache {
+    #[serde(default)]
+    pub origin: Origin,
     pub link: Link,
     pub view: View,
     pub last_verified: u64,
@@ -36,10 +48,30 @@ pub struct Cache {
     checkpoint: String,
     pub pending: Vec<Candidate>,
     pub outbox: Vec<Queued>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub decisions: Vec<DecisionReceipt>,
     #[serde(skip)]
     streams: crate::replica::live::Streams,
 }
 impl Cache {
+    fn trim_decisions(&mut self) {
+        self.decisions.retain(|r| {
+            r.approval.epoch == self.view.epoch
+                && r.receipt.when >= self.history_from
+                && self.view.sessions.contains_key(&r.receipt.object)
+        });
+        self.decisions
+            .sort_by_key(|r| std::cmp::Reverse((r.receipt.version, r.receipt.when)));
+        self.decisions.truncate(100);
+        for entry in &mut self.outbox {
+            if entry.cmd.epoch != self.view.epoch
+                || entry.cmd.issued < self.history_from
+                || entry.status == Delivery::Rejected
+            {
+                entry.review = None;
+            }
+        }
+    }
     pub fn previews(&self) -> BTreeMap<String, Message> {
         self.streams.rows(&self.view)
     }
@@ -48,6 +80,14 @@ impl Cache {
 pub struct Queued {
     pub cmd: Command,
     pub status: Delivery,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    review: Option<Box<Approval>>,
+}
+#[derive(Clone, Serialize, Deserialize)]
+pub struct DecisionReceipt {
+    pub receipt: Receipt,
+    pub approval: Approval,
+    pub allowed: bool,
 }
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Delivery {
@@ -66,7 +106,18 @@ struct Index {
     selected: String,
     spaces: Vec<String>,
 }
+#[derive(Clone)]
+pub struct JoinPreview {
+    pub id: String,
+    pub server: String,
+    pub fingerprint: String,
+    pub manager: String,
+    pub space: String,
+    pub expires: u64,
+}
+
 struct PendingJoin {
+    review: Option<JoinPreview>,
     proof: Zeroizing<String>,
     deadline: u64,
     name: String,
@@ -294,6 +345,86 @@ impl Sdk {
             view,
             vec![],
             String::new(),
+            Origin::Workstation,
+        )
+    }
+    #[cfg(any(windows, target_os = "linux"))]
+    pub async fn probe_manager(&mut self) -> Result<(String, Node)> {
+        let existing = self.current()?;
+        ensure!(existing.link.server.is_some(), "external server required");
+        let mut client = Client::new(existing.link.clone(), self.device.clone());
+        client.force_relay = true;
+        let actor = self.id();
+        let Update::Received(state) =
+            Box::pin(client.fetch(Probe::start(now()), &actor, None)).await?
+        else {
+            anyhow::bail!("manager not verified")
+        };
+        state.view.grant(&actor, now())?;
+        ensure!(
+            state.view.id == existing.view.id
+                && state.view.epoch >= existing.view.epoch
+                && state.view.revision >= existing.view.revision
+                && client.route() == Some(crate::link::Route::Server),
+            "manager not verified"
+        );
+        let node = state
+            .view
+            .nodes
+            .get(&client.link.peer.id())
+            .context("manager not authorized")?;
+        ensure!(node.current(now()), "manager unavailable");
+        Ok((client.description(), node.clone()))
+    }
+    #[cfg(any(windows, target_os = "linux"))]
+    pub async fn connect_manager(&mut self, link: Link) -> Result<()> {
+        let current = self.current()?;
+        ensure!(
+            current.view.grant(&self.id(), now())?.admin(),
+            "trusted space required"
+        );
+        let endpoint = current
+            .link
+            .server
+            .clone()
+            .context("external server required")?;
+        self.connect_manager_at(link, endpoint).await
+    }
+    #[cfg(any(windows, target_os = "linux"))]
+    pub async fn connect_manager_at(
+        &mut self,
+        mut link: Link,
+        endpoint: crate::transport::Endpoint,
+    ) -> Result<()> {
+        endpoint.validate()?;
+        let actor = self.id();
+        ensure!(
+            link.ipc.is_none()
+                && link.lan.is_none()
+                && link.server.is_none()
+                && crate::transport::un64(&link.space)?.len() == 16
+                && crate::transport::un64(&link.mailbox)?.len() == 32
+                && !self.book.spaces.contains_key(&link.space),
+            "invalid manager link"
+        );
+        link.server = Some(endpoint);
+        let mut client = Client::new(link, self.device.clone());
+        let Update::Received(state) =
+            Box::pin(client.fetch(Probe::start(self.cutoff()), &actor, None)).await?
+        else {
+            anyhow::bail!("manager not verified")
+        };
+        ensure!(
+            state.view.grant(&actor, now())?.admin()
+                && state.view.nodes.contains_key(&client.link.peer.id()),
+            "setup rejected"
+        );
+        self.insert(
+            client,
+            state.view,
+            state.pending,
+            state.root,
+            Origin::Manager,
         )
     }
     pub(crate) fn insert(
@@ -302,6 +433,7 @@ impl Sdk {
         view: View,
         pending: Vec<Candidate>,
         checkpoint: String,
+        origin: Origin,
     ) -> Result<()> {
         let key = client.link.space.clone();
         ensure!(
@@ -310,6 +442,7 @@ impl Sdk {
         );
         view.grant(&self.id(), now())?;
         let mut cache = Cache {
+            origin,
             view,
             link: client.link.clone(),
             pending,
@@ -317,6 +450,7 @@ impl Sdk {
             history_from: self.cutoff(),
             checkpoint,
             outbox: vec![],
+            decisions: vec![],
             streams: Default::default(),
         };
         cache.view.trim_cache(cache.history_from);
@@ -362,8 +496,10 @@ impl Sdk {
                     "workspace changed, refresh before retry"
                 );
                 cache.outbox = saved.outbox;
+                cache.decisions = saved.decisions;
                 cache.view.trim_cache(cutoff);
                 cache.history_from = cache.history_from.max(cutoff);
+                cache.trim_decisions();
                 cache.checkpoint.clear();
                 db.set_book(&cached(key), cache)?;
             }
@@ -474,23 +610,57 @@ impl Sdk {
         ensure!(matches!(result, Reply::Ok), "operation not allowed");
         Ok(invitation)
     }
-    pub async fn begin_join(&mut self, code: &str, name: &str) -> Result<bool> {
+    pub async fn inspect_invitation(&mut self, code: &str, name: &str) -> Result<JoinPreview> {
         valid_text(name, 100)?;
+        ensure!(self.join.is_none(), "invitation already in progress");
         let (link, proof, deadline) = Invitation::resolve(code).await?;
         ensure!(
             !self.book.spaces.contains_key(&link.space),
             "already joined"
         );
+        let endpoint = link
+            .server
+            .as_ref()
+            .or(link.lan.as_ref())
+            .context("invalid invitation")?;
+        let preview = JoinPreview {
+            id: id(),
+            server: endpoint.address.clone(),
+            fingerprint: crate::transport::digest(crate::transport::un64(&endpoint.certificate)?),
+            manager: link.peer.id(),
+            space: link.space.clone(),
+            expires: deadline,
+        };
         self.join = Some(PendingJoin {
+            review: Some(preview.clone()),
             proof: Zeroizing::new(proof),
             deadline,
             name: name.into(),
             client: Client::new(link, self.device.clone()),
         });
+        Ok(preview)
+    }
+    pub fn invitation_preview(&self) -> Option<&JoinPreview> {
+        self.join.as_ref()?.review.as_ref()
+    }
+    pub async fn confirm_join(&mut self, id: &str) -> Result<bool> {
+        let pending = self.join.as_mut().context("not joining")?;
+        ensure!(
+            pending
+                .review
+                .as_ref()
+                .is_some_and(|review| review.id == id),
+            "invalid invitation"
+        );
+        pending.review = None;
         self.poll_join().await
     }
+    pub async fn begin_join(&mut self, code: &str, name: &str) -> Result<bool> {
+        let preview = self.inspect_invitation(code, name).await?;
+        self.confirm_join(&preview.id).await
+    }
     pub fn joining(&self) -> bool {
-        self.join.is_some()
+        self.join.as_ref().is_some_and(|join| join.review.is_none())
     }
     pub fn cancel_join(&mut self) {
         self.join = None;
@@ -499,6 +669,7 @@ impl Sdk {
         let actor = self.id();
         let cutoff = self.cutoff();
         let join = self.join.as_mut().context("not joining")?;
+        ensure!(join.review.is_none(), "invitation not confirmed");
         if join.deadline <= now() {
             self.join = None;
             anyhow::bail!("invitation expired");
@@ -518,7 +689,13 @@ impl Sdk {
                     Box::pin(join.client.fetch(Probe::start(cutoff), &actor, None)).await?
                 {
                     let join = self.join.take().unwrap();
-                    self.insert(join.client, state.view, state.pending, state.root)?;
+                    self.insert(
+                        join.client,
+                        state.view,
+                        state.pending,
+                        state.root,
+                        Origin::Invitation,
+                    )?;
                     Ok(true)
                 } else {
                     anyhow::bail!("permission denied")
@@ -568,10 +745,14 @@ impl Sdk {
         self.sync(true).await?;
         Ok(())
     }
-    pub fn verified(&self, key: &str) -> bool {
+    pub fn background_status(&self, key: &str) -> Option<bool> {
         self.background
             .get(key)
-            .is_some_and(|watch| watch.available)
+            .filter(|watch| watch.next != 0)
+            .map(|watch| watch.available)
+    }
+    pub fn verified(&self, key: &str) -> bool {
+        self.background_status(key) == Some(true)
     }
     pub fn blocked(&self, key: &str) -> bool {
         self.clients.get(key).is_some_and(Client::blocked)
@@ -597,6 +778,7 @@ impl Sdk {
                     continue;
                 }
                 let handle = watch.active.take().unwrap();
+                changed |= watch.next == 0;
                 let previous = watch.available;
                 watch.available = false;
                 watch.next = at + 3;
@@ -723,6 +905,7 @@ impl Sdk {
                     );
                 }
                 let mut next = Cache {
+                    origin: cache.origin,
                     link: cache.link.clone(),
                     view,
                     pending,
@@ -730,6 +913,7 @@ impl Sdk {
                     checkpoint: root,
                     history_from: cutoff,
                     outbox: vec![],
+                    decisions: vec![],
                     streams: Default::default(),
                 };
                 self.store.write(|db| {
@@ -759,6 +943,8 @@ impl Sdk {
                         }
                     }
                     next.outbox = saved.outbox;
+                    next.decisions = saved.decisions;
+                    next.trim_decisions();
                     next.outbox.retain(|q| {
                         q.cmd
                             .action

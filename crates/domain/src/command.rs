@@ -1,6 +1,11 @@
 use super::*;
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub enum Action {
+    OpenProject {
+        node: String,
+        directory: String,
+        name: String,
+    },
     Create {
         project: String,
         node: String,
@@ -196,7 +201,9 @@ impl Action {
             return matches!(self, Self::Read { .. });
         }
         match self {
-            Self::ConfigureNode { .. } | Self::SetExecution { .. } => grant.admin(),
+            Self::OpenProject { .. } | Self::ConfigureNode { .. } | Self::SetExecution { .. } => {
+                grant.admin()
+            }
             Self::Create { project, node, .. } => {
                 grant.may_project(project) && grant.may_node(node) && grant.permits("codex")
             }
@@ -404,6 +411,23 @@ impl View {
         let epoch = self.epoch;
         let mut effect = None;
         let result = match action {
+            Action::OpenProject {
+                node,
+                directory,
+                name,
+            } => {
+                valid_text(name, 160)?;
+                valid_text(directory, 8192)?;
+                let target = self.nodes.get(node).context("unknown node")?;
+                ensure!(
+                    g.admin()
+                        && target.current(at)
+                        && target.usable().contains("project:open")
+                        && !self.verifiers.contains_key(node),
+                    "project access unavailable"
+                );
+                self.open_project(node, name, directory, at)?
+            }
             Action::Create {
                 project,
                 node,
@@ -527,14 +551,11 @@ impl View {
                 allow,
             } => {
                 let s = self.editable(g, session)?;
-                let a = s.approval.as_ref().context("already handled")?;
+                let a = s
+                    .pending_approval(epoch, at)
+                    .context("already handled or expired")?;
                 ensure!(
-                    s.state == State::Approval
-                        && &a.id == approval
-                        && a.epoch == epoch
-                        && a.expires > at
-                        && a.fingerprint() == *fingerprint
-                        && s.turn.as_ref() == Some(&a.turn),
+                    &a.id == approval && a.fingerprint() == *fingerprint,
                     "approval mismatch"
                 );
                 let verdict = if *allow { "Approved once" } else { "Denied" };

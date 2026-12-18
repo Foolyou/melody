@@ -23,7 +23,7 @@ final class MelodyUITests: XCTestCase {
             "Check password": "vault",
             "Working…": "busy",
             "Join workspace": "setup",
-            "Request access": "pair",
+            "Review invitation": "pair",
             "Create and continue": "create",
             "Unlock": "unlock",
         ]
@@ -34,16 +34,26 @@ final class MelodyUITests: XCTestCase {
         return result.isEmpty ? "unknown" : result
     }
 
-    private func press(_ label: String, file: StaticString = #filePath, line: UInt = #line) {
+    private func press(_ label: String, atTop: Bool = false, file: StaticString = #filePath, line: UInt = #line) {
         let target = button(label)
         guard target.waitForExistence(timeout: 25) else {
             XCTFail("Missing button in state \(state())", file: file, line: line)
             return
         }
-        if !target.isHittable { app.swipeUp() }
-        guard target.isHittable else {
-            XCTFail("Unreachable button in state \(state())", file: file, line: line)
-            return
+        if !target.isHittable {
+            if atTop {
+                app.swipeDown()
+            } else {
+                app.swipeUp()
+            }
+            let deadline = ContinuousClock.now.advanced(by: .seconds(4))
+            while !target.isHittable && ContinuousClock.now < deadline {
+                RunLoop.current.run(until: Date(timeIntervalSinceNow: 0.2))
+            }
+            guard target.isHittable else {
+                XCTFail("Unreachable button in state \(state())", file: file, line: line)
+                return
+            }
         }
         target.tap()
     }
@@ -82,8 +92,10 @@ final class MelodyUITests: XCTestCase {
             XCTFail("Missing secure field in state \(state())", file: file, line: line)
             return
         }
-        if !field.isHittable { app.swipeUp() }
-        XCTAssertTrue(field.isHittable, file: file, line: line)
+        if !field.isHittable {
+            app.swipeUp()
+            XCTAssertTrue(field.isHittable, file: file, line: line)
+        }
         field.tap()
         for offset in stride(from: 0, to: value.count, by: 4) {
             let chunk = value.dropFirst(offset).prefix(4)
@@ -93,43 +105,87 @@ final class MelodyUITests: XCTestCase {
     }
 
     private func expectEmptyInvitation(file: StaticString = #filePath, line: UInt = #line) {
-        XCTAssertTrue(button("Request access").waitForExistence(timeout: 10), file: file, line: line)
+        XCTAssertTrue(button("Review invitation").waitForExistence(timeout: 10), file: file, line: line)
         let field = secure("Single-use invitation")
         XCTAssertTrue(field.exists, file: file, line: line)
         let value = field.value as? String ?? ""
         XCTAssertTrue(value.isEmpty || value == field.placeholderValue, file: file, line: line)
     }
 
-    func testPairingSurvivesAnAppSwitchButNotARelaunch() {
+    private func createWorkspace(arguments: [String] = []) -> String {
         continueAfterFailure = false
         let passphrase = String(UInt64.random(in: 1_000_000_000_000_000...9_999_999_999_999_999))
-        app.launchArguments = ["-AppleLanguages", "(en)", "-AppleLocale", "en_US"]
+        app.launchArguments = ["-AppleLanguages", "(en)", "-AppleLocale", "en_US"] + arguments
         app.launch()
         enter(passphrase, in: "Master password")
         enter(passphrase, in: "Repeat password")
         press("Create and continue")
         press("Join workspace")
+        return passphrase
+    }
+
+    func testInvitationSurvivesSwitchAndClearsOnExit() {
+        _ = createWorkspace(arguments: ["-MelodyPairingTestWorkspace"])
         press("Scan QR code")
         expect("No valid invitation. Try again or enter it manually.")
         enter("invalid", in: "Single-use invitation")
         XCUIDevice.shared.press(.home)
         XCTAssertTrue(app.wait(for: .runningBackground, timeout: 8) || app.state == .runningBackgroundSuspended)
         app.activate()
-        XCTAssertTrue(button("Request access").waitForExistence(timeout: 10))
+        XCTAssertTrue(button("Review invitation").waitForExistence(timeout: 10))
         let invitation = secure("Single-use invitation")
         XCTAssertTrue(invitation.waitForExistence(timeout: 8))
         _ = checkLength(7, of: invitation)
-        press("Request access")
-        expect("Invitation expired")
-        press("Back")
+        press("Review invitation")
+        expect("Invalid invitation")
+        press("Back", atTop: true)
         press("Join workspace")
         expectEmptyInvitation()
+    }
+
+    func testServerConstraintKeepsInvitationSeparate() {
+        _ = createWorkspace(arguments: ["-MelodyServerTestWorkspace"])
+        enter("invalid", in: "Single-use invitation")
+        let invitation = secure("Single-use invitation")
+        press("Specify server address")
+        let address = message("Server address and port")
+        XCTAssertTrue(address.waitForExistence(timeout: 10))
+        XCTAssertFalse(secure("Single-use invitation").exists)
+        XCTAssertFalse(button("Review invitation").exists)
+        address.tap()
+        address.typeText("demo.invalid:443")
+        press("Apply address")
+        XCTAssertTrue(button("Edit address").waitForExistence(timeout: 10))
+        XCTAssertFalse(address.exists)
+        _ = checkLength(7, of: secure("Single-use invitation"))
+        press("Edit address")
+        XCTAssertTrue(address.waitForExistence(timeout: 10))
+        press("Cancel")
+        XCTAssertTrue(button("Use invitation address").waitForExistence(timeout: 10))
+        press("Review invitation")
+        expect("The invitation does not match this server. No connection was made.")
+        XCTAssertFalse(button("Request access").exists)
+        _ = checkLength(7, of: invitation)
+        press("Use invitation address")
+        XCTAssertFalse(app.alerts.firstMatch.exists)
+        XCTAssertTrue(button("Specify server address").waitForExistence(timeout: 10))
+        _ = checkLength(7, of: invitation)
+        press("Review invitation")
+        expect("Invalid invitation")
+        press("Back", atTop: true)
+        press("Join workspace")
+        expectEmptyInvitation()
+    }
+
+    func testRelaunchLocksVaultAndClearsInvitation() {
+        let passphrase = createWorkspace()
         enter("another", in: "Single-use invitation")
         app.terminate()
+        XCTAssertTrue(app.wait(for: .notRunning, timeout: 10))
         app.launchArguments.append("-VerifyMelodyTestVault")
         app.launch()
         XCTAssertTrue(button("Unlock").waitForExistence(timeout: 10))
-        XCTAssertFalse(button("Request access").exists)
+        XCTAssertFalse(button("Review invitation").exists)
         XCTAssertFalse(secure("Single-use invitation").exists)
         enter(String(passphrase.dropLast()), in: "Master password")
         press("Unlock")

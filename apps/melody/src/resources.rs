@@ -10,16 +10,35 @@ fn names(values: &BTreeSet<String>) -> String {
 
 pub(super) fn card(a: Ui, s: &Snapshot, node: &Node) -> View {
     let current = s.online && !s.trust_failure && node.current(now());
-    let state = if current {
+    let state = if s.trust_failure {
+        a.t("身份异常，已阻断", "Blocked by identity check")
+    } else if s.syncing {
+        a.t("连接中", "Connecting")
+    } else if current {
         a.t("在线", "Online")
-    } else if s.online && !s.trust_failure && !node.available {
+    } else if !s.online {
+        a.t(
+            "工作区离线，显示上次同步的配置",
+            "Workspace offline, showing cached configuration",
+        )
+    } else if !node.available {
         a.t("离线", "Offline")
     } else {
-        a.t("状态待核对", "Status unconfirmed")
+        a.t("最近未响应", "Not responding")
     };
     let mut card = panel()
         .child(sub(node.name.clone()))
         .child(body(format!("{}  ·  {state}", node.platform)));
+    if s.view
+        .as_ref()
+        .is_some_and(|v| v.grant(&s.device, now()).is_ok_and(|g| g.admin()))
+    {
+        card=card.child(help(if node.usable().contains("project:open") {
+            a.t("管理员可在新建会话时选择目录，每次打开前需确认。","Owners can select a folder when starting a session. Each new folder requires confirmation.")
+        }else{
+            a.t("此执行端未开放选择新目录的能力。","This Manager does not allow new folders.")
+        }));
+    }
     if node.preferred {
         card = card.child(help(a.t("优先执行设备", "Preferred when eligible")));
     }
@@ -147,7 +166,7 @@ fn editor(a: Ui, node: &Node, form: Form, agent: bool) -> View {
     }
     let edit = form.clone();
     block = block
-        .child(field(a, a.label, a.t("资源标签（勿填凭据）", "Resource label (no secrets)"), false))
+        .child(field(a, a.label, a.t("资源标签（勿填凭据）", "Resource label (no secrets)"), FieldKind::Text))
         .child(link(a.t("添加标签", "Add label"), move || {
             let mut update = edit.clone();
             let label = a.label.get_untracked().trim().to_owned();
@@ -164,35 +183,45 @@ fn editor(a: Ui, node: &Node, form: Form, agent: bool) -> View {
         a.confirmation.set(String::new());
     }));
     if form.resources != node.resources || form.preferred != node.preferred {
-        let key = format!("resources/{}/{}", form.space, form.node);
+        let key = format!(
+            "resources/{}/{}/{}",
+            form.space, form.node, node.resources.version
+        );
         let ready = a.confirmation.get() == key;
-        let label = if ready {
-            a.t("确认应用", "Confirm changes")
-        } else {
-            a.t("保存配置", "Save settings")
+        let validate = move || {
+            if a.label.get_untracked().trim().is_empty() {
+                return true;
+            }
+            a.alert.set(
+                a.t("请先添加或清空标签", "Add or clear the pending label first")
+                    .into(),
+            );
+            false
         };
-        buttons = buttons.child(button(label, true, move || {
-            if !a.label.get_untracked().trim().is_empty() {
-                a.alert.set(
-                    a.t("请先添加或清空标签", "Add or clear the pending label first")
-                        .into(),
-                );
-                return;
-            }
-            if !ready {
-                a.confirmation.set(key.clone());
-                return;
-            }
-            clear(a);
-            a.send(Event::Submit(Action::ConfigureNode {
-                node: form.node.clone(),
-                resources: form.resources.clone(),
-                preferred: form.preferred,
-            }));
-        }));
         if ready {
-            block = block.child(help(a.t("更改仅影响当前工作区。排队中且不再满足条件的任务会暂停。", "Applies to this space. Queued work that loses a required capability will be blocked.")));
+            let subject = format!("{} · {}", a.status.get().label(&form.space), node.name);
+            return block.child(buttons).child(panel()
+                .child(heading(subject))
+                .child(help(a.t("更改仅影响当前工作区。排队中且不再满足条件的任务会暂停。", "Applies to this space. Queued work that loses a required capability will be blocked.")))
+                .child(button(a.t("确认应用", "Confirm changes"),true,move||{
+                    if !validate() || !a.take_review(&key) {return;}
+                    clear(a);
+                    a.send(Event::Submit(Action::ConfigureNode {
+                        node: form.node.clone(),
+                        resources: form.resources.clone(),
+                        preferred: form.preferred,
+                    }));
+                })));
         }
+        buttons = buttons.child(button(
+            a.t("保存配置", "Save settings"),
+            true,
+            move || {
+                if validate() {
+                    a.confirmation.set(key.clone());
+                }
+            },
+        ));
     }
     block.child(buttons)
 }

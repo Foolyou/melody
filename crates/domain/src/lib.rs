@@ -283,6 +283,14 @@ impl Session {
         });
         self.updated = at;
     }
+    pub fn pending_approval(&self, epoch: u64, at: u64) -> Option<&Approval> {
+        self.approval.as_ref().filter(|a| {
+            self.state == State::Approval
+                && self.turn.as_ref() == Some(&a.turn)
+                && a.epoch == epoch
+                && a.expires > at
+        })
+    }
     pub fn unread(&self) -> bool {
         self.messages
             .iter()
@@ -387,6 +395,23 @@ impl View {
             },
         );
         id
+    }
+    pub fn open_project(
+        &mut self,
+        node: &str,
+        name: &str,
+        directory: &str,
+        at: u64,
+    ) -> Result<String> {
+        ensure!(self.nodes.contains_key(node), "unknown node");
+        let project = self.project(name, directory);
+        let bot = self.bot(name, &project)?;
+        let mut session = Session::new(&project, node, name, at);
+        session.bot = Some(bot.clone());
+        self.bots.get_mut(&bot).unwrap().main = Some(session.id.clone());
+        let id = session.id.clone();
+        self.sessions.insert(id.clone(), session);
+        Ok(id)
     }
     pub fn bot(&mut self, name: &str, project: &str) -> Result<String> {
         ensure!(self.projects.contains_key(project), "unknown project");

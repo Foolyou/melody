@@ -42,7 +42,7 @@ record!(Command => d::Command {
     epoch: u64 => (uint64, required, tag = "3"),
     issued: u64 => (uint64, required, tag = "4"),
     expires: u64 => (uint64, required, tag = "5"),
-    action: Option<Action> => (oneof = "Action", tags = "10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31, 32, 33, 34"),
+    action: Option<Action> => (oneof = "Action", tags = "10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31, 32, 33, 34, 35"),
 });
 
 operations! {
@@ -154,5 +154,10 @@ operations! {
     }
     "34" Revoke {
         device: String => (string, required, tag = "1"),
+    }
+    "35" OpenProject {
+        node: String => (string, required, tag = "1"),
+        directory: String => (string, required, tag = "2"),
+        name: String => (string, required, tag = "3"),
     }
 }

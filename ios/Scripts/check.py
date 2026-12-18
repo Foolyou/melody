@@ -18,12 +18,12 @@ def require(value, message):
         raise SystemExit(message)
 
 
-complete = {"passedTests": 1, "failedTests": 0, "skippedTests": 0}
+complete = {"passedTests": 3, "failedTests": 0, "skippedTests": 0}
 require(verified(complete), "Valid simulator results rejected")
-require(verified({**complete, "totalTestCount": 1}), "Complete simulator run rejected")
+require(verified({**complete, "totalTestCount": 3}), "Complete simulator run rejected")
 for change in (
-    {"passedTests": 0}, {"passedTests": True}, {"failedTests": False}, {"skippedTests": 1},
-    {"failedTests": 1}, {"expectedFailures": 1}, {"testFailures": [{}]}, {"totalTestCount": 2},
+    {"passedTests": 0}, {"passedTests": 1}, {"passedTests": 2}, {"passedTests": True}, {"failedTests": False}, {"skippedTests": 1},
+    {"failedTests": 1}, {"expectedFailures": 1}, {"testFailures": [{}]}, {"totalTestCount": 4},
 ):
     require(not verified({**complete, **change}), "Incomplete simulator results accepted")
 require(not verified({}) and not verified(None), "Missing simulator results accepted")
@@ -47,14 +47,22 @@ require(not re.search(r"PROVISIONING_PROFILE|CODE_SIGN_IDENTITY", project), "Sig
 require(project.count("PRODUCT_BUNDLE_IDENTIFIER = app.melody.ios.uitests;") == 2, "Missing UI test ID")
 with tempfile.TemporaryDirectory() as directory:
     log = Path(directory) / "xcode.log"
-    fixture = b"PhaseScriptExecution Build /private/example\nSwiftCompile synthetic\nTest Suite 'Example'\n"
+    fixture = (
+        b"PhaseScriptExecution Build /private/example\nSwiftCompile synthetic\nTest Suite 'Example'\n"
+        b"Test Case '-[MelodyUITests.MelodyUITests testInvitationSurvivesSwitchAndClearsOnExit]' started.\n"
+        b"Test Case '-[MelodyUITests.MelodyUITests testServerConstraintKeepsInvitationSeparate]' started.\n"
+        b"Test Case '-[MelodyUITests.MelodyUITests testRelaunchLocksVaultAndClearsInvitation]' started.\n"
+    )
     progress = subprocess.run(
         [sys.executable, str(root / "Scripts/progress.py"), str(log)],
         input=fixture, capture_output=True, check=True,
     )
     require(log.read_bytes() == fixture, "Incomplete build log")
     require(not progress.stderr and b"Running iPhone tests" in progress.stdout, "No test progress")
-    require(not re.search(rb"example|synthetic", progress.stdout, re.I), "Build data in public progress")
+    require(b"Checking invitation after app switch" in progress.stdout, "No switching test progress")
+    require(b"Checking optional server address" in progress.stdout, "No address test progress")
+    require(b"Checking locked relaunch" in progress.stdout, "No relaunch test progress")
+    require(not re.search(rb"example|synthetic|MelodyUITests", progress.stdout, re.I), "Build data in public progress")
     temporary = Path(directory) / "project.pbxproj"
     temporary.write_text(project, encoding="utf-8")
     for invalid in ("", "example", "org.example;extra", "org..app", "org.example\n"):
