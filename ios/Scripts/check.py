@@ -79,4 +79,22 @@ privacy = plistlib.loads((root / "Melody/PrivacyInfo.xcprivacy").read_bytes())
 require(privacy["NSPrivacyTracking"] is False, "Unexpected tracking")
 catalog = root / "Melody/Assets.xcassets/AppIcon.appiconset/Contents.json"
 require(json.loads(catalog.read_text())["images"][0]["size"] == "1024x1024", "Missing app icon")
-print("Checked scheme, simulator tests, signing isolation, privacy manifest, asset catalogue and build progress")
+note = root.parent / "apps/melody/assets/Note.png"
+require(note.read_bytes().startswith(b"\x89PNG\r\n\x1a\n"), "Missing or invalid privacy screen image")
+for path, phase in (
+    ("../apps/melody/assets/Note.png", "PBXResourcesBuildPhase"),
+    ("PrivacyInfo.xcprivacy", "PBXResourcesBuildPhase"),
+    ("Assets.xcassets", "PBXResourcesBuildPhase"),
+    ("ClientLifetime.swift", "PBXSourcesBuildPhase"),
+    ("InvitationCamera.swift", "PBXSourcesBuildPhase"),
+    ("MelodyUITests.swift", "PBXSourcesBuildPhase"),
+):
+    reference = re.search(r'(\w+) = \{ isa = PBXFileReference;[^\n]*path = "' + re.escape(path) + r'";', project)
+    require(reference, f"Project reference missing for {path}")
+    entry = re.search(r"(\w+) = \{ isa = PBXBuildFile; fileRef = " + reference[1] + r";", project)
+    require(entry and re.search(r"isa = " + phase + r";[^}]*files = \([^)]*\b" + entry[1] + r"\b", project),
+            f"Build phase missing for {path}")
+    if path != "../apps/melody/assets/Note.png":
+        directory = "MelodyUITests" if path == "MelodyUITests.swift" else "Melody"
+        require((root / directory / path).exists(), f"Missing input {path}")
+print("Checked scheme, simulator tests, signing isolation, privacy manifest, assets, build phases and progress")
