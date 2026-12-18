@@ -34,14 +34,22 @@ final class MelodyUITests: XCTestCase {
         return result.isEmpty ? "unknown" : result
     }
 
-    private func press(_ label: String, file: StaticString = #filePath, line: UInt = #line) {
+    private func press(_ label: String, atTop: Bool = false, file: StaticString = #filePath, line: UInt = #line) {
         let target = button(label)
         guard target.waitForExistence(timeout: 25) else {
             XCTFail("Missing button in state \(state())", file: file, line: line)
             return
         }
         if !target.isHittable {
-            app.swipeUp()
+            if atTop {
+                app.swipeDown()
+            } else {
+                app.swipeUp()
+            }
+            let deadline = ContinuousClock.now.advanced(by: .seconds(4))
+            while !target.isHittable && ContinuousClock.now < deadline {
+                RunLoop.current.run(until: Date(timeIntervalSinceNow: 0.2))
+            }
             guard target.isHittable else {
                 XCTFail("Unreachable button in state \(state())", file: file, line: line)
                 return
@@ -144,7 +152,7 @@ final class MelodyUITests: XCTestCase {
         _ = checkLength(7, of: invitation)
         press("Review invitation")
         expect("Invalid invitation")
-        press("Back")
+        press("Back", atTop: true)
         press("Join workspace")
         expectEmptyInvitation()
     }
