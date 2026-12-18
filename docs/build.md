@@ -13,6 +13,8 @@ node ci/quick.mjs --app
 
 两条命令选一条。第二条额外运行 Windows 客户端的离线测试。首次使用先用 `./scripts/test-windows.ps1 -Mode Test -Package melody-app` 准备依赖，后续在同一工作树增量编译。需要实际打开应用时用下方开发版构建入口。
 
+新建的 Windows 工作树可以运行 `node ci/quick.mjs --app --seed`。首次准备会把主工作树的第三方调试依赖和原生库复制到本地独立的 `target` 目录，再让 Cargo 检查输入并重编 Melody。只有在**确认主工作树及其构建目录可信**时才使用。主工作树需位于本地的 `origin/main` 提交、已完成客户端测试，两个工作树的依赖清单、锁文件、工具链和原生库编译脚本须一致。保留几 GB 可用空间。已有 `target`、自定义 Cargo 输出目录或 CI 环境不使用此选项。之后复测去掉 `--seed`。跨工作树不复制 Release、增量目录、应用程序或工作区 crate 的指纹。
+
 默认比较 `origin/main` 与 HEAD 的共同祖先和当前暂存树。可在命令末尾追加基线提交，例如 `node ci/quick.mjs --app HEAD_SHA` 中把 `HEAD_SHA` 换为实际提交的十六进制前缀。工作区有未暂存或未跟踪文件时先整理，工具会在开始和结束时检查。自动并行运行补丁、暂存隐私、范围与台架保护测试，按范围追加 iOS 工程和测试脚本演练。失败时按输出中的检查名运行对应单项查看详情。
 
 需要 Node.js、Python 3 和 Bash。Windows 下通过默认 WSL 发行版调用 Python 3 和 Bash。Linux 与 macOS 还会执行 Swift 与 C 语法检查。WSL 已安装 Swift 和 Clang 时可设置 `MELODY_CHECK_SWIFT=1` 启用相同检查。Linux CI 对受影响的提交始终执行语法检查。此命令只给出开发反馈，候选和发布分别验收。

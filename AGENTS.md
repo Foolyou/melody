@@ -33,7 +33,7 @@
 ## 提交与验证入口
 
 - 按 [验证与交付流程](https://github.com/Foolyou/melody/wiki/验证与交付流程) 选择验证项。暂存拟提交的改动后运行 `node ci/privacy.mjs $(git rev-parse origin/main) --staged`。工具只覆盖既定模式，另行检查附件、机器相关数据和生成物。
-- MVP 迭代先在本地取得结果。暂存后用 `node ci/quick.mjs`，Windows 客户端加 `--app`。向用户先给可用版本或复测结果，分列候选和交付进度。多个 PR 存在包含关系时，用 `git merge-base --is-ancestor` 核实，逐项对照验收条件，仅对覆盖全部目标的最新候选启动完整验证。独立变更分别处理。
+- MVP 迭代先在本地取得结果。暂存后用 `node ci/quick.mjs`，Windows 客户端加 `--app`。可信新工作树可按[快速反馈](docs/build.md#快速反馈)加 `--seed`，只复用本地构建依赖。向用户先给可用版本或复测结果，分列候选和交付进度。多个 PR 存在包含关系时，用 `git merge-base --is-ancestor` 核实，逐项对照验收条件，仅对覆盖全部目标的最新候选启动完整验证。独立变更分别处理。
 - 按[构建与复测](docs/build.md)区分本地开发、草稿和待评审候选。草稿的 `Draft feedback` 不能替代候选的 `Verification`。本地用 `node --test ci/scope.test.mjs` 和 `python -IB ci/mobile.test.py` 验证范围与台架保护规则，提交后用 `node ci/scope.mjs $(git rev-parse origin/main) $(git rev-parse HEAD)` 复核范围。改名、删除和未知输入按工具结果执行。记录真实 PR 上的范围、耗时、复用来源及未验证项。检查失败、取消或缺失时先排查原因。
 - Windows 和 Android 按 [首版实施与验收](https://github.com/Foolyou/melody/wiki/首版实施与验收) 复测。移动端日常交互优先用[台架真机](docs/build.md#台架真机)。仅在已获明确授权、同平台 USB 目标唯一并核对来源提交和安装版本后操作。不得接入公开 CI，不上传设备标识、界面内容或签名材料。模拟器另行选择并核对目标，分列真机、模拟器、Wi-Fi、蜂窝网络和未执行项。禁止用 USB 业务转发替代网络验收。
 - MVP 禁用自动云端 macOS 构建、预热和回退。PR 在 Linux 运行 `python3 -B ios/Scripts/check.py`、`bash ios/Scripts/portable.sh` 和 `bash ios/Scripts/verify.test.sh`。按 [iOS 客户端](https://github.com/Foolyou/melody/wiki/iOS-客户端)单独验收原生版本。以最后实测的 iOS 源码提交为基线，按 [iOS 构建说明](docs/ios.md)核对累计变更。无可信基线时执行全部原生项。缺少获准使用的本地 Mac 时暂停 iOS 出包，其他平台按各自证据推进。不得自动启动 Xcode Cloud。

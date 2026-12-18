@@ -43,6 +43,11 @@ if (unstaged()) {
   throw new Error('Stage intended files first. Unstaged or untracked files would change the result.')
 }
 console.log('Local feedback for staged tree ' + tree.slice(0,12) + ' against ' + base.slice(0,12))
+if (seed) {
+  const since = performance.now()
+  seedWindows(tree)
+  console.log('Prepared Windows dependencies in ' + Math.round(performance.now()-since) + ' ms')
+}
 check('patch','git','diff','--check',base,tree,'--')
 check('privacy',process.execPath,'ci/privacy.mjs',base,'--staged')
 check('scope and evidence',process.execPath,'--test','ci/scope.test.mjs')
@@ -54,11 +59,6 @@ if (native.length) {
   else console.log('Swift and C syntax pending on Linux CI')
 }
 if (app) {
-  if (seed) {
-    const since = performance.now()
-    seedWindows(tree)
-    console.log('Prepared Windows dependencies in ' + Math.round(performance.now()-since) + ' ms')
-  }
   check('Windows client tests','pwsh','-NoProfile','-File','scripts/test-windows.ps1','-Mode','Test','-Package','melody-app','-Offline')
 }
 const results = await Promise.all(tasks)
