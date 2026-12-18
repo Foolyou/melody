@@ -16,7 +16,7 @@
 
 ## 构建和排错
 
-日常修改在 Linux 验证工程、签名隔离、资源引用、Swift 语法、C 头和脚本故障处理。语法检查不做 Apple SDK 类型检查、链接、模拟器或真机验证。GitHub 不调度 macOS，不查询或等待 Apple 工作流。Xcode Cloud 的两个自动流程已停用，历史手动入口保留。未经新的明确决定不启用云端构建。
+日常修改在 Linux 验证工程、签名隔离、资源引用、Swift 语法、C 头和脚本故障处理。语法检查不做 Apple SDK 类型检查、链接、模拟器或真机验证。GitHub 不调度 macOS，不查询或等待 Apple 工作流。Xcode Cloud 的两个自动流程已停用，历史手动入口保留。
 
 ### 发布前检查
 
@@ -26,7 +26,24 @@
 node ci/ios-release.mjs PREVIOUS_SHA
 ```
 
-仅在获准使用的本地 Mac、目标版本的干净工作树运行原生验证。需要 Node.js、Xcode、Swift、Clang、Python 3、Rust 1.97.0 和对应的 iPhone 17 模拟器运行时。工程为 [Melody.xcodeproj](../ios/Melody.xcodeproj)，共享方案为 `Melody`。
+准备新包始终验证设备归档。计划列出 `simulator` 时，同时在相同提交执行模拟器验证。按环境选择以下一种路径。两种路径都不安装、不签名。
+
+### Codemagic 手动验证
+
+1. 核对上一步的目标提交、[工作流](../codemagic.yaml)以及被调用的脚本。只运行已检查的本仓库 `main` 或 `codex/` 分支。未经审核的代码可以更改工作流，不能仅凭分支名信任。使用公开仓库 HTTPS 地址，无需提供 Git 凭据、变量组或 Apple 集成。
+2. 在 Codemagic 的 Melody 应用中选择 **Start new build**，指定分支和工作流。选择免费 M2，保持远程访问关闭。也可通过 [Builds API](https://docs.codemagic.io/rest-api/builds/) 指定 `branch` 和 `workflow_id`。令牌只由发起端在运行时从受保护的凭据存储读取，不传给构建。
+3. 分别运行所需检查，核对每次构建的提交与目标一致。任一失败或分支变化时重新确认范围。仅记录提交、工具链、步骤、排队和执行耗时，原始日志、安装包及设备信息不上传。额度不足时停用手动入口。
+
+| 工作流 | 通过条件 |
+| --- | --- |
+| `ios-device` | Release 未签名 arm64 归档及平台、标识、权限、隐私、资源、无签名检查全部通过 |
+| `ios-simulator` | 在独立的 iPhone 17 模拟器运行三项 XCTest，全部通过，并通过测试库文件头抽查 |
+
+缓存仅限公共 Cargo 包与第三方编译依赖。工具链、目标、依赖或构建输入变化时按新键重建。每次重新生成和检查应用，临时归档和模拟器随验证清理。分别记录首次构建、同一提交复测和真实源码变动后的耗时。缓存命中不能代替验证。
+
+### 本地 Mac 验证
+
+仅在获准使用的本地 Mac、目标版本的干净工作树运行以下命令。需要 Node.js、Xcode、Swift、Clang、Python 3、Rust 1.97.0 和对应的 iPhone 17 模拟器运行时。工程为 [Melody.xcodeproj](../ios/Melody.xcodeproj)，共享方案为 `Melody`。
 
 ```bash
 rustup target add aarch64-apple-ios
@@ -36,6 +53,8 @@ case "$(uname -m)" in
 esac
 node ci/ios-release.mjs --verify PREVIOUS_SHA
 ```
+
+### 核验与交付
 
 - 每次准备新安装包都验证未签名 arm64 归档，核对平台、权限说明、隐私清单、图标和锁屏资源。历史基线无法确认、上一版本未完整实测或基线不在当前提交历史中时用 `node ci/ios-release.mjs --verify` 全验。
 - 涉及本地存储、加密、依赖、生命周期、工程、测试链、界面测试或未知输入时，还要执行模拟器验证。单独排障可用 `bash ios/Scripts/verify.sh device` 或 `bash ios/Scripts/verify.sh simulator`。加参数 `simulator 2` 可在两台临时模拟器上复用同一构建。仅设备初始化失败或有明确诊断且尚未运行用例的无障碍服务超时可重试一次。

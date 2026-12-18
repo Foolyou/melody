@@ -4,8 +4,8 @@ umask 077
 cd "$(dirname "$0")/../.."
 if [[ "${1:-}" == simulator-test ]]; then
     sandbox="${MELODY_TEST_BUILD:?}"
-    [[ "$(dirname "$sandbox")" == "${RUNNER_TEMP:?}" && "$(basename "$sandbox")" =~ ^melody-[[:alnum:]]{6}$ ]]
-    [[ -d "$sandbox/Simulator/Build/Products" && ! -L "$sandbox" ]]
+    [[ "$(dirname "$sandbox")" == "${RUNNER_TEMP:?}" && "$(basename "$sandbox")" =~ ^melody-[[:alnum:]]{6}$ ]] || exit 2
+    [[ -d "$sandbox/Simulator/Build/Products" && ! -L "$sandbox" ]] || exit 2
 else
     sandbox="$(mktemp -d "${RUNNER_TEMP:-${TMPDIR:-/tmp}}/melody-XXXXXX")"
 fi

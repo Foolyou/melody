@@ -76,29 +76,31 @@ for name in plutil xcodebuild xcrun; do
 done
 export PATH="$RUNNER_TEMP/bin:$PATH"
 verify=ios/Scripts/verify.sh
+check_trace() { [[ "$(cat "$TRACE")" == "$1" ]] || exit 1; }
 phase=invalid-build
-other="$RUNNER_TEMP/not-a-test-build"
-mkdir -p "$other/Simulator/Build/Products"
-if MELODY_TEST_BUILD="$other" bash "$verify" simulator-test >/dev/null 2>&1; then exit 1; fi
-[[ -d "$other" && ! -e "$TRACE" ]]
+for other in "$RUNNER_TEMP/not-a-test-build" "$RUNNER_TEMP/outside/melody-abcdef"; do
+    mkdir -p "$other/Simulator/Build/Products"
+    if MELODY_TEST_BUILD="$other" bash "$verify" simulator-test >/dev/null 2>&1; then exit 1; fi
+    [[ -d "$other" && ! -e "$TRACE" ]] || exit 1
+done
 phase=simulator-build
 bash "$verify" simulator-build >/dev/null
 export MELODY_TEST_BUILD
 MELODY_TEST_BUILD="$(sed 's/^directory=//' "$GITHUB_OUTPUT")"
 phase=simulator-test
 bash "$verify" simulator-test >/dev/null
-[[ ! -e "$MELODY_TEST_BUILD" ]]
-[[ "$(cat "$TRACE")" == $'build-for-testing\ncreate\ndelete\ncreate\ntest-without-building\ndelete' ]]
+[[ ! -e "$MELODY_TEST_BUILD" ]] || exit 1
+check_trace $'build-for-testing\ncreate\ndelete\ncreate\ntest-without-building\ndelete'
 : > "$TRACE"
 phase=repeat
 CASE=pass bash "$verify" simulator 2 >/dev/null
-[[ "$(cat "$TRACE")" == $'build-for-testing\ncreate\ntest-without-building\ndelete\ncreate\ntest-without-building\ndelete' ]]
+check_trace $'build-for-testing\ncreate\ntest-without-building\ndelete\ncreate\ntest-without-building\ndelete'
 for setup in ax-daemon-once ax-future-once; do
     phase="$setup"
     : > "$TRACE"
     CASE="$setup" bash "$verify" simulator >"$RUNNER_TEMP/diagnostic"
     grep -q 'Retrying simulator setup with the same test build' "$RUNNER_TEMP/diagnostic"
-    [[ "$(cat "$TRACE")" == $'build-for-testing\ncreate\ntest-without-building\ndelete\ncreate\ntest-without-building\ndelete' ]]
+    check_trace $'build-for-testing\ncreate\ntest-without-building\ndelete\ncreate\ntest-without-building\ndelete'
 done
 for failure in offline ax-always ax-boot ax-started ax-future-started ax-assertion ax-future-assertion ax-other ax-missing assertion empty partial plaintext; do
     phase="$failure"
@@ -112,13 +114,13 @@ PY
     fi
     if CASE="$failure" bash "$verify" simulator >"$RUNNER_TEMP/diagnostic" 2>&1; then exit 1; fi
     if [[ "$failure" == offline ]]; then
-        [[ "$(cat "$TRACE")" == $'build-for-testing\ncreate\ndelete\ncreate\ndelete' ]]
+        check_trace $'build-for-testing\ncreate\ndelete\ncreate\ndelete'
     elif [[ "$failure" == ax-always ]]; then
-        [[ "$(cat "$TRACE")" == $'build-for-testing\ncreate\ntest-without-building\ndelete\ncreate\ntest-without-building\ndelete' ]]
+        check_trace $'build-for-testing\ncreate\ntest-without-building\ndelete\ncreate\ntest-without-building\ndelete'
     elif [[ "$failure" == ax-boot ]]; then
-        [[ "$(cat "$TRACE")" == $'build-for-testing\ncreate\ndelete\ncreate\ntest-without-building\ndelete' ]]
+        check_trace $'build-for-testing\ncreate\ndelete\ncreate\ntest-without-building\ndelete'
     else
-        [[ "$(cat "$TRACE")" == $'build-for-testing\ncreate\ntest-without-building\ndelete' ]]
+        check_trace $'build-for-testing\ncreate\ntest-without-building\ndelete'
     fi
 done
 phase=post-clone
