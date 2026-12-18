@@ -2,8 +2,10 @@
 set -euo pipefail
 cd "$(dirname "$0")/../.."
 export RUNNER_TEMP
-RUNNER_TEMP="$(mktemp -d "${TMPDIR:-/tmp}/verification-XXXXXX")"
+scratch="${TMPDIR:-/tmp}"
+RUNNER_TEMP="$(mktemp -d "${scratch%/}/verification-XXXXXX")"
 trap 'if [[ "$RUNNER_TEMP" == */verification-?????? && ! -L "$RUNNER_TEMP" ]]; then rm -rf -- "$RUNNER_TEMP"; fi' EXIT
+trap 'echo "Verification fixture failed at line $LINENO" >&2' ERR
 export GITHUB_OUTPUT="$RUNNER_TEMP/output" TRACE="$RUNNER_TEMP/trace" CASE=retry
 store="$RUNNER_TEMP/phone/Library/Application Support/MelodyRust/client/default"
 mkdir -p "$store"
@@ -58,7 +60,16 @@ xcrun() {
         *) return 1 ;;
     esac
 }
-export -f plutil xcodebuild xcrun
+mkdir "$RUNNER_TEMP/bin"
+for name in plutil xcodebuild xcrun; do
+    {
+        echo '#!/bin/bash'
+        declare -f "$name"
+        printf '%s "$@"\n' "$name"
+    } > "$RUNNER_TEMP/bin/$name"
+    chmod 700 "$RUNNER_TEMP/bin/$name"
+done
+export PATH="$RUNNER_TEMP/bin:$PATH"
 verify=ios/Scripts/verify.sh
 other="$RUNNER_TEMP/not-a-test-build"
 mkdir -p "$other/Simulator/Build/Products"
