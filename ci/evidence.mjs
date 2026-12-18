@@ -1,6 +1,3 @@
-import { appendFileSync } from 'node:fs'
-import { setTimeout as delay } from 'node:timers/promises'
-import { pathToFileURL } from 'node:url'
 import { isDeepStrictEqual } from 'node:util'
 
 const lifetime = 6 * 60 * 60 * 1000
@@ -48,19 +45,10 @@ export function accepted(run, jobs, context) {
   const proofs = {}
   for (const id of required) {
     if ((!candidate && id !== 'core') || !source[id] || source[id] !== keys[id]) continue
-    let job = successful(id + ' / ' + keys[id], runners[id])
-    let apple
-    if (!job && id === 'ios') {
-      job = successful('iPhone test provider / ' + keys[id], runners.core)
-      const receipts = job?.steps?.filter(step => step.conclusion === 'success' && /^Record Apple UI result \d+$/.test(step.name))
-      if (receipts?.length !== 1) continue
-      apple = Number(receipts[0].name.split(' ').at(-1))
-      if (!positive(apple)) continue
-    }
+    const job = successful(id + ' / ' + keys[id], runners[id])
     if (job) {
       proofs[id] = { run:run.id, attempt:run.run_attempt, job:job.id, head:run.head_sha,
         expires:new Date(Date.parse(run.created_at) + lifetime).toISOString() }
-      if (apple) proofs[id].apple = apple
     }
   }
   return proofs
@@ -70,12 +58,7 @@ async function evidence(run, context, get) {
   if (!eligible(run,context)) return {}
   const data = await get(context.repo,'actions/runs/' + run.id + '/jobs?filter=latest&per_page=50')
   if (data.total_count !== data.jobs.length) return {}
-  const proofs = accepted(run,data.jobs,context)
-  if (proofs.ios?.apple) {
-    const source = await appleResult({...context,head:run.head_sha},get)
-    if (source?.id !== proofs.ios.apple) delete proofs.ios
-  }
-  return proofs
+  return accepted(run,data.jobs,context)
 }
 
 export async function previousJobs(context, get) {
@@ -106,51 +89,4 @@ export async function verifyJobs(context, previous, get) {
       if (proof.run === id && !isDeepStrictEqual(proof,actual[name])) throw new Error('Prior job no longer valid')
     }
   }
-}
-
-export async function appleResult(context, get) {
-  if (!context.trusted || !/^[0-9a-f]{40}$/.test(context.head)) return
-  const data = await get(context.repo,'commits/' + context.head + '/check-runs?filter=all&per_page=100')
-  if (data.total_count !== data.check_runs.length) return
-  const [check] = data.check_runs.filter(item =>
-    item.app?.id === 117084 && item.app.slug === 'xcode-cloud' && item.head_sha === context.head &&
-    item.name === 'Melody | iPhone · Rust UI Tests | Test - iOS' && positive(item.id) &&
-    item.details_url?.startsWith('https://appstoreconnect.apple.com/')
-  ).sort((a,b) => Date.parse(b.started_at) - Date.parse(a.started_at) || b.id - a.id)
-  if (!check) return
-  const age = context.time - Date.parse(check.started_at)
-  if (!Number.isFinite(age) || age < 0 || age >= lifetime) return
-  if (check.status === 'queued' || check.status === 'in_progress') return { pending:true }
-  if (check.status !== 'completed' || !check.completed_at) return
-  if (check.conclusion === 'failure') return { failed:true }
-  if (check.conclusion === 'success' && /\|Test Failures\|0\|/.test(check.output?.summary) &&
-      /\|Errors\|0\|/.test(check.output?.summary)) return { id:check.id }
-}
-
-export async function selectSimulator(context, get, wait = delay) {
-  if (!context.trusted || context.attempt !== 1) return
-  const interval = 20000
-  const polls = 12 * 60 * 1000 / interval
-  let missing = context.expectApple ? 4 : 0
-  for (let i = 0; i <= polls; i++) {
-    const result = await appleResult({...context,time:Date.now()},get).catch(() => undefined)
-    if (result?.failed) throw new Error('Xcode Cloud UI tests failed')
-    if (result?.id) return result.id
-    if (result?.pending) missing = 2
-    else if (!missing) return
-    else missing--
-    if (i < polls) await wait(interval)
-  }
-}
-
-if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
-  const id = await selectSimulator({
-    trusted: process.env.SAME_REPO === 'true' && process.env.GITHUB_EVENT_NAME === 'pull_request',
-    expectApple: process.env.EXPECT_APPLE === 'true',
-    attempt: Number(process.env.GITHUB_RUN_ATTEMPT), repo:process.env.GITHUB_REPOSITORY, head:process.env.HEAD_REV
-  },github)
-  const message = id ? 'Verified Xcode Cloud UI check ' + id : 'Using an isolated GitHub iPhone Simulator.'
-  console.log(message)
-  appendFileSync(process.env.GITHUB_STEP_SUMMARY,message + '\n')
-  appendFileSync(process.env.GITHUB_OUTPUT,'check=' + (id || '') + '\n')
 }

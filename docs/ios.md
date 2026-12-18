@@ -16,9 +16,17 @@
 
 ## 构建和排错
 
-日常界面在[台架真机](build.md#台架真机)复验，候选按范围保留无签名设备归档。只有涉及端侧存储、加密依赖、生命周期、工程、测试链或未识别输入时需要独立模拟器检查。主分支预热跳过模拟器。
+日常修改在 Linux 验证工程、签名隔离、资源引用、Swift 语法、C 头和脚本故障处理。语法检查不做 Apple SDK 类型检查、链接、模拟器或真机验证。GitHub 不调度 macOS，不查询或等待 Apple 工作流。Xcode Cloud 的两个自动流程已停用，历史手动入口保留。未经新的明确决定不启用云端构建。
 
-工程为 [Melody.xcodeproj](../ios/Melody.xcodeproj)，共享方案为 `Melody`。在装有 Xcode、iPhone 17 模拟器运行时和 Rust 1.97.0 的 Mac 上，从仓库根目录运行下列命令。
+### 发布前检查
+
+从上次实测的 iOS 构建记录查找对应源码提交。把下方的 `PREVIOUS_SHA` 换成该提交的十六进制值。在任意开发机可查看累计影响，命令不会安装或签名。缺少可信基线时省略提交参数，范围按全部项目计算。
+
+```bash
+node ci/ios-release.mjs PREVIOUS_SHA
+```
+
+仅在获准使用的本地 Mac、目标版本的干净工作树运行原生验证。需要 Node.js、Xcode、Swift、Clang、Python 3、Rust 1.97.0 和对应的 iPhone 17 模拟器运行时。工程为 [Melody.xcodeproj](../ios/Melody.xcodeproj)，共享方案为 `Melody`。
 
 ```bash
 rustup target add aarch64-apple-ios
@@ -26,13 +34,11 @@ case "$(uname -m)" in
   arm64) rustup target add aarch64-apple-ios-sim ;;
   x86_64) rustup target add x86_64-apple-ios ;;
 esac
-python3 -B ios/Scripts/check.py
-bash ios/Scripts/verify.test.sh
-bash ios/Scripts/verify.sh simulator
-bash ios/Scripts/verify.sh device
+node ci/ios-release.mjs --verify PREVIOUS_SHA
 ```
 
-- [GitHub Actions](../.github/workflows/verify.yml) 核验同一提交的 Apple 测试记录。预计有 Apple 测试时，首次查询后最多再等四次，每次间隔 20 秒。已启动的测试最多轮询 12 分钟，查询请求另计。未获得可信结果时由 GitHub 在 Intel Mac 上创建独立模拟器，测试后删除。Apple 明确报告失败时本轮直接失败。模拟器先编译，再对同一产物执行测试。运行 `bash ios/Scripts/verify.sh simulator 2` 可编译一次、在两台干净的模拟器上先后跑两次。模拟器创建、启动或 XCTest 在用例开始前等待系统无障碍服务超时时，最多重新创建一次。后者要求明确的初始化诊断和零用例报告。断言失败、用例已开始、缺少有效结果或存储异常时直接报错。设备检查生成临时的未签名 arm64 归档，核对平台、隐私清单、权限说明和资源。两项分别记录，不保存签名凭据和可安装包。
-- Xcode Cloud 使用已关联的产品标识和托管签名。[检出后脚本](../ios/ci_scripts/ci_post_clone.sh) 仅在云构建中设置标识并校验 Rust 安装程序。`iPhone · Rust UI Tests` 的分支与文件条件由 Xcode Cloud 独立管理，见 [#45](https://github.com/Foolyou/melody/issues/45)。可手动指定分支运行。此工作流没有后续分发操作。`iPhone · Rust Internal` 保留手动启动，先核对分支和提交，再核对 TestFlight 构建号及测试组。根据实际加密实现处理出口合规。
-- 两条测试路径都核对 XCTest 结果，要求实际通过至少一项且无失败和跳过。界面测试在重启时通过仅限 Debug 模拟器的检查确认保险库头和数据库存在，且数据库没有明文 SQLite 文件头。GitHub 模拟器还从应用容器外部独立核对。该抽查只验证文件头特征。测试脚本的故障演练无需 Xcode，不能替代真实模拟器。
-- 真机记录安装版本、首次启动、输入恢复、锁定、相机、配对、授权与撤权。Wi-Fi、蜂窝、系统读屏分别记录实测情况。USB 用于设备操作与观察，业务流量走手机的实际网络。公开记录只保留脱敏结果。
+- 每次准备新安装包都验证未签名 arm64 归档，核对平台、权限说明、隐私清单、图标和锁屏资源。历史基线无法确认、上一版本未完整实测或基线不在当前提交历史中时用 `node ci/ios-release.mjs --verify` 全验。
+- 涉及本地存储、加密、依赖、生命周期、工程、测试链、界面测试或未知输入时，还要执行模拟器验证。单独排障可用 `bash ios/Scripts/verify.sh device` 或 `bash ios/Scripts/verify.sh simulator`。加参数 `simulator 2` 可在两台临时模拟器上复用同一构建。仅设备初始化失败或有明确诊断且尚未运行用例的无障碍服务超时可重试一次。
+- 三项交互用例均需通过，失败、跳过和结果缺失会阻断验收。检查重启锁定、输入清理、地址约束和测试数据库文件头。文件头抽查只用于识别明文 SQLite 文件头。
+- 单列来源提交、签名、测试组、真机安装版本、前后台、相机、配对、授权与撤权。Wi-Fi、蜂窝、系统读屏按实际覆盖情况记录。USB 用于本地操作与观察。按[台架要求](build.md#台架真机)保护用户数据。
+- 缺少原生环境或有效真机证据时维持已验收版本，不发布新 iOS 包。其他平台可按各自验收推进。签名材料和设备信息不得进入仓库或公开 CI。

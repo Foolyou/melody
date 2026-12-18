@@ -60,7 +60,7 @@
 
 应用与服务采用 Rust 工作区，Windows、Android 和 iPhone 使用 NSH。日常开发先[检查改动或只复测已有产物](docs/build.md)。构建入口与依赖版本见[验证工作流](.github/workflows/verify.yml)。Windows 安装包由 [package-windows.ps1](scripts/package-windows.ps1) 生成，Android 两种 ABI 分别由 [package-android.ps1](scripts/package-android.ps1) 打包和签名。移动端日常交互优先在授权的[台架真机](docs/build.md#台架真机)复验。按目标 ABI 选择 APK，分开记录打包、安装和实际运行结果。
 
-iOS 日常界面变更保留未签名 arm64 设备归档。涉及存储、加密依赖或构建和测试流程时，再核对 Xcode Cloud 的 UI 测试。缺少可信结果时使用 GitHub 的独立模拟器。签名与真机复验步骤见 [iPhone 客户端](docs/ios.md)。
+暂存改动后，用 `node ci/quick.mjs` 获取本地反馈。Windows 上加 `--app` 复测客户端。日常 CI 只用 Linux 和 Windows。iOS 项目与语法在 Linux 检查，原生编译、模拟器、签名和真机交互见 [iPhone 发布验收](docs/ios.md#构建和排错)。
 
 [候选验收记录](docs/verification.md) · [真机与公网复验](docs/public-transport.md) · [通信协议](docs/wire.md) · [需求 Wiki](https://github.com/Foolyou/melody/wiki) · [提出变更](https://github.com/Foolyou/melody/issues/new/choose) · [查看 PR](https://github.com/Foolyou/melody/pulls) · [协作规约](AGENTS.md)
 

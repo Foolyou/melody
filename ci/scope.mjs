@@ -2,24 +2,25 @@ import { execFileSync } from 'node:child_process'
 import { createHash } from 'node:crypto'
 import { appendFileSync } from 'node:fs'
 import { pathToFileURL } from 'node:url'
-import { appleResult, github, previousJobs, verifyJobs } from './evidence.mjs'
+import { github, previousJobs, verifyJobs } from './evidence.mjs'
 
 export const runners = {
   core: 'ubuntu-24.04',
   windows: 'windows-2025',
   windows_package: 'windows-2025',
   android_x86: 'ubuntu-24.04',
-  android_arm: 'ubuntu-24.04',
-  ios: 'macos-26-intel',
-  ios_device: 'macos-26-intel'
+  android_arm: 'ubuntu-24.04'
 }
 export const names = Object.keys(runners)
+const targets = [...names,'ios','ios_device']
 const sha = /^[a-f0-9]{40}$/
 const git = args => execFileSync('git', args, { encoding: 'utf8', maxBuffer: 64 * 1024 * 1024 })
 
 function inputs(file) {
-  if (!file || /[\r\n\\\uFFFD]/.test(file) || file.includes('..')) return names
+  if (!file || /[\r\n\\\uFFFD]/.test(file) || file.includes('..')) return targets
   if (file === 'scripts/test-mobile.py' || file === 'ci/mobile.test.py') return []
+  if (file === 'ci/quick.mjs' || file === 'ci/windows-cache.mjs') return []
+  if (file === 'ci/ios-release.mjs') return ['ios','ios_device']
   if (/^(?:README\.md|AGENTS\.md|\.github\/pull_request_template\.md|docs\/.+\.md|docs\/icons\/[^/]+\.(png|svg))$/.test(file)) return []
   if (/^(?:packaging\/windows\/|scripts\/package-windows\.ps1$|ci\/(?:package|install)-test\.ps1$)/.test(file)) return ['windows_package']
   if (file === 'scripts/build-crypto-windows.ps1') return ['windows', 'windows_package', 'android_x86', 'android_arm']
@@ -27,10 +28,10 @@ function inputs(file) {
   if (/^(?:packaging\/android\/|scripts\/(?:(?:package|check|test)-android\.ps1|build-crypto-android\.(?:ps1|sh)|install-ndk-android\.sh)$)/.test(file)) return ['android_x86','android_arm']
   if (file.startsWith('ios/MelodyUITests/')) return ['ios']
   if (file.startsWith('ios/')) return ['ios','ios_device']
-  return names
+  return targets
 }
 
-const sharedWithoutSimulator = names.filter(id => id !== 'ios')
+const sharedWithoutSimulator = targets.filter(id => id !== 'ios')
 const mobile = ['Android','iPhone']
 const ordinaryModules = new Set([
   ...['access','bus','bus/stream','camera','controls','delegation','desktop','desktop/tests',
@@ -51,7 +52,7 @@ function triggered(file) {
 
 export function scope(raw) {
   const fields = raw.split('\0')
-  const unknown = { checks:names, devices:mobile }
+  const unknown = { checks:targets, devices:mobile }
   if (fields.pop() !== '' || !fields.length) return unknown
   const checks = new Set()
   const devices = new Set()
@@ -71,7 +72,7 @@ export function scope(raw) {
       }
     }
   }
-  return { checks:names.filter(id => checks.has(id)), devices:mobile.filter(id => devices.has(id)) }
+  return { checks:targets.filter(id => checks.has(id)), devices:mobile.filter(id => devices.has(id)) }
 }
 
 export function classify(raw) {
@@ -85,9 +86,13 @@ export function inputKeys(tree, base, pr) {
   for (const row of rows) {
     const path = row.match(/^100(?:644|755) blob [0-9a-f]{40}\t(.+)$/)?.[1]
     if (!path || path.includes('\uFFFD')) throw new Error('Unrecognized tree entry')
-    for (const id of inputs(path)) hashes.get(id).update(row + '\0')
+    for (const id of inputs(path)) hashes.get(id)?.update(row + '\0')
   }
   return Object.fromEntries(names.map(id => [id,hashes.get(id).digest('hex')]))
+}
+
+export function releaseChecks(checks) {
+  return ['simulator','device'].filter(name => checks.includes(name === 'simulator' ? 'ios' : 'ios_device'))
 }
 
 export function plan(base, head, env = process.env) {
@@ -96,20 +101,11 @@ export function plan(base, head, env = process.env) {
   const draft = env.DRAFT === 'true'
   const seed = env.GITHUB_EVENT_NAME === 'push'
   const pr = Number(env.PR_NUMBER || 0)
-  const before = sha.test(env.PREVIOUS_HEAD) ? env.PREVIOUS_HEAD : head + '^'
-  let expectApple = false
-  const required = checks.filter(id => seed ? id !== 'ios' : !draft || id === 'core')
-  if (required.includes('ios') && env.GITHUB_HEAD_REF?.startsWith('codex/') && env.SAME_REPO === 'true') {
-    try {
-      const native = git(['diff','--name-status','-z',before,head,'--','ios/'])
-      expectApple = Boolean(native) && classify(native).includes('ios')
-    } catch {
-      expectApple = true
-    }
-  }
+  const required = names.filter(id => checks.includes(id) && (!draft || id === 'core'))
+  const native = seed ? [] : releaseChecks(checks)
   const keysFor = revision => inputKeys(git(['ls-tree','-rz','--full-tree',revision]),base,pr)
   return {
-    expectApple, repo: env.GITHUB_REPOSITORY, branch: env.GITHUB_HEAD_REF, current: Number(env.GITHUB_RUN_ID),
+    native, repo: env.GITHUB_REPOSITORY, branch: env.GITHUB_HEAD_REF, current: Number(env.GITHUB_RUN_ID),
     trusted: env.SAME_REPO === 'true' && env.GITHUB_EVENT_NAME === 'pull_request' && Number.isSafeInteger(pr) && pr > 0,
     attempt: Number(env.GITHUB_RUN_ATTEMPT), time: Date.now(), base, head, pr, draft, seed, checks,
     required, devices,
@@ -121,15 +117,14 @@ export function plan(base, head, env = process.env) {
   }
 }
 
-export function passes(context, previous, results, apple) {
-  const { required, trusted, seed } = context
-  if (!previous || typeof previous !== 'object' || Array.isArray(previous) ||
-      Object.keys(previous).some(id => !trusted || !required.includes(id)) ||
-      !Array.isArray(required) || required.some(id => !names.includes(id))) return false
-  const route = required.includes('ios') && !previous.ios && !seed
-  if (results.apple !== (route ? 'success' : 'skipped') || (apple && (!route || !trusted))) return false
+export function passes(context, previous, results, portable) {
+  const { required, trusted, native } = context
+  if (!Array.isArray(required) || required.some(id => !names.includes(id)) ||
+      !previous || typeof previous !== 'object' || Array.isArray(previous) ||
+      Object.keys(previous).some(id => !trusted || !required.includes(id))) return false
+  if (portable !== (native.length ? 'success' : 'skipped')) return false
   return names.every(id => {
-    const execute = required.includes(id) && !Object.hasOwn(previous,id) && !(id === 'ios' && apple)
+    const execute = required.includes(id) && !Object.hasOwn(previous,id)
     return results[id] === (execute ? 'success' : 'skipped')
   })
 }
@@ -151,18 +146,19 @@ async function decide(context) {
   output('jobs',jobs)
   output('keys',keys)
   output('previous',previous)
-  output('expect_apple',context.expectApple)
-  output('check_ios',checks.includes('ios') || checks.includes('ios_device'))
+  output('check_ios',context.native.length > 0)
   summary([
     (draft ? 'Draft feedback' : seed ? 'Dependency preparation' : 'Candidate') + ' ' + head + ' against ' + base,
-    ...(!seed && checks.length ? ['PR scope ' + checks.join(', ')] : []),
+    ...(!seed && checks.length ? ['PR scope ' + checks.filter(id => names.includes(id)).concat(context.native.length ? ['iOS portable'] : []).join(', ')] : []),
     'Required checks ' + (required.join(', ') || 'scope and privacy'),
+    ...(context.native.length ? ['iOS native checks not run by CI. Before iOS release, review ' +
+      context.native.join(', ') + ' for this change and all changes since the last tested build. See docs/ios.md.'] : []),
     ...(!seed && context.devices.length ? ['Local device review (not run by CI): ' + context.devices.join(', ') +
       '. Record the installed build and interactions separately. See docs/build.md.'] : []),
     'Selection took ' + Math.round(performance.now() - started) + ' ms',
     ...Object.entries(previous).map(([id,p]) =>
       'Reused [' + id + ' at ' + p.head + '](https://github.com/' + repo + '/actions/runs/' + p.run + '/job/' + p.job + ')' +
-        (p.apple ? ' with Xcode Cloud check ' + p.apple : '') + ' until ' + p.expires)
+        ' until ' + p.expires)
   ])
 }
 
@@ -170,7 +166,7 @@ export function jobTiming(jobs) {
   const rows = []
   for (const job of jobs) {
     const role = job.name.split(' / ')[0]
-    if (![...names,'Scope and privacy','iPhone test provider'].includes(role) ||
+    if (![...names,'Scope and privacy'].includes(role) ||
         !job.runner_id || !job.completed_at || !job.steps?.length) continue
     const wait = Date.parse(job.started_at) - Date.parse(job.created_at)
     const elapsed = Date.parse(job.completed_at) - Date.parse(job.started_at)
@@ -193,13 +189,11 @@ async function gate(context) {
   }
   const results = Object.fromEntries(Object.entries(needs).map(([key,value]) => [key,value.result]))
   const previous = JSON.parse(needs.plan.outputs.previous)
-  const apple = needs.apple.outputs.check || ''
-  if (!passes(context,previous,results,apple)) throw new Error('Verification is incomplete')
+  if (!passes(context,previous,results,needs.plan.outputs.ios_portable)) throw new Error('Verification is incomplete')
   await verifyJobs(context,previous,github)
-  if (apple && String((await appleResult(context,github))?.id) !== apple) throw new Error('Apple evidence changed')
   summary(['Required checks passed for ' + context.head,
-    ...context.required.map(id => id + ' — ' + (previous[id] ? 'verified job ' + previous[id].job :
-      id === 'ios' && apple ? 'Xcode Cloud check ' + apple : 'executed'))])
+    ...(context.native.length ? ['iOS portable checks passed. Native iOS release checks remain separate.'] : []),
+    ...context.required.map(id => id + ' — ' + (previous[id] ? 'verified job ' + previous[id].job : 'executed'))])
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
