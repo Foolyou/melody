@@ -10,12 +10,11 @@ on:
       - 'Cargo.lock'
       - '**/Cargo.toml'
       - 'rust-toolchain.toml'
-      - 'packaging/android/runner.lock'
       - '.cargo/**'
       - 'scripts/*-windows.ps1'
-      - 'scripts/*-android.*'
       - 'ci/cache.mjs'
-      - '.github/actions/**'
+      - '.github/actions/build-cache/**'
+      - '.github/actions/windows-dependencies/**'
 permissions:
   contents: read
 concurrency:
@@ -38,10 +37,10 @@ jobs:
       actions: read
     timeout-minutes: 6
     outputs:
+      mode: ${{ steps.plan.outputs.mode }}
       jobs: ${{ steps.plan.outputs.jobs }}
       keys: ${{ steps.plan.outputs.keys }}
       previous: ${{ steps.plan.outputs.previous }}
-      ios_portable: ${{ steps.ios_portable.outcome }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
@@ -53,22 +52,12 @@ jobs:
           node --check ci/quick.mjs
           node --test ci/scope.test.mjs &
           tests=$!
-          python3 -IB ci/mobile.test.py
           node ci/privacy.mjs "$BASE_REV"
           wait "$tests"
       - id: plan
         env:
           GH_TOKEN: ${{ github.token }}
         run: node ci/scope.mjs "$BASE_REV" "$HEAD_REV"
-      - name: Check iOS project, Swift syntax, C bridge and test scripts on Linux
-        id: ios_portable
-        if: steps.plan.outputs.check_ios == 'true'
-        run: |
-          python3 -B ios/Scripts/check.py
-          bash ios/Scripts/portable.sh &
-          syntax=$!
-          bash ios/Scripts/verify.test.sh
-          wait "$syntax"
   core:
     name: core / ${{ fromJSON(needs.plan.outputs.keys).core }}
     needs: plan
@@ -100,7 +89,7 @@ jobs:
         with:
           lane: core
           phase: save
-      - name: Test portable contracts and headless Server
+      - name: Test Linux CLI, Manager, core contracts and standalone Server
         if: github.event_name == 'pull_request'
         run: |
           cargo test --locked --no-default-features -p melody -p melody-domain -p melody-security -p melody-transport
@@ -134,7 +123,7 @@ jobs:
         with:
           lane: windows
           phase: save
-      - name: CLI, multiple Manager instances, security and SDK
+      - name: Windows GUI, CLI, multiple Manager instances, security and SDK
         if: github.event_name == 'pull_request'
         shell: pwsh
         run: ./scripts/test-windows.ps1 -Mode Test -Parallel
@@ -167,40 +156,10 @@ jobs:
         if: github.event_name == 'pull_request'
         shell: pwsh
         run: ./ci/package-test.ps1
-  android_x86:
-    name: android_x86 / ${{ fromJSON(needs.plan.outputs.keys).android_x86 }}
-    needs: plan
-    if: fromJSON(needs.plan.outputs.jobs).android_x86
-    runs-on: ubuntu-24.04
-    timeout-minutes: 35
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
-        with:
-          ref: ${{ env.HEAD_REV }}
-          persist-credentials: false
-      - uses: ./.github/actions/android
-        with:
-          abi: x86_64
-          target: x86_64-linux-android
-  android_arm:
-    name: android_arm / ${{ fromJSON(needs.plan.outputs.keys).android_arm }}
-    needs: plan
-    if: fromJSON(needs.plan.outputs.jobs).android_arm
-    runs-on: ubuntu-24.04
-    timeout-minutes: 35
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
-        with:
-          ref: ${{ env.HEAD_REV }}
-          persist-credentials: false
-      - uses: ./.github/actions/android
-        with:
-          abi: arm64-v8a
-          target: aarch64-linux-android
   gate:
     name: ${{ github.event_name == 'push' && 'Dependency preparation' || github.event.pull_request.draft && 'Draft feedback' || 'Verification' }}
     runs-on: ubuntu-24.04
-    needs: [plan, core, windows, windows_package, android_x86, android_arm]
+    needs: [plan, core, windows, windows_package]
     if: always()
     permissions:
       contents: read

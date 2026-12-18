@@ -8,83 +8,64 @@ import { cacheKey, cachePaths } from './cache.mjs'
 import { copyDependencies } from './windows-cache.mjs'
 import { risky } from './privacy.mjs'
 import assert from 'node:assert/strict'
-import { classify, inputKeys, jobTiming, names as all, passes, releaseChecks, runners, scope } from './scope.mjs'
+import { classify, inputKeys, jobTiming, names as all, passes, runners } from './scope.mjs'
 import { accepted, previousJobs, verifyJobs } from './evidence.mjs'
 
-const apple = ['ios', 'ios_device']
-const android = ['android_x86','android_arm']
-const targets = [...all,...apple]
-const withoutSimulator = [...all,'ios_device']
 const changes = (...fields) => fields.join('\0') + '\0'
 test('input scope follows both sides of renames and includes deletions', () => {
   assert.deepEqual(classify(changes('D','docs/old.md','A','docs/icons/preview.svg')), [])
   assert.deepEqual(classify(changes('R100','docs/old.md','docs/new.md')), [])
-  assert.deepEqual(classify(changes('M','ci/ios-release.mjs')), apple)
   assert.deepEqual(classify(changes('M','ci/quick.mjs','M','ci/windows-cache.mjs')), [])
   assert.deepEqual(classify(changes('M','packaging/windows/Melody.iss')), ['windows_package'])
-  assert.deepEqual(classify(changes('M','scripts/build-crypto-windows.ps1')), ['windows','windows_package',...android])
+  assert.deepEqual(classify(changes('M','scripts/build-crypto-windows.ps1')), ['windows','windows_package'])
   assert.deepEqual(classify(changes('M','scripts/test-windows.ps1')), ['windows'])
-  assert.deepEqual(classify(changes('D','crates/engine/src/store.rs')), targets)
-  assert.deepEqual(classify(changes('R087','apps/melody/src/lib.rs','docs/example.md')), withoutSimulator)
-  assert.deepEqual(classify(changes('R087','crates/engine/src/store.rs','docs/example.md')), targets)
-  assert.deepEqual(classify(changes('C099','docs/old.md','new.config')), targets)
-  assert.deepEqual(classify(changes('M','README.md','A','unknown.md')), targets)
-  assert.deepEqual(classify(changes('M','docs/one.md','D','scripts/package-android.ps1')), android)
-  assert.deepEqual(classify(changes('A','scripts/install-ndk-android.sh')), android)
-  assert.deepEqual(classify(changes('M','packaging/android/runner.lock')), android)
-  assert.deepEqual(classify(changes('R100','a.md')), targets)
-  assert.deepEqual(classify(changes('M','ios/Melody/ClientLifetime.swift')), apple)
-  assert.deepEqual(classify(changes('M','ios/MelodyUITests/Example.swift')), ['ios'])
-  assert.deepEqual(classify(changes('R100','packaging/windows/old','ios/BuildScripts/client.sh')), ['windows_package',...apple])
-  assert.deepEqual(classify(changes('M','ios/Melody/ClientLifetime.swift','D','apps/melody/src/ios.rs')), targets)
-  for (const input of ['', 'M\0docs/file.md',changes('C999','a','b'),changes('M','docs/x\n.md')]) assert.deepEqual(classify(input),targets)
+  assert.deepEqual(classify(changes('D','crates/engine/src/store.rs')), all)
+  assert.deepEqual(classify(changes('R087','apps/melody/src/lib.rs','docs/example.md')), all)
+  assert.deepEqual(classify(changes('R087','crates/engine/src/store.rs','docs/example.md')), all)
+  assert.deepEqual(classify(changes('C099','docs/old.md','new.config')), all)
+  assert.deepEqual(classify(changes('M','README.md','A','unknown.md')), all)
+  assert.deepEqual(classify(changes('R100','a.md')), all)
+  assert.deepEqual(classify(changes('R100','packaging/windows/old','ios/archive')), ['windows_package'])
+  assert.deepEqual(classify(changes('C080','packaging/android/runner.lock','crates/cli/src/linux.rs')), all)
+  assert.deepEqual(classify(changes('M','scripts/build-crypto-windows.ps1','D','ios/archive')), ['windows','windows_package'])
+  for (const input of ['', 'M\0docs/file.md',changes('C999','a','b'),changes('M','docs/x\n.md')]) assert.deepEqual(classify(input),all)
 })
 
-test('iOS release scope retains device and simulator requirements across mixed changes', () => {
-  for (const file of ['apps/melody/src/lib.rs','apps/melody/src/bus/stream.rs','apps/melody/src/settings.rs',
-    'crates/domain/src/jobs.rs','crates/engine/src/wire/calls.rs']) {
-    assert.deepEqual(scope(changes('M',file)),{checks:withoutSimulator,devices:['Android','iPhone']})
+test('only Windows desktop and the two CLI platforms participate in verification', () => {
+  assert.deepEqual(runners,{core:'ubuntu-24.04',windows:'windows-2025',windows_package:'windows-2025'})
+  for (const file of ['ios/project','packaging/android/runner.lock','scripts/package-android.ps1',
+    'scripts/install-ndk-android.sh','scripts/test-mobile.py','ci/mobile.test.py','ci/ios-release.mjs']) {
+    assert.deepEqual(classify(changes('M',file)),[])
+    assert.deepEqual(classify(changes('R100',file,'crates/cli/src/main.rs')),all)
+    assert.deepEqual(classify(changes('M',file,'D','scripts/test-windows.ps1')),['windows'])
   }
-  for (const file of ['ios/Melody/InvitationCamera.swift','ios/Melody/en.lproj/InfoPlist.strings',
-    'ios/Melody/Assets.xcassets/AppIcon.appiconset/Contents.json']) {
-    assert.deepEqual(scope(changes('M',file)),{checks:['ios_device'],devices:['iPhone']})
+  for (const file of ['apps/melody/src/lib.rs','apps/melody/src/desktop.rs','crates/cli/src/linux.rs',
+    'crates/engine/src/linux.rs','crates/engine/src/store.rs','crates/security/src/vault.rs',
+    'Cargo.lock','ci/scope.mjs','.github/workflows/verify.yml','unknown']) {
+    assert.deepEqual(classify(changes('M',file)),all)
   }
-  assert.deepEqual(scope(changes('M','scripts/package-android.ps1')),{checks:android,devices:['Android']})
-  assert.deepEqual(scope(changes('M','docs/ios.md')),{checks:[],devices:[]})
-  assert.deepEqual(scope(changes('M','scripts/test-mobile.py','M','ci/mobile.test.py')),
-    {checks:[],devices:['Android','iPhone']})
-  for (const file of ['crates/security/src/vault.rs','crates/engine/src/store.rs','crates/engine/src/ios.rs',
-    'crates/engine/src/sdk.rs','crates/engine/src/history.rs','apps/melody/src/privacy.rs','Cargo.lock',
-    'crates/engine/Cargo.toml','apps/melody/src/unrecognized.rs','ci/scope.mjs','.github/workflows/verify.yml']) {
-    assert.deepEqual(classify(changes('M','apps/melody/src/lib.rs','D',file)),targets)
-    assert.deepEqual(classify(changes('R100',file,'apps/melody/src/lib.rs')),targets)
-    assert.deepEqual(classify(changes('C080','apps/melody/src/lib.rs',file)),targets)
-  }
-  for (const file of ['ios/Melody/ClientLifetime.swift','ios/BuildScripts/client.sh','ios/ci_scripts/test_results.py',
-    'ios/Melody.xcodeproj/project.pbxproj','ios/Melody/Unknown.swift']) {
-    assert.deepEqual(classify(changes('R100',file,'ios/Melody/InvitationCamera.swift')),apple)
-  }
-})
-
-test('the entire automatic workflow uses only Linux and Windows even for unknown inputs', () => {
-  const workflow=readFileSync(new URL('../.github/workflows/verify.yml',import.meta.url),'utf8')
-  const labels=Array.from(workflow.matchAll(/^[ \t]*runs-on:[ \t]*(\S+)/gm),match=>match[1])
+  const source = file => readFileSync(new URL('../'+file,import.meta.url),'utf8').replaceAll('\r\n','\n')
+  const workflow = source('.github/workflows/verify.yml')
+  const labels = Array.from(workflow.matchAll(/^[ \t]*runs-on:[ \t]*(\S+)/gm),m=>m[1])
   assert.deepEqual(labels.sort(),[...Object.values(runners),runners.core,runners.core].sort())
-  assert.ok(labels.every(label=>['ubuntu-24.04','windows-2025'].includes(label)))
-  assert.doesNotMatch(workflow,/macos-|xcode-cloud|expect_apple|checks: read|^      - 'ios\//im)
-  assert.match(workflow,/id: ios_portable\s+if: steps\.plan\.outputs\.check_ios == 'true'/)
-  for (const script of ['check.py','portable.sh','verify.test.sh']) assert.ok(workflow.includes('ios/Scripts/' + script))
-  assert.deepEqual(releaseChecks(classify(changes('M','ios/Melody/InvitationCamera.swift'))),['device'])
-  assert.deepEqual(releaseChecks(classify(changes('M','ios/MelodyUITests/Sample.swift'))),['simulator'])
-  assert.deepEqual(releaseChecks(classify('unknown')),['simulator','device'])
-  assert.deepEqual(releaseChecks(classify(changes('M','docs/ios.md'))),[])
+  assert.match(workflow,/mode: \$\{\{ steps\.plan\.outputs\.mode \}\}/)
+  assert.match(workflow,/needs: \[plan, core, windows, windows_package\]/)
+  const linux = workflow.slice(workflow.indexOf('\n  core:\n'),workflow.indexOf('\n  windows:\n'))
+  assert.match(linux,/cargo test --locked -p melody --test interface/)
+  assert.match(linux,/cargo test --locked -p melody-engine --lib/)
+  assert.match(linux,/cargo build --locked --no-default-features -p melody/)
+  assert.doesNotMatch(linux,/melody-app|--workspace|--all(?:\s|$)(?!\s*--check)/)
+  assert.match(workflow,/test-windows\.ps1 -Mode Test -Parallel/)
+  assert.match(workflow,/ci\/package-test\.ps1/)
+  assert.doesNotMatch(workflow + source('ci/quick.mjs'),/macos-|xcode|swift|android|ios[_/.-]|mobile[.-]|simulator|wsl\.exe|linux.gui/i)
+  assert.doesNotMatch(source('apps/melody/src/desktop/tests.rs'),/Os::(?:Ios|Android|Linux)|Idiom::Phone/)
 })
 
 const base = 'a'.repeat(40)
 const head = 'b'.repeat(40)
 const prior = 'c'.repeat(40)
 const row = (path,oid = head,mode = '100644') => mode + ' blob ' + oid + '\t' + path + '\0'
-const tree = row('Cargo.lock') + row('ios/MelodyUITests/Example.swift')
+const tree = row('Cargo.lock') + row('ios/project')
 const keys = inputKeys(tree,base,3)
 test('each check covers the complete relevant tree including file modes, tools and base', () => {
   const changed = (other,ref=base,pr=3) => {
@@ -93,8 +74,8 @@ test('each check covers the complete relevant tree including file modes, tools a
   }
   assert.deepEqual(changed(tree + row('docs/guide.md')),[])
   assert.deepEqual(changed(row('Cargo.lock')),[])
-  assert.deepEqual(changed(tree.replace('Example.swift','Other.swift')),[])
-  assert.deepEqual(changed(tree + row('packaging/android/runner.lock')),android)
+  assert.deepEqual(changed(tree.replace('ios/project','ios/other')),[])
+  assert.deepEqual(changed(tree + row('packaging/android/runner.lock')),[])
   assert.deepEqual(changed(tree + row('ci/install-test.ps1')),['windows_package'])
   assert.deepEqual(changed(tree.replace('100644','100755')),all)
   assert.deepEqual(changed(tree.replace(head,prior)),all)
@@ -107,7 +88,7 @@ test('each check covers the complete relevant tree including file modes, tools a
   assert.throws(() => inputKeys(tree.slice(0,-1),base,3))
 })
 
-const context = { repo:'studio/work', branch:'topic', pr:3, base, head, keys, runners, required:all, native:['simulator','device'], current:20,
+const context = { repo:'studio/work', branch:'topic', pr:3, base, head, keys, runners, required:all, current:20,
   time:Date.now(), trusted:true, attempt:1, ancestorKeys:rev => rev === prior ? keys : {} }
 const run = {
   id:10, run_attempt:1, path:'.github/workflows/verify.yml', created_at:new Date(context.time).toISOString(),
@@ -174,34 +155,32 @@ test('rechecks every proof at the gate and falls back on missing or partial evid
 const skipped = Object.fromEntries(all.map(id => [id,'skipped']))
 const success = Object.fromEntries(all.map(id => [id,'success']))
 test('only the independently computed scope can pass a draft, candidate or warm-up gate', () => {
-  const nativeOnly = {...context,required:[]}
-  assert.equal(passes(nativeOnly,{},skipped,'success'),true)
-  assert.equal(passes(nativeOnly,evidence,skipped,'success'),false)
-  assert.equal(passes(context,evidence,skipped,'success'),true)
-  assert.equal(passes(context,{},success,'success'),true)
-  assert.equal(passes(context,{},skipped,'success'),false)
-  assert.equal(passes({...context,trusted:false},evidence,skipped,'success'),false)
-  const warm = {...context,trusted:false,seed:true,native:[]}
-  assert.equal(passes(warm,{},success,'skipped'),true)
-  assert.equal(passes(warm,{},success,'success'),false)
+  const docs = {...context,required:[]}
+  assert.equal(passes(docs,{},skipped),true)
+  assert.equal(passes(docs,evidence,skipped),false)
+  assert.equal(passes(context,evidence,skipped),true)
+  assert.equal(passes(context,{},success),true)
+  assert.equal(passes(context,{},skipped),false)
+  assert.equal(passes({...context,trusted:false},evidence,skipped),false)
+  const warm = {...context,trusted:false,seed:true}
+  assert.equal(passes(warm,{},success),true)
   for (const id of all) {
-    const partial={...context,required:[id],native:[]}
-    assert.equal(passes(partial,{},{...skipped,[id]:'success'},'skipped'),true)
-    assert.equal(passes(partial,{},skipped,'skipped'),false)
+    const partial={...context,required:[id]}
+    assert.equal(passes(partial,{},{...skipped,[id]:'success'}),true)
+    assert.equal(passes(partial,{},skipped),false)
     const previous={...evidence}
     delete previous[id]
-    assert.equal(passes(context,previous,{...skipped,[id]:'success'},'success'),true)
-    assert.equal(passes(context,previous,skipped,'success'),false)
-    assert.equal(passes(warm,{},{...success,[id]:'skipped'},'skipped'),false)
+    assert.equal(passes(context,previous,{...skipped,[id]:'success'}),true)
+    assert.equal(passes(context,previous,skipped),false)
+    assert.equal(passes(warm,{},{...success,[id]:'skipped'}),false)
+    for (const result of ['cancelled','failure',undefined,'skipped']) {
+      assert.equal(passes(context,{},{...success,[id]:result}),false)
+    }
   }
-  assert.equal(passes({...context,required:['new']},{},skipped,'success'),false)
-  assert.equal(passes(context,{new:1},success,'success'),false)
-  assert.equal(passes(nativeOnly,{ios:evidence.core},skipped,'success'),false)
-  for (const result of ['cancelled','failure',undefined,'skipped']) {
-    for (const id of all) assert.equal(passes(context,{},{...success,[id]:result},'success'),false)
-    assert.equal(passes(context,evidence,skipped,result),false)
-    assert.equal(passes(nativeOnly,{},skipped,result),false)
-  }
+  assert.equal(passes({...context,required:['new']},{},skipped),false)
+  assert.equal(passes(context,{new:1},success),false)
+  assert.equal(passes(context,{},{...success,extra:'success'}),false)
+  assert.equal(passes(context,{},undefined),false)
 })
 
 test('pairing, recovery and authorization examples are withheld', () => {
@@ -225,7 +204,6 @@ test('CLI selects the documentation path and a working gate with actual commits'
   const git = (...args) => run('git',['-c','user.name=Fixture','-c','user.email=fixture.invalid','-c','commit.gpgsign=false','-c','core.autocrlf=false',...args])
   const scope = fileURLToPath(new URL('./scope.mjs',import.meta.url))
   const privacy = fileURLToPath(new URL('./privacy.mjs',import.meta.url))
-  const release = fileURLToPath(new URL('./ios-release.mjs',import.meta.url))
   try {
     git('init','--quiet','-b','codex/fixture')
     git('commit','--allow-empty','-m','Base')
@@ -236,14 +214,13 @@ test('CLI selects the documentation path and a working gate with actual commits'
     git('commit','-m','Documentation')
     const result=run(process.execPath,[scope,base,git('rev-parse','HEAD')])
     assert.match(result,/Required checks scope and privacy/)
-    assert.match(run(process.execPath,[release,base]),/Affected native checks: none/)
-    assert.match(run(process.execPath,[release]),/Affected native checks: simulator, device/)
     const output=readFileSync(env.GITHUB_OUTPUT,'utf8').split('\n')
     const outputs=Object.fromEntries(output.filter(Boolean).map(line => line.split('=')))
     for (const id of all) assert.equal(JSON.parse(outputs.jobs)[id],false)
     const needs=Object.fromEntries(Object.entries(skipped).map(([id,result]) => [id,{result,outputs:{}}]))
-    assert.equal(outputs.check_ios,'false')
-    needs.plan={result:'success',outputs:{...outputs,ios_portable:'skipped'}}
+    assert.deepEqual(Object.keys(outputs).sort(),['jobs','keys','mode','previous'])
+    assert.equal(outputs.mode,'Candidate')
+    needs.plan={result:'success',outputs}
     const current={BASE_REV:base,HEAD_REV:git('rev-parse','HEAD'),NEEDS:JSON.stringify(needs)}
     assert.match(run(process.execPath,[scope,'gate'],current),/Required checks passed/)
     git('mv','docs/guide.md','model.rs')
@@ -251,13 +228,19 @@ test('CLI selects the documentation path and a working gate with actual commits'
     const head=git('rev-parse','HEAD')
     assert.ok(run(process.execPath,[scope,base,head]).includes('Required checks ' + all.join(', ')))
     assert.match(run(process.execPath,[scope,base,head],{DRAFT:'true'}),/Required checks core\n/)
+    const draftNeeds={...needs,plan:{result:'success',outputs:{...outputs,mode:'Draft feedback'}},core:{result:'success'}}
+    const draftEnv={BASE_REV:base,HEAD_REV:head,NEEDS:JSON.stringify(draftNeeds)}
+    assert.match(run(process.execPath,[scope,'gate'],{...draftEnv,DRAFT:'true'}),/Required checks passed/)
+    assert.throws(() => execFileSync(process.execPath,[scope,'gate'],{
+      cwd,env:{...env,...draftEnv},windowsHide:true,stdio:'pipe'
+    }),err => err.status===1 && err.stderr.toString().includes('different plan'))
     const push={GITHUB_EVENT_NAME:'push',GITHUB_REPOSITORY:'fixture'}
     writeFileSync(env.GITHUB_OUTPUT,'')
     assert.ok(run(process.execPath,[scope,base,head],push).includes('Required checks ' + all.join(', ')))
     const main=Object.fromEntries(readFileSync(env.GITHUB_OUTPUT,'utf8').trimEnd().split('\n').map(line=>line.split('=')))
     assert.deepEqual(JSON.parse(main.jobs),Object.fromEntries(all.map(id=>[id,true])))
-    assert.equal(main.check_ios,'false')
-    const prepared={...needs,plan:{result:'success',outputs:{...main,ios_portable:'skipped'}}}
+    assert.equal(main.mode,'Dependency preparation')
+    const prepared={...needs,plan:{result:'success',outputs:main}}
     for (const id of all) prepared[id]={result:'success'}
     assert.match(run(process.execPath,[scope,'gate'],{...push,BASE_REV:base,HEAD_REV:head,
       NEEDS:JSON.stringify(prepared)}),/Required checks passed/)
@@ -275,39 +258,17 @@ test('CLI selects the documentation path and a working gate with actual commits'
       return JSON.parse(readFileSync(env.GITHUB_OUTPUT,'utf8').match(/^keys=(.+)$/m)[1])
     }
     const first=candidateKeys()
-    mkdirSync(join(cwd,'ios','MelodyUITests'),{recursive:true})
-    writeFileSync(join(cwd,'ios','MelodyUITests','Example.swift'),'import XCTest\nclass Example: XCTestCase {}\n')
+    mkdirSync(join(cwd,'ios'))
+    writeFileSync(join(cwd,'ios','archive'),'archived')
     git('add','ios')
-    git('commit','-m','Change only iPhone UI tests')
-    const changed=candidateKeys()
-    assert.deepEqual(first,changed)
-    const iosPlan=run(process.execPath,[release,head])
-    assert.match(iosPlan,/Affected native checks: simulator\r?\n/)
-    assert.match(iosPlan,/Plan only/)
-    assert.match(run(process.execPath,[release,base]),/Affected native checks: simulator, device/)
-    assert.throws(() => execFileSync(process.execPath,[release,'--verify',base],{
-      cwd,env:{...env,CI:'1'},windowsHide:true,stdio:'pipe'
-    }),err => err.status===1 && err.stderr.toString().includes('No remote fallback'))
-    writeFileSync(env.GITHUB_OUTPUT,'')
-    const mobile=run(process.execPath,[scope,head,git('rev-parse','HEAD')])
-    assert.match(mobile,/PR scope iOS portable/)
-    assert.match(mobile,/iOS native checks not run by CI.*simulator/)
-    const ios=Object.fromEntries(readFileSync(env.GITHUB_OUTPUT,'utf8').trimEnd().split('\n').map(line=>line.split('=')))
-    assert.deepEqual(JSON.parse(ios.jobs),Object.fromEntries(all.map(id=>[id,false])))
-    assert.equal(ios.check_ios,'true')
-    const iosNeeds={...needs,plan:{result:'success',outputs:{...ios,ios_portable:'success'}}}
-    const iosGate={BASE_REV:head,HEAD_REV:git('rev-parse','HEAD'),NEEDS:JSON.stringify(iosNeeds)}
-    assert.match(run(process.execPath,[scope,'gate'],iosGate),/iOS portable checks passed/)
-    iosNeeds.plan.outputs.ios_portable='skipped'
-    assert.throws(() => execFileSync(process.execPath,[scope,'gate'],{
-      cwd,env:{...env,...iosGate,NEEDS:JSON.stringify(iosNeeds)},windowsHide:true,stdio:'pipe'
-    }),err => err.status===1 && err.stderr.toString().includes('incomplete'))
+    git('commit','-m','Change inactive files')
+    assert.deepEqual(candidateKeys(),first)
+    const paused=run(process.execPath,[scope,head,git('rev-parse','HEAD')])
+    assert.match(paused,/Required checks scope and privacy/)
+    assert.doesNotMatch(paused,/android|ios|simulator|device/i)
     writeFileSync(join(cwd,'docs','guide.md'),'Updated example')
     git('add','docs')
     git('commit','-m','Update instructions')
-    assert.deepEqual(candidateKeys(),changed)
-    git('rm','ios/MelodyUITests/Example.swift')
-    git('commit','-m','Restore previous test inputs')
     assert.deepEqual(candidateKeys(),first)
     writeFileSync(join(cwd,'note.txt'),['M1','fixture.invalid:443','x'.repeat(86)].join(' '))
     git('add','note.txt')
@@ -319,8 +280,8 @@ test('CLI selects the documentation path and a working gate with actual commits'
   }
 })
 
-test('compiler caches are separate by ABI, profile, toolchain, scripts and dependency versions', () => {
-  const lanes=[...all,'windows_crypto','android_arm_crypto','android_x86_crypto']
+test('compiler caches are separate by job, profile, toolchain, scripts and dependency versions', () => {
+  const lanes=[...all,'windows_crypto']
   const key=(id,input=tree,version='platform') => cacheKey(id,input,[version])
   assert.equal(new Set(lanes.map(id => key(id))).size,lanes.length)
   for (const id of lanes) {
@@ -330,7 +291,7 @@ test('compiler caches are separate by ABI, profile, toolchain, scripts and depen
     assert.notEqual(key(id),key(id,tree+row('.github/actions/build-cache/action.yml')))
     assert.equal(key(id),key(id,tree+row('crates/security/src/lib.rs')))
     for(const path of cachePaths(id).filter(item => !item.startsWith('!'))) {
-      assert.match(path,/^(?:~\/\.cargo\/registry\/(?:cache|index)\/index\.crates\.io-|target\/|ios\/build\/rust\/)/)
+      assert.match(path,/^(?:~\/\.cargo\/registry\/(?:cache|index)\/index\.crates\.io-|target\/)/)
       assert.doesNotMatch(path,/\.nsh\/|\.android|credentials|DerivedData|incremental|artifacts|sqlite|\.apk/)
     }
   }
@@ -342,23 +303,10 @@ test('compiler caches are separate by ABI, profile, toolchain, scripts and depen
   for (const id of ['windows','windows_package','windows_crypto']) {
     assert.notEqual(key(id),key(id,tree+row('.github/actions/windows-dependencies/action.yml')))
   }
-  for (const id of android) {
-    for (const path of ['scripts/test-android.ps1','scripts/check-android.ps1']) {
-      const changed = tree+row(path)
-      assert.equal(key(id),key(id,changed))
-      assert.equal(key(id+'_crypto'),key(id+'_crypto',changed))
-      assert.notEqual(keys[id],inputKeys(changed,base,3)[id])
-    }
-    assert.equal(key(id+'_crypto'),key(id+'_crypto',tree+row('scripts/package-android.ps1')))
-    assert.notEqual(key(id),key(id,tree+row('scripts/package-android.ps1')))
-    assert.notEqual(key(id+'_crypto'),key(id+'_crypto',tree+row('scripts/build-crypto-android.sh')))
-    assert.notEqual(key(id+'_crypto'),key(id+'_crypto',tree+row('scripts/install-ndk-android.sh')))
-  }
-  assert.equal(key('core'),key('core',tree+row('.github/actions/android/action.yml')))
-  assert.notEqual(key('android_x86'),key('android_x86',tree+row('.github/actions/android/action.yml')))
   assert.notEqual(key('windows_crypto'),key('windows_crypto',tree+row('scripts/build-crypto-windows.ps1')))
-  assert.notEqual(key('android_arm'),key('android_arm',tree+row('packaging/android/runner.lock')))
-  assert.notEqual(key('ios'),key('ios',tree+row('ios/BuildScripts/client.sh')))
+  for (const id of ['android_x86','android_arm','android_arm_crypto','ios','ios_device','linux_gui']) {
+    assert.throws(() => cachePaths(id))
+  }
   assert.throws(() => cachePaths('unknown'))
   assert.throws(() => cachePaths('unknown_crypto'))
 })
