@@ -166,7 +166,7 @@ fn editor(a: Ui, node: &Node, form: Form, agent: bool) -> View {
     }
     let edit = form.clone();
     block = block
-        .child(field(a, a.label, a.t("资源标签（勿填凭据）", "Resource label (no secrets)"), false))
+        .child(field(a, a.label, a.t("资源标签（勿填凭据）", "Resource label (no secrets)"), FieldKind::Text))
         .child(link(a.t("添加标签", "Add label"), move || {
             let mut update = edit.clone();
             let label = a.label.get_untracked().trim().to_owned();

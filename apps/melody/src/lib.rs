@@ -860,7 +860,7 @@ fn unlock(a: Ui, exists: bool) -> View {
             a,
             a.pin,
             a.t("主密码", "Master password"),
-            true,
+            FieldKind::MasterPassword,
             exists.then_some(submit),
         ));
     if !exists {
@@ -868,7 +868,7 @@ fn unlock(a: Ui, exists: bool) -> View {
             a,
             a.confirm,
             a.t("再次输入主密码", "Repeat password"),
-            true,
+            FieldKind::MasterPassword,
             Some(submit),
         ));
     }

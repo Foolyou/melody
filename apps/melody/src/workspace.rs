@@ -1958,7 +1958,7 @@ fn decision(a: Ui, sid: &str, secondary: bool, expired: bool) -> View {
                             "拒绝原因或下一步要求（可选）",
                             "Reason or next step (optional)",
                         ),
-                        false,
+                        FieldKind::Text,
                     ))
                     .child(small(a.t(
                         "确认后追加到本会话草稿，不会自动发送。",

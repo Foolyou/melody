@@ -196,7 +196,7 @@ fn delegation(a: Ui, v: &Book, s: &Session) -> View {
     };
     panel()
         .child(sub(a.t("任务调度", "Delegate work")))
-        .child(field(a, goal, a.t("要完成的目标", "Goal"), false))
+        .child(field(a, goal, a.t("要完成的目标", "Goal"), FieldKind::Text))
         .child(help(a.t(
             "Codex 读取目标、项目背景和已确认决定，先给出方案供你核对。",
             "Codex proposes steps using this goal, bot background and confirmed decisions.",
@@ -243,7 +243,7 @@ fn checks(a: Ui, v: &Book, s: &Session) -> View {
     let target = signal(None::<String>);
     let mut block=panel().child(sub(a.t("同版本检查","Verify a Git commit")))
         .child(help(a.t("从已授权的提交读取文档、清单及锁文件，不读取未提交的改动。","Checks the README, manifest and lockfile at one authorized commit. Uncommitted changes are excluded.")))
-        .child(field(a,version,a.t("完整 Git 提交号","Full commit hash"),false));
+        .child(field(a,version,a.t("完整 Git 提交号","Full commit hash"),FieldKind::Text));
     let mut select = view().gap_1().child(dynamic(move || {
         tab(
             a.t("自动匹配执行环境", "Select by capability"),
@@ -371,7 +371,7 @@ fn bot_controls(a: Ui, v: &Book, s: &Session, owner: bool) -> View {
                 a,
                 decision,
                 a.t("记录已确认的决定", "Add a confirmed decision"),
-                false,
+                FieldKind::Text,
             ))
             .child(button(
                 a.t("保存决定", "Save decision"),
@@ -406,12 +406,12 @@ fn bot_controls(a: Ui, v: &Book, s: &Session, owner: bool) -> View {
                         bot: (!lead).then(|| b.id.clone()),
                     },
                 ))
-                .child(field(a, name, a.t("Bot 名称", "Bot name"), false))
+                .child(field(a, name, a.t("Bot 名称", "Bot name"), FieldKind::Text))
                 .child(field(
                     a,
                     background,
                     a.t("项目背景", "Project background"),
-                    false,
+                    FieldKind::Text,
                 ))
                 .child(button(
                     a.t("保存配置", "Save configuration"),

@@ -332,7 +332,7 @@ fn manual(a: Ui, mode: Setup) -> View {
     if mode == Setup::Manual {
         form=form.child(help(a.t("先核对服务器，再选择执行端。地址必须与受信接入文件中的地址和端口完全一致。",
             "Match the server address and port to the trusted credentials, then choose the Manager.")))
-            .child(field(a,a.nav.server,a.t("服务器地址和端口","Server address and port"),false))
+            .child(field(a,a.nav.server,a.t("服务器地址和端口","Server address and port"),FieldKind::ServerAddress))
             .child(small(a.t("例如 edge.example.invalid:443","Example edge.example.invalid:443")))
             .child(file_picker(a,true))
             .child(command(Icon::Shield,a.t("核对服务器","Review server"),true,move||{
@@ -640,7 +640,7 @@ fn pair(a: Ui) -> View {
             a,
             a.code,
             a.t("一次性邀请码", "Single-use invitation"),
-            true,
+            FieldKind::Invitation,
         ))
         .child(link(
             a.t("粘贴邀请码", "Paste invitation"),
@@ -682,7 +682,7 @@ fn pair(a: Ui) -> View {
         }));
         card.child(dynamic(move||{
             if a.nav.expanded.get(){
-                view().gap_2().child(field(a,a.nav.server,a.t("指定服务器地址和端口（可选）","Expected server and port (optional)"),false))
+                view().gap_2().child(field(a,a.nav.server,a.t("指定服务器地址和端口（可选）","Expected server and port (optional)"),FieldKind::ServerAddress))
                     .child(help(a.t("只接受来自此地址的邀请，仍需核对指纹。","Only accept invitations for this address. Always compare fingerprints.")))
                     .child(link(a.t("使用邀请中的地址","Use invitation address"),move||{
                         a.nav.server.set(String::new());

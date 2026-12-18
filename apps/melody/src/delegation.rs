@@ -58,7 +58,7 @@ impl Choice {
                 a,
                 note,
                 a.t("仅发给这个项目的补充说明", "Notes for this project only"),
-                false,
+                FieldKind::Text,
             ))
         }))
     }
@@ -213,7 +213,7 @@ pub(super) fn lead(a: Ui, v: &Book, s: &Session) -> View {
                     a,
                     common,
                     a.t("共同目标（可选）", "Shared goal (optional)"),
-                    false,
+                    FieldKind::Text,
                 ));
             for choice in &choices {
                 form = form.child(choice.options(a, &nodes));

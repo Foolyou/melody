@@ -412,18 +412,32 @@ pub(super) fn text_input(placeholder: &'static str) -> Input {
     input
 }
 
-pub(super) fn field(a: Ui, s: Signal<String>, placeholder: &'static str, secure: bool) -> View {
-    form_field(a, s, placeholder, secure, None::<fn()>)
+#[derive(Clone, Copy)]
+pub(super) enum FieldKind {
+    Text,
+    MasterPassword,
+    Invitation,
+    ServerAddress,
+}
+
+pub(super) fn field(a: Ui, s: Signal<String>, placeholder: &'static str, kind: FieldKind) -> View {
+    form_field(a, s, placeholder, kind, None::<fn()>)
 }
 pub(super) fn form_field(
     a: Ui,
     s: Signal<String>,
     placeholder: &'static str,
-    secure: bool,
+    kind: FieldKind,
     submit: Option<impl Fn() + 'static>,
 ) -> View {
     let p = palette();
     let input = text_input(placeholder);
+    #[cfg(target_os = "ios")]
+    let input = match kind {
+        FieldKind::Invitation => input.auto_fill(nsh_core::AutoFill::OneTimeCode),
+        FieldKind::ServerAddress => input.auto_fill(nsh_core::AutoFill::Off),
+        FieldKind::MasterPassword | FieldKind::Text => input,
+    };
     #[cfg(not(target_os = "android"))]
     let input = input.placeholder("");
     let input = input
@@ -431,7 +445,10 @@ pub(super) fn form_field(
         .min_h(px(46.))
         .px_3()
         .py_2()
-        .masked(secure)
+        .masked(matches!(
+            kind,
+            FieldKind::MasterPassword | FieldKind::Invitation
+        ))
         .rounded(px(9.))
         .border_1()
         .border_color(p.soft)

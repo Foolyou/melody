@@ -222,13 +222,13 @@ pub(super) fn compose(a: Ui, v: &Book, device: &str) -> View {
                     a,
                     form.directory,
                     a.t("目标电脑上的绝对路径", "Absolute folder path on target"),
-                    false,
+                    FieldKind::Text,
                 ))
                 .child(field(
                     a,
                     a.query,
                     a.t("项目和首条会话名称", "Project and first session name"),
-                    false,
+                    FieldKind::Text,
                 ))
                 .child(help(a.t(
                     "选择已存在的本地目录。执行端将检查目录身份和访问权。",
@@ -256,7 +256,7 @@ pub(super) fn compose(a: Ui, v: &Book, device: &str) -> View {
             if !project.directory.is_empty() {
                 content = content.child(help(project.directory.clone()));
             }
-            content = content.child(field(a, a.query, a.t("会话名称", "Title"), false));
+            content = content.child(field(a, a.query, a.t("会话名称", "Title"), FieldKind::Text));
             let chosen = form.bot.get();
             let mut options = row().flex_wrap().child(tab(
                 a.t("独立会话", "Independent"),
@@ -570,8 +570,13 @@ fn advanced(form: Form, project: &str) -> View {
         let key = project.clone();
         view()
             .gap_2()
-            .child(field(a, name, a.t("Bot 名称", "Bot name"), false))
-            .child(field(a, background, a.t("背景", "Background"), false))
+            .child(field(a, name, a.t("Bot 名称", "Bot name"), FieldKind::Text))
+            .child(field(
+                a,
+                background,
+                a.t("背景", "Background"),
+                FieldKind::Text,
+            ))
             .child(button(a.t("创建 Bot", "Create bot"), false, move || {
                 if name.get_untracked().trim().is_empty() {
                     a.alert
