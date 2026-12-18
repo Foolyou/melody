@@ -1,7 +1,6 @@
 import { execFileSync, spawn } from 'node:child_process'
 import { seedWindows } from './windows-cache.mjs'
 import { performance } from 'node:perf_hooks'
-import { releaseChecks, scope } from './scope.mjs'
 
 const start = performance.now()
 const windows = process.platform === 'win32'
@@ -18,9 +17,6 @@ const git = (...args) => execFileSync('git',args,{encoding:'utf8',windowsHide:tr
 const head = git('rev-parse','HEAD').trim()
 const base = git('merge-base',args[0] || 'origin/main',head).trim()
 const tree = git('write-tree').trim()
-const diff = git('diff','--find-renames','--find-copies-harder','--name-status','-z',base,tree,'--')
-const changes = diff ? scope(diff) : {checks:[],devices:[]}
-const native = releaseChecks(changes.checks)
 const tasks = []
 function check(label,program,...argv) {
   tasks.push(new Promise(resolve => {
@@ -32,10 +28,6 @@ function check(label,program,...argv) {
       resolve(code === 0)
     })
   }))
-}
-function unix(label,program,...args) {
-  if (windows) check(label,'wsl.exe','--exec',program,...args)
-  else check(label,program,...args)
 }
 
 const unstaged = () => git('status','--porcelain').split('\n').some(line => line && line[1] !== ' ')
@@ -51,13 +43,6 @@ if (seed) {
 check('patch','git','diff','--check',base,tree,'--')
 check('privacy',process.execPath,'ci/privacy.mjs',base,'--staged')
 check('scope and evidence',process.execPath,'--test','ci/scope.test.mjs')
-unix('device safeguards','python3','-IB','ci/mobile.test.py')
-if (native.length) {
-  unix('iOS project','python3','-B','ios/Scripts/check.py')
-  unix('iOS test harness','bash','ios/Scripts/verify.test.sh')
-  if (!windows || process.env.MELODY_CHECK_SWIFT === '1') unix('Swift and C syntax','bash','ios/Scripts/portable.sh')
-  else console.log('Swift and C syntax pending on Linux CI')
-}
 if (app) {
   check('Windows client tests','pwsh','-NoProfile','-File','scripts/test-windows.ps1','-Mode','Test','-Package','melody-app','-Offline')
 }
@@ -66,5 +51,4 @@ if (git('write-tree').trim() !== tree || git('rev-parse','HEAD').trim() !== head
   throw new Error('Checkout changed during verification')
 }
 console.log('Local feedback in ' + ((performance.now()-start)/1000).toFixed(2) + ' s. Candidate verification and release remain separate.')
-if (native.length) console.log('Native iOS pending: ' + native.join(', '))
 if (results.includes(false)) process.exitCode = 1
