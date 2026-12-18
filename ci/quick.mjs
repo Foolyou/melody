@@ -1,4 +1,5 @@
 import { execFileSync, spawn } from 'node:child_process'
+import { seedWindows } from './windows-cache.mjs'
 import { performance } from 'node:perf_hooks'
 import { releaseChecks, scope } from './scope.mjs'
 
@@ -7,8 +8,10 @@ const windows = process.platform === 'win32'
 const args = process.argv.slice(2)
 const app = args[0] === '--app'
 if (app) args.shift()
+const seed = app && args[0] === '--seed'
+if (seed) args.shift()
 if (args.length > 1 || (args.length && !/^[a-f0-9]{7,40}$/.test(args[0]))) {
-  throw new Error('Expected [--app] [base commit]')
+  throw new Error('Expected [--app [--seed]] [base commit]')
 }
 if (app && !windows) throw new Error('--app needs Windows')
 const git = (...args) => execFileSync('git',args,{encoding:'utf8',windowsHide:true,maxBuffer:64*1024*1024})
@@ -51,6 +54,11 @@ if (native.length) {
   else console.log('Swift and C syntax pending on Linux CI')
 }
 if (app) {
+  if (seed) {
+    const since = performance.now()
+    seedWindows(tree)
+    console.log('Prepared Windows dependencies in ' + Math.round(performance.now()-since) + ' ms')
+  }
   check('Windows client tests','pwsh','-NoProfile','-File','scripts/test-windows.ps1','-Mode','Test','-Package','melody-app','-Offline')
 }
 const results = await Promise.all(tasks)

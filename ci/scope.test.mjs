@@ -1,10 +1,11 @@
 import { test } from 'node:test'
 import { execFileSync } from 'node:child_process'
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { tmpdir } from 'node:os'
 import { fileURLToPath } from 'node:url'
 import { cacheKey, cachePaths } from './cache.mjs'
+import { copyDependencies } from './windows-cache.mjs'
 import { risky } from './privacy.mjs'
 import assert from 'node:assert/strict'
 import { classify, inputKeys, jobTiming, names as all, passes, releaseChecks, runners, scope } from './scope.mjs'
@@ -19,7 +20,7 @@ test('input scope follows both sides of renames and includes deletions', () => {
   assert.deepEqual(classify(changes('D','docs/old.md','A','docs/icons/preview.svg')), [])
   assert.deepEqual(classify(changes('R100','docs/old.md','docs/new.md')), [])
   assert.deepEqual(classify(changes('M','ci/ios-release.mjs')), apple)
-  assert.deepEqual(classify(changes('M','ci/quick.mjs')), [])
+  assert.deepEqual(classify(changes('M','ci/quick.mjs','M','ci/windows-cache.mjs')), [])
   assert.deepEqual(classify(changes('M','packaging/windows/Melody.iss')), ['windows_package'])
   assert.deepEqual(classify(changes('M','scripts/build-crypto-windows.ps1')), ['windows','windows_package',...android])
   assert.deepEqual(classify(changes('M','scripts/test-windows.ps1')), ['windows'])
@@ -367,4 +368,33 @@ test('job timing excludes never-assigned runners and does not emit arbitrary job
     started_at:'2026-01-01T00:02:00Z',completed_at:'2026-01-01T00:02:05Z'}
   assert.match(jobTiming([job]),/\| windows \| 120 \| 5 \|/)
   assert.equal(jobTiming([{...job,runner_id:0},{...job,steps:[]},{...job,name:'unexpected'}]),'')
+})
+
+test('a new worktree receives only build inputs and no previous Melody binaries or fingerprints', () => {
+  const root = realpathSync(mkdtempSync(join(tmpdir(),'melody-local-')))
+  const source = join(root,'primary')
+  const destination = join(root,'linked')
+  mkdirSync(destination)
+  try {
+    const copy = ['windows-crypto/lib/libssl.lib','windows-crypto/include/openssl/ssl.h',
+      'windows-crypto/source.sha256','debug/deps/libexternal-abc.rlib','debug/.fingerprint/external-abc/lib-x',
+      'debug/build/external-abc/out/dependency.lib']
+    const skip = ['debug/deps/libmelody_engine-abc.rlib','debug/deps/melody_app-abc.d','debug/deps/test.exe',
+      'debug/deps/example.pdb','debug/build/melody-app-abc/out/result.res','debug/.fingerprint/melody-abc/test',
+      'debug/build/external-abc/out/sample.key','debug/build/external-abc/out/state.sqlite-wal',
+      'release/deps/libexternal-abc.rlib','debug/incremental/external/data','windows-crypto/lib/other.dll']
+    for (const name of [...copy,...skip]) {
+      const path=join(source,'target',name)
+      mkdirSync(join(path,'..'),{recursive:true})
+      writeFileSync(path,'sample')
+    }
+    copyDependencies(source,destination)
+    for (const name of copy) assert.equal(readFileSync(join(destination,'target',name),'utf8'),'sample')
+    for (const name of skip) assert.equal(existsSync(join(destination,'target',name)),false)
+    writeFileSync(join(destination,'target',copy[0]),'local')
+    assert.equal(readFileSync(join(source,'target',copy[0]),'utf8'),'sample')
+    assert.throws(() => copyDependencies(source,destination),/without target/)
+  } finally {
+    rmSync(root,{recursive:true,force:true})
+  }
 })

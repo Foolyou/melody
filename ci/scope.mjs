@@ -18,7 +18,8 @@ const git = args => execFileSync('git', args, { encoding: 'utf8', maxBuffer: 64 
 
 function inputs(file) {
   if (!file || /[\r\n\\\uFFFD]/.test(file) || file.includes('..')) return targets
-  if (file === 'scripts/test-mobile.py' || file === 'ci/mobile.test.py' || file === 'ci/quick.mjs') return []
+  if (file === 'scripts/test-mobile.py' || file === 'ci/mobile.test.py') return []
+  if (file === 'ci/quick.mjs' || file === 'ci/windows-cache.mjs') return []
   if (file === 'ci/ios-release.mjs') return ['ios','ios_device']
   if (/^(?:README\.md|AGENTS\.md|\.github\/pull_request_template\.md|docs\/.+\.md|docs\/icons\/[^/]+\.(png|svg))$/.test(file)) return []
   if (/^(?:packaging\/windows\/|scripts\/package-windows\.ps1$|ci\/(?:package|install)-test\.ps1$)/.test(file)) return ['windows_package']
