@@ -130,6 +130,7 @@ case "${1:-}" in
         app="$sandbox/Melody.xcarchive/Products/Applications/Melody.app"
         test -s "$app/Melody"
         test -s "$app/Assets.car"
+        test -s "$app/Note.png"
         test -s "$app/PrivacyInfo.xcprivacy"
         test ! -e "$app/embedded.mobileprovision"
         test ! -e "$app/_CodeSignature"

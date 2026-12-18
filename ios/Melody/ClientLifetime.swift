@@ -62,9 +62,11 @@ final class ClientLifetime: NSObject {
         let controller = UIViewController()
         controller.view.backgroundColor = .systemBackground
         controller.view.accessibilityViewIsModal = true
-        let symbol = UIImageView(image: UIImage(systemName: "music.note.list"))
-        symbol.tintColor = UIColor(red: 9/255, green: 102/255, blue: 79/255, alpha: 1)
+        let symbol = UIImageView(image: UIImage(named: "Note"))
         symbol.contentMode = .scaleAspectFit
+        symbol.clipsToBounds = true
+        symbol.layer.cornerRadius = 13.5
+        symbol.layer.cornerCurve = .continuous
         symbol.translatesAutoresizingMaskIntoConstraints = false
         controller.view.addSubview(symbol)
         NSLayoutConstraint.activate([
