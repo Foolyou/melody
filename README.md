@@ -1,8 +1,10 @@
 # Melody
 
-在 Windows 上同时推进多个 Codex 项目，离开电脑后用 Android 或 iPhone 处理等待输入和审批的会话，再回到电脑查看同一轮工作的结果。
+在 Windows 上管理多个 Codex 项目，把工作交给本机或已授权的 Linux 执行端。离开电脑后，可以用已有的 Android 或 iPhone 客户端跟进会话、补充输入和处理审批。
 
-当前为首版测试实现。Windows 安装包未做发布签名，Android 使用测试签名。[iPhone](docs/ios.md) 通过 TestFlight 内测。先用虚构项目试用。正式发布条件见[首版实施与验收](https://github.com/Foolyou/melody/wiki/首版实施与验收)，当前进度见 [#3](https://github.com/Foolyou/melody/issues/3)。
+[当前只开发 Windows 和 Linux](https://github.com/Foolyou/melody/wiki/MVP-需求基准#当前开发范围)。Windows 提供 Rust + NSH 原生桌面应用和命令行工具。Linux 已支持命令行、Server 和[无界面 Manager](https://github.com/Foolyou/melody/issues/47)，桌面应用尚未实现。移动端保留现有功能和兼容性检查。
+
+当前为测试版本。Windows 安装包未做发布签名，Android 使用测试签名。[iPhone](docs/ios.md) 通过 TestFlight 内测。请先用虚构项目试用。首版验收条件和记录见[首版实施与验收](https://github.com/Foolyou/melody/wiki/首版实施与验收)和 [#3](https://github.com/Foolyou/melody/issues/3)。
 
 ## 先跑通两个项目
 
@@ -25,6 +27,8 @@
 - 已有 Codex 桌面对话只在授权项目范围内发现和关联。请优先从 Melody 发起需要途中介入的工作。另一个运行时正在执行的回合不能保证接管。
 
 ## CLI 和后台进程
+
+### Windows
 
 在安装目录或独立 CLI 的解压目录打开 PowerShell。默认安装目录为 `%LOCALAPPDATA%\Programs\Melody`。首次直接运行 `.\melody.exe` 可进入向导。使用默认实例时，GUI 和 CLI 共用本机工作站，但需要分别解锁。以下命令只读状态。
 
@@ -55,6 +59,18 @@
 - `melody completions powershell` 输出补全脚本。`melody monitor` 管理限时、可撤销的本机会话状态查询授权。自动化凭据不能读取历史或代替审批。
 - 交互使用时按提示输入主密码和邀请码，避免复制到共享剪贴板。恢复材料、邀请和 Server 接入文件均按秘密保管，避免出现在命令行、聊天、截图或版本库中。按 `melody backup --help` 操作，将恢复材料独立离线保管。恢复时仍须由可信 Manager 确认最新状态。
 - 远程部署时，只向公网提供 Server 的业务端口。Manager 和客户端向外连接。由可信渠道分发 `server export` 产生的接入文件，在新工作站使用 `init --endpoint` 指定文件路径。身份校验失败时，核对原始接入文件与可信来源。不要通过改用其他传输方式绕过校验。
+
+### Linux
+
+在仓库根目录用默认配置构建 CLI，查看 Manager 和 Server 的命令。以下命令不会初始化实例或启动服务。
+
+```sh
+cargo build --locked -p melody
+./target/debug/melody manager --help
+./target/debug/melody server --help
+```
+
+Manager 需要由 systemd 提供实例凭据。只部署 Server 时，用 `cargo build --locked -p melody --no-default-features` 构建，不包含 Manager。
 
 ## 构建与验证
 
