@@ -16,7 +16,6 @@ resvg = { version = "=0.48.1", default-features = false }
 
 [dependencies]
 nsh-core = "=0.9.0"
-nsh-base = "=0.9.0"
 qrcode = { version="0.14", default-features=false }
 melody-engine.workspace = true
 tokio.workspace = true

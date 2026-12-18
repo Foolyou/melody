@@ -2817,7 +2817,6 @@ dependencies = [
  "melody-engine",
  "ndk-context",
  "ndk-sys",
- "nsh-base",
  "nsh-core",
  "nsh-platform-android",
  "nsh-platform-ios",
@@ -2846,7 +2845,6 @@ name = "melody-engine"
 version = "0.1.0"
 dependencies = [
  "anyhow",
- "base64 0.22.1",
  "blake3",
  "dirs",
  "dunce",
@@ -2856,8 +2854,6 @@ dependencies = [
  "melody-transport",
  "ndk-context",
  "prost",
- "qrcode",
- "rand 0.8.8",
  "rusqlite",
  "security-framework",
  "serde",
@@ -2885,9 +2881,7 @@ dependencies = [
  "prost",
  "rand 0.8.8",
  "serde",
- "serde_json",
  "sha2 0.10.9",
- "subtle",
  "x-wing",
  "zeroize",
 ]

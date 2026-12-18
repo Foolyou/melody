@@ -84,6 +84,7 @@ pub(crate) struct Config {
     pub base: PathBuf,
     pub instance: String,
     pub json: bool,
+    #[cfg(all(windows, feature = "workstation"))]
     pub interactive: bool,
     pub zh: bool,
 }
@@ -196,6 +197,7 @@ async fn server(config: &Config, action: Server) -> Result<()> {
 }
 
 async fn launch(args: Args, zh: bool) -> Result<()> {
+    #[cfg(all(windows, feature = "workstation"))]
     use io::IsTerminal;
     ensure!(
         !args.instance.is_empty()
@@ -215,6 +217,7 @@ async fn launch(args: Args, zh: bool) -> Result<()> {
         base: std::path::absolute(base)?,
         instance: args.instance,
         json: args.json,
+        #[cfg(all(windows, feature = "workstation"))]
         interactive: !args.non_interactive && io::stdin().is_terminal() && !args.json,
         zh,
     };
@@ -230,10 +233,7 @@ async fn launch(args: Args, zh: bool) -> Result<()> {
         #[cfg(all(windows, feature = "workstation"))]
         None => desktop::start(&config).await?,
         #[cfg(not(all(windows, feature = "workstation")))]
-        None => {
-            let _ = config.interactive;
-            Args::command().print_help()?;
-        }
+        None => Args::command().print_help()?,
     }
     Ok(())
 }
