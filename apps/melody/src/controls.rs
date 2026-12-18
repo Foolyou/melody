@@ -435,7 +435,10 @@ pub(super) fn form_field(
     #[cfg(target_os = "ios")]
     let input = match kind {
         FieldKind::Invitation => input.auto_fill(nsh_core::AutoFill::OneTimeCode),
-        FieldKind::ServerAddress => input.auto_fill(nsh_core::AutoFill::Off),
+        FieldKind::ServerAddress => input
+            .keyboard_type(nsh_core::KeyboardType::Url)
+            .auto_capitalize(nsh_core::AutoCapitalize::None)
+            .auto_fill(nsh_core::AutoFill::Off),
         FieldKind::MasterPassword | FieldKind::Text => input,
     };
     #[cfg(not(target_os = "android"))]

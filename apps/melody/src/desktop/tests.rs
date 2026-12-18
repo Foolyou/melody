@@ -222,7 +222,7 @@ fn invitation_and_server_editor_are_exclusive_and_keep_the_applied_constraint() 
     app.wait_for_gone("Review invitation", timeout)?;
     app.press("Apply address")?;
     app.wait_for("Enter the server and port without a scheme or path.")?;
-    app.type_text(host, "demo。invalid：443")?;
+    app.type_text(host, "demo。 invalid：443")?;
     app.wait_for("demo.invalid:443")?;
     app.press("Apply address")?;
     app.wait_for_gone(host, timeout)?;

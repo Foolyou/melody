@@ -599,7 +599,17 @@ pub(super) fn page(a: Ui, page: Page) -> View {
     )
 }
 fn normalized_server(value: &str) -> String {
-    value.trim().replace(['。', '．'], ".").replace('：', ":")
+    let mut normalized = String::with_capacity(value.len());
+    let mut chars = value.trim().chars().peekable();
+    while let Some(c) = chars.next() {
+        if matches!(c, '。' | '．' | '：') {
+            normalized.push(if c == '：' { ':' } else { '.' });
+            chars.next_if_eq(&' ');
+        } else {
+            normalized.push(c);
+        }
+    }
+    normalized
 }
 
 fn edit_server(a: Ui) {
@@ -639,8 +649,8 @@ fn server_editor(a: Ui) -> View {
         .gap_3()
         .child(heading(a.t("指定服务器地址", "Specify server address")))
         .child(help(a.t(
-            "只接受地址和端口都相符的邀请。应用地址不会发起连接。",
-            "Only invitations matching this server and port will be accepted. Applying the address does not connect.",
+            "仅接受地址和端口相符的邀请。此时不会连接。",
+            "Only accept invitations matching this server and port. Applying the address won’t connect.",
         )))
         .child(form_field(
             a, a.nav.server_draft,
@@ -1598,4 +1608,27 @@ fn preferences(a: Ui) -> View {
                     a.lock()
                 })),
         )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::normalized_server;
+    use melody_engine::transport::Endpoint;
+
+    #[test]
+    fn server_input_only_removes_a_single_space_after_ime_punctuation() {
+        let host = "demo.example.invalid:443";
+        assert_eq!(normalized_server("demo。 example．invalid： 443"), host);
+        assert_eq!(normalized_server(host), host);
+        for invalid in [
+            "demo。  example.invalid:443",
+            "demo. example.invalid:443",
+            "demo.example.in valid:443",
+            "demo.example.invalid: 443",
+            "demo.example.invalid：\t443",
+            "demo.example.invalid:443/other",
+        ] {
+            assert!(Endpoint::validate_address(&normalized_server(invalid)).is_err());
+        }
+    }
 }
