@@ -50,9 +50,12 @@ jobs:
           fetch-depth: 0
       - run: |
           git diff --check "$BASE_REV...$HEAD_REV"
-          node --test ci/scope.test.mjs
+          node --check ci/quick.mjs
+          node --test ci/scope.test.mjs &
+          tests=$!
           python3 -IB ci/mobile.test.py
           node ci/privacy.mjs "$BASE_REV"
+          wait "$tests"
       - id: plan
         env:
           GH_TOKEN: ${{ github.token }}
@@ -62,8 +65,10 @@ jobs:
         if: steps.plan.outputs.check_ios == 'true'
         run: |
           python3 -B ios/Scripts/check.py
-          bash ios/Scripts/portable.sh
+          bash ios/Scripts/portable.sh &
+          syntax=$!
           bash ios/Scripts/verify.test.sh
+          wait "$syntax"
   core:
     name: core / ${{ fromJSON(needs.plan.outputs.keys).core }}
     needs: plan

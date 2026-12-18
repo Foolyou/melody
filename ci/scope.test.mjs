@@ -18,6 +18,8 @@ const changes = (...fields) => fields.join('\0') + '\0'
 test('input scope follows both sides of renames and includes deletions', () => {
   assert.deepEqual(classify(changes('D','docs/old.md','A','docs/icons/preview.svg')), [])
   assert.deepEqual(classify(changes('R100','docs/old.md','docs/new.md')), [])
+  assert.deepEqual(classify(changes('M','ci/ios-release.mjs')), apple)
+  assert.deepEqual(classify(changes('M','ci/quick.mjs')), [])
   assert.deepEqual(classify(changes('M','packaging/windows/Melody.iss')), ['windows_package'])
   assert.deepEqual(classify(changes('M','scripts/build-crypto-windows.ps1')), ['windows','windows_package',...android])
   assert.deepEqual(classify(changes('M','scripts/test-windows.ps1')), ['windows'])
@@ -222,6 +224,7 @@ test('CLI selects the documentation path and a working gate with actual commits'
   const git = (...args) => run('git',['-c','user.name=Fixture','-c','user.email=fixture.invalid','-c','commit.gpgsign=false','-c','core.autocrlf=false',...args])
   const scope = fileURLToPath(new URL('./scope.mjs',import.meta.url))
   const privacy = fileURLToPath(new URL('./privacy.mjs',import.meta.url))
+  const release = fileURLToPath(new URL('./ios-release.mjs',import.meta.url))
   try {
     git('init','--quiet','-b','codex/fixture')
     git('commit','--allow-empty','-m','Base')
@@ -232,6 +235,8 @@ test('CLI selects the documentation path and a working gate with actual commits'
     git('commit','-m','Documentation')
     const result=run(process.execPath,[scope,base,git('rev-parse','HEAD')])
     assert.match(result,/Required checks scope and privacy/)
+    assert.match(run(process.execPath,[release,base]),/Affected native checks: none/)
+    assert.match(run(process.execPath,[release]),/Affected native checks: simulator, device/)
     const output=readFileSync(env.GITHUB_OUTPUT,'utf8').split('\n')
     const outputs=Object.fromEntries(output.filter(Boolean).map(line => line.split('=')))
     for (const id of all) assert.equal(JSON.parse(outputs.jobs)[id],false)
@@ -275,6 +280,13 @@ test('CLI selects the documentation path and a working gate with actual commits'
     git('commit','-m','Change only iPhone UI tests')
     const changed=candidateKeys()
     assert.deepEqual(first,changed)
+    const iosPlan=run(process.execPath,[release,head])
+    assert.match(iosPlan,/Affected native checks: simulator\r?\n/)
+    assert.match(iosPlan,/Plan only/)
+    assert.match(run(process.execPath,[release,base]),/Affected native checks: simulator, device/)
+    assert.throws(() => execFileSync(process.execPath,[release,'--verify',base],{
+      cwd,env:{...env,CI:'1'},windowsHide:true,stdio:'pipe'
+    }),err => err.status===1 && err.stderr.toString().includes('No remote fallback'))
     writeFileSync(env.GITHUB_OUTPUT,'')
     const mobile=run(process.execPath,[scope,head,git('rev-parse','HEAD')])
     assert.match(mobile,/PR scope iOS portable/)
