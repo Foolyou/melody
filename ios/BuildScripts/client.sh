@@ -32,7 +32,7 @@ for arch in $ARCHS; do
     env -i HOME="$HOME" TMPDIR="$TMPDIR" PATH="$cargo_home/bin:$PATH" \
         CARGO_HOME="$cargo_home" RUSTUP_HOME="$rustup_home" RUSTUP_TOOLCHAIN=1.97.0 \
         DEVELOPER_DIR="$DEVELOPER_DIR" IPHONEOS_DEPLOYMENT_TARGET="$IPHONEOS_DEPLOYMENT_TARGET" \
-        CARGO_TARGET_DIR="$out" CARGO_BUILD_JOBS=3 CARGO_TERM_COLOR=never \
+        CARGO_TARGET_DIR="$out" CARGO_BUILD_JOBS="${MELODY_IOS_JOBS:-3}" CARGO_TERM_COLOR=never \
         cargo rustc --locked -p melody-app --lib --crate-type staticlib --target "$target" --profile "$mode"
     libraries+=("$out/$target/$profile/libmelody_app.a")
 done

@@ -6,6 +6,7 @@ import { tmpdir } from 'node:os'
 import { fileURLToPath } from 'node:url'
 import { cacheKey, cachePaths } from './cache.mjs'
 import { copyDependencies } from './windows-cache.mjs'
+import { copyCache, selectedMode } from '../ios/Scripts/codemagic.mjs'
 import { risky } from './privacy.mjs'
 import assert from 'node:assert/strict'
 import { classify, inputKeys, jobTiming, names as all, passes, releaseChecks, runners, scope } from './scope.mjs'
@@ -20,6 +21,7 @@ test('input scope follows both sides of renames and includes deletions', () => {
   assert.deepEqual(classify(changes('D','docs/old.md','A','docs/icons/preview.svg')), [])
   assert.deepEqual(classify(changes('R100','docs/old.md','docs/new.md')), [])
   assert.deepEqual(classify(changes('M','ci/ios-release.mjs')), apple)
+  assert.deepEqual(classify(changes('M','codemagic.yaml')), apple)
   assert.deepEqual(classify(changes('M','ci/quick.mjs','M','ci/windows-cache.mjs')), [])
   assert.deepEqual(classify(changes('M','packaging/windows/Melody.iss')), ['windows_package'])
   assert.deepEqual(classify(changes('M','scripts/build-crypto-windows.ps1')), ['windows','windows_package',...android])
@@ -71,7 +73,7 @@ test('the entire automatic workflow uses only Linux and Windows even for unknown
   const labels=Array.from(workflow.matchAll(/^[ \t]*runs-on:[ \t]*(\S+)/gm),match=>match[1])
   assert.deepEqual(labels.sort(),[...Object.values(runners),runners.core,runners.core].sort())
   assert.ok(labels.every(label=>['ubuntu-24.04','windows-2025'].includes(label)))
-  assert.doesNotMatch(workflow,/macos-|xcode-cloud|expect_apple|checks: read|^      - 'ios\//im)
+  assert.doesNotMatch(workflow,/macos-|xcode-cloud|codemagic|expect_apple|checks: read|^      - 'ios\//im)
   assert.match(workflow,/id: ios_portable\s+if: steps\.plan\.outputs\.check_ios == 'true'/)
   for (const script of ['check.py','portable.sh','verify.test.sh']) assert.ok(workflow.includes('ios/Scripts/' + script))
   assert.deepEqual(releaseChecks(classify(changes('M','ios/Melody/InvitationCamera.swift'))),['device'])
@@ -86,6 +88,54 @@ const prior = 'c'.repeat(40)
 const row = (path,oid = head,mode = '100644') => mode + ' blob ' + oid + '\t' + path + '\0'
 const tree = row('Cargo.lock') + row('ios/MelodyUITests/Example.swift')
 const keys = inputKeys(tree,base,3)
+test('Codemagic only verifies explicitly selected first-party commits on demand', () => {
+  const yaml = readFileSync(new URL('../codemagic.yaml',import.meta.url),'utf8')
+  assert.doesNotMatch(yaml,/triggering|schedules|integrations|publishing|artifacts|ios_signing|groups:|encrypted|webhook/i)
+  assert.deepEqual(Array.from(yaml.matchAll(/^  ([\w-]+):/gm),m=>m[1]),['ios-device','ios-simulator'])
+  assert.deepEqual(Array.from(yaml.matchAll(/^ +script: (.+)$/gm),m=>m[1]),
+    ['device','simulator'].map(mode=>'node ios/Scripts/codemagic.mjs ' + mode))
+  for (const item of ['instance_type: mac_mini_m2','max_build_duration: 45','- $CM_BUILD_DIR/ios/build/codemagic-cache']) {
+    assert.equal(yaml.split(item).length,3)
+  }
+  const env = { CM_COMMIT:head, CM_TRIGGER_SOURCE:'api', CM_BRANCH:'main', CM_PULL_REQUEST:'false' }
+  assert.equal(selectedMode('device',env,head).target,'aarch64-apple-ios')
+  assert.equal(selectedMode('simulator',{...env,CM_BRANCH:'codex/example'},head).target,'aarch64-apple-ios-sim')
+  for (const change of [{CM_TRIGGER_SOURCE:'webhook'},{CM_TRIGGER_SOURCE:'schedule'},{CM_COMMIT:prior},
+    {CM_PULL_REQUEST:'true'},{CM_PULL_REQUEST_NUMBER:'1'},{CM_BRANCH:'feature'},{CM_TAG:'v1'}]) {
+    assert.throws(()=>selectedMode('device',{...env,...change},head))
+  }
+  assert.throws(()=>selectedMode('publish',env,head))
+})
+
+test('only Cargo packages and dependencies from the selected Apple profile round-trip', () => {
+  const root = realpathSync(mkdtempSync(join(tmpdir(),'melody-cache-')))
+  try {
+    const settings = { target:'aarch64-apple-ios', profile:'release' }
+    const keep = ['cloud/cargo/registry/cache/index.crates.io-abcd/example-1.crate',
+      'rust/release/deps/libexample.dylib','rust/aarch64-apple-ios/release/deps/libexample.rlib',
+      'rust/release/.fingerprint/example/lib-example','rust/release/build/example/out/object.o']
+    const skip = ['cloud/cargo/credentials.toml','cloud/cargo/registry/cache/other/example.crate',
+      'rust/release/deps/libmelody_app.rlib','rust/release/.fingerprint/melody-engine-test/lib',
+      'rust/release/build/melody-app-test/out/data','rust/release/build/example/out/key.p8',
+      'rust/release/build/example/out/secrets.sqlite-wal','rust/release/deps/app.a',
+      'rust/release/build/example/out/profile.mobileprovision','rust/debug/deps/libexample.rlib',
+      'rust/aarch64-apple-ios-sim/debug/deps/libexample.rlib','example.xcresult/log']
+    for (const path of [...keep,...skip]) {
+      const file = join(root,'build',path)
+      mkdirSync(join(file,'..'),{recursive:true})
+      writeFileSync(file,'x')
+    }
+    const cache = join(root,'cache')
+    const restored = join(root,'restored')
+    assert.equal(copyCache(join(root,'build'),cache,settings),keep.length)
+    assert.equal(copyCache(cache,restored,settings),keep.length)
+    for (const path of keep) assert.equal(readFileSync(join(restored,path),'utf8'),'x')
+    for (const path of skip) assert.equal(existsSync(join(restored,path)),false)
+  } finally {
+    rmSync(root,{recursive:true,force:true})
+  }
+})
+
 test('each check covers the complete relevant tree including file modes, tools and base', () => {
   const changed = (other,ref=base,pr=3) => {
     const next = inputKeys(other,ref,pr)
