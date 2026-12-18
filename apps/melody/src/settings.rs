@@ -598,6 +598,100 @@ pub(super) fn page(a: Ui, page: Page) -> View {
             .child(view().w_full().items_center().child(inner)),
     )
 }
+fn normalized_server(value: &str) -> String {
+    value.trim().replace(['。', '．'], ".").replace('：', ":")
+}
+
+fn edit_server(a: Ui) {
+    if a.frame().busy {
+        return;
+    }
+    #[cfg(any(target_os = "android", target_os = "ios"))]
+    dismiss_keyboard();
+    a.invitation.cancel();
+    a.scanner.set(0);
+    a.alert.set(String::new());
+    a.nav.server_draft.set(a.nav.server.get_untracked());
+    a.nav.editing_server.set(true);
+}
+
+fn apply_server(a: Ui) {
+    if !a.nav.editing_server.get_untracked() || a.frame().busy {
+        return;
+    }
+    let address = normalized_server(&a.nav.server_draft.get_untracked());
+    if melody_engine::transport::Endpoint::validate_address(&address).is_err() {
+        a.alert.set(
+            a.t(
+                "请填写服务器地址和端口，不含协议或路径。",
+                "Enter the server and port without a scheme or path.",
+            )
+            .into(),
+        );
+        return;
+    }
+    a.nav.server.set(address);
+    a.close_server_editor();
+}
+
+fn server_editor(a: Ui) -> View {
+    view()
+        .gap_3()
+        .child(heading(a.t("指定服务器地址", "Specify server address")))
+        .child(help(a.t(
+            "只接受地址和端口都相符的邀请。应用地址不会发起连接。",
+            "Only invitations matching this server and port will be accepted. Applying the address does not connect.",
+        )))
+        .child(form_field(
+            a, a.nav.server_draft,
+            a.t("服务器地址和端口", "Server address and port"),
+            FieldKind::ServerAddress, Some(move || apply_server(a)),
+        ))
+        .child(dynamic(move || {
+            let typed = a.nav.server_draft.get();
+            let address = normalized_server(&typed);
+            if typed != address && melody_engine::transport::Endpoint::validate_address(&address).is_ok() {
+                datum(a.t("将使用此地址", "Address to apply"), &address)
+            } else {
+                view().child(small(a.t("例如 edge.example.invalid:443", "Example edge.example.invalid:443")))
+            }
+        }))
+        .child(command(Icon::Check, a.t("应用地址", "Apply address"), true, move || apply_server(a)))
+        .child(link(a.t("取消", "Cancel"), move || a.close_server_editor()))
+}
+
+fn server_constraint(a: Ui) -> View {
+    view().child(dynamic(move || {
+        let address = a.nav.server.get();
+        if address.is_empty() {
+            return link(
+                a.t("指定服务器地址", "Specify server address"),
+                move || edit_server(a),
+            );
+        }
+        panel()
+            .child(datum(
+                a.t("仅接受此服务器的邀请", "Only accept invitations from"),
+                &address,
+            ))
+            .child(command(
+                Icon::Server,
+                a.t("修改地址", "Edit address"),
+                false,
+                move || edit_server(a),
+            ))
+            .child(link(
+                a.t("使用邀请中的地址", "Use invitation address"),
+                move || {
+                    if !a.frame().busy {
+                        a.nav.server.set(String::new());
+                        a.alert.set(String::new());
+                    }
+                },
+            ))
+    }))
+}
+
 fn pair(a: Ui) -> View {
     let phase = computed(move || {
         a.status
@@ -625,6 +719,9 @@ fn pair(a: Ui) -> View {
                     if !a.frame().busy {a.send(Event::ConfirmJoin(key.clone()))}
                 }).test_id("confirm-join"))
                 .child(link(a.t("放弃此邀请","Discard invitation"),move||a.send(Event::Cancel)));
+        }
+        if a.nav.editing_server.get() {
+            return server_editor(a);
         }
         card=card.child(help(a.t("在可信设备的「连接与设备」里选择「邀请设备」。邀请码已包含服务器地址。","Choose Invite device in Connections on a trusted device. The invitation includes the server address.")));
     #[cfg(target_os = "android")]
@@ -667,7 +764,7 @@ fn pair(a: Ui) -> View {
         ))
 
         .child(command(Icon::Shield,a.t("核对邀请","Review invitation"),true,move||{
-            if !a.frame().busy {
+            if !a.frame().busy && !a.nav.editing_server.get_untracked() {
                 #[cfg(target_os="ios")]
                 dismiss_keyboard();
                 a.invitation.cancel();
@@ -680,18 +777,7 @@ fn pair(a: Ui) -> View {
                 a.send(Event::Pair(code));
             }
         }));
-        card.child(dynamic(move||{
-            if a.nav.expanded.get(){
-                view().gap_2().child(field(a,a.nav.server,a.t("指定服务器地址和端口（可选）","Expected server and port (optional)"),FieldKind::ServerAddress))
-                    .child(help(a.t("只接受来自此地址的邀请，仍需核对指纹。","Only accept invitations for this address. Always compare fingerprints.")))
-                    .child(link(a.t("使用邀请中的地址","Use invitation address"),move||{
-                        a.nav.server.set(String::new());
-                        a.nav.expanded.set(false);
-                    }))
-            }else{
-                link(a.t("指定服务器地址","Specify server address"),move||a.nav.expanded.set(true))
-            }
-        }))
+        card.child(server_constraint(a))
     }))
 }
 fn qr(code: &str) -> View {

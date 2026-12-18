@@ -902,7 +902,7 @@ fn notice(a: Ui) -> View {
             (alert, p.danger, Icon::Alert)
         } else if busy {
             (a.t("正在处理…", "Working…").into(), p.soft, Icon::Clock)
-        } else if message.is_empty() {
+        } else if message.is_empty() || a.nav.editing_server.get() {
             return view();
         } else {
             let text = message

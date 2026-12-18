@@ -46,21 +46,24 @@ pub struct Endpoint {
 }
 
 impl Endpoint {
-    pub fn validate(&self) -> Result<()> {
+    pub fn validate_address(address: &str) -> Result<()> {
         ensure!(
-            self.address.len() <= 260
-                && self
-                    .address
+            address.len() <= 260
+                && address
                     .bytes()
                     .all(|b| b.is_ascii_alphanumeric() || b".-:[]".contains(&b)),
             "invalid endpoint"
         );
         ensure!(
-            self.address.rsplit_once(':').is_some_and(
+            address.rsplit_once(':').is_some_and(
                 |(host, port)| !host.is_empty() && port.parse::<u16>().is_ok_and(|x| x != 0)
             ),
             "port required"
         );
+        Ok(())
+    }
+    pub fn validate(&self) -> Result<()> {
+        Self::validate_address(&self.address)?;
         ensure!(
             self.certificate.len() < 8192 && un64(&self.access)?.len() == 32,
             "invalid endpoint credentials"

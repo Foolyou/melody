@@ -53,6 +53,8 @@ pub(super) struct Controls {
     pub inspecting: Signal<String>,
     pub setup: Signal<Setup>,
     pub server: Signal<String>,
+    pub server_draft: Signal<String>,
+    pub editing_server: Signal<bool>,
     #[cfg(windows)]
     pub credentials: Signal<Zeroizing<String>>,
     #[cfg(windows)]
@@ -78,6 +80,8 @@ impl Controls {
             inspecting: signal(String::new()),
             setup: signal(Setup::Methods),
             server: signal(String::new()),
+            server_draft: signal(String::new()),
+            editing_server: signal(false),
             #[cfg(windows)]
             credentials: signal(Zeroizing::new(String::new())),
             #[cfg(windows)]
@@ -90,6 +94,8 @@ impl Controls {
     }
     pub fn clear_secrets(self) {
         self.server.set(String::new());
+        self.server_draft.set(String::new());
+        self.editing_server.set(false);
         #[cfg(windows)]
         {
             self.credentials.set(Zeroizing::new(String::new()));
@@ -187,7 +193,19 @@ impl Ui {
         self.send(Event::Cancel);
     }
 
+    pub(super) fn close_server_editor(self) {
+        #[cfg(any(target_os = "android", target_os = "ios"))]
+        dismiss_keyboard();
+        self.nav.server_draft.set(String::new());
+        self.nav.editing_server.set(false);
+        self.alert.set(String::new());
+    }
+
     pub(super) fn back(self) -> bool {
+        if self.page.get_untracked() == Page::Pair && self.nav.editing_server.get_untracked() {
+            self.close_server_editor();
+            return true;
+        }
         #[cfg(any(target_os = "android", target_os = "ios"))]
         if keyboard_height().0 > 0.0 {
             dismiss_keyboard();

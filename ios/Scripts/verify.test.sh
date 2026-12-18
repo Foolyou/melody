@@ -48,8 +48,8 @@ xcrun() {
             elif [[ "$CASE" == ax-* && ( "$CASE" != ax-once || "$*" == *Test-1-1.xcresult ) ]]; then
                 echo '{"passedTests":0,"failedTests":0,"skippedTests":0,"totalTestCount":0}'
             elif [[ "$CASE" == empty ]]; then echo '{}'
-            elif [[ "$CASE" == partial ]]; then echo '{"passedTests":1,"failedTests":0,"skippedTests":0}'
-            else echo '{"passedTests":2,"failedTests":0,"skippedTests":0}'; fi ;;
+            elif [[ "$CASE" == partial ]]; then echo '{"passedTests":2,"failedTests":0,"skippedTests":0}'
+            else echo '{"passedTests":3,"failedTests":0,"skippedTests":0}'; fi ;;
         *) return 1 ;;
     esac
 }

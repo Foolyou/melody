@@ -9,7 +9,7 @@ def verified(stats):
     total = stats.get("totalTestCount", passed)
     other = (stats.get("failedTests"), stats.get("skippedTests"), stats.get("expectedFailures", 0))
     return (
-        type(passed) is int and passed >= 2
+        type(passed) is int and passed >= 3
         and type(total) is int and total == passed
         and all(type(count) is int and count == 0 for count in other)
         and not stats.get("testFailures")

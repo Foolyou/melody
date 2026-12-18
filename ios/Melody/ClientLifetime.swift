@@ -133,6 +133,8 @@ func workspaceDirectory() throws -> URL {
     #if DEBUG && targetEnvironment(simulator)
     if CommandLine.arguments.contains("-MelodyPairingTestWorkspace") {
         base.appendPathComponent("PairingUITest", isDirectory: true)
+    } else if CommandLine.arguments.contains("-MelodyServerTestWorkspace") {
+        base.appendPathComponent("ServerUITest", isDirectory: true)
     }
     #endif
     let attributes: [FileAttributeKey: Any] = [.protectionKey: FileProtectionType.complete]

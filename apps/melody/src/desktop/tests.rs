@@ -194,6 +194,64 @@ fn pairing_response_survives_a_rebuilt_form_but_not_cancellation() -> Result<(),
     app.wait_for("Delivered")
 }
 
+#[component]
+fn TestJoin() -> impl IntoElement {
+    let bus = Bus::preview(Snapshot::default());
+    managed(app_window().id("main").content(move || surface_on(bus, 0)))
+}
+
+#[test]
+fn invitation_and_server_editor_are_exclusive_and_keep_the_applied_constraint() -> Result<(), String>
+{
+    let mut config = EngineConfig::new(Root::of::<TestJoin>());
+    config.environment.os = Os::Windows;
+    config.environment.idiom = Idiom::Desktop;
+    config.viewport = size(px(840.), px(860.));
+    let mut app = Headless::start(config).map_err(|e| e.to_string())?;
+    let code = "label:Single-use invitation";
+    let host = "label:Server address and port";
+    let conflict = "The invitation does not match this server. No connection was made.";
+    let timeout = Duration::from_secs(1);
+    app.wait_for("Join workspace")?;
+    app.press("Join workspace")?;
+    app.wait_for(code)?;
+    app.type_text(code, "invalid")?;
+    app.press("Specify server address")?;
+    app.wait_for(host)?;
+    app.wait_for_gone(code, timeout)?;
+    app.wait_for_gone("Review invitation", timeout)?;
+    app.press("Apply address")?;
+    app.wait_for("Enter the server and port without a scheme or path.")?;
+    app.type_text(host, "demo。invalid：443")?;
+    app.wait_for("demo.invalid:443")?;
+    app.press("Apply address")?;
+    app.wait_for_gone(host, timeout)?;
+    app.wait_for("Edit address")?;
+    app.press("Edit address")?;
+    app.wait_for(host)?;
+    assert_eq!(app.screen().input_text(host)?, Some("demo.invalid:443"));
+    app.type_text(host, "1")?;
+    app.press("Cancel")?;
+    app.wait_for("demo.invalid:443")?;
+    app.press("Review invitation")?;
+    app.wait_for(conflict)?;
+    app.press("Use invitation address")?;
+    app.wait_for_gone(conflict, timeout)?;
+    app.wait_for("Specify server address")?;
+    assert_eq!(app.screen().input_text(code)?, Some("invalid"));
+    app.press("Specify server address")?;
+    app.wait_for(host)?;
+    app.press("id:settings-back")?;
+    app.wait_for(code)?;
+    assert_eq!(app.screen().input_text(code)?, Some("invalid"));
+    app.press("id:settings-back")?;
+    app.wait_for("Join workspace")?;
+    app.press("Join workspace")?;
+    app.wait_for(code)?;
+    assert_eq!(app.screen().input_text(code)?, Some(""));
+    app.wait_for("Specify server address")
+}
+
 #[test]
 fn sidebar_project_and_window_shortcuts() -> Result<(), String> {
     let mut app = workspace()?;
