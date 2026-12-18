@@ -150,3 +150,57 @@ async fn apply_only_the_current_route_after_checking_transport_and_peer() -> Res
     }
     Ok(())
 }
+
+#[cfg(windows)]
+#[tokio::test]
+async fn ipc_only_reads_reconnect_once_without_retrying_writes_or_trust_failures() -> Result<()> {
+    let device = Arc::new(Device::from_seed(&random()));
+    let manager = Arc::new(Device::from_seed(&random()));
+    let actor = device.public().id();
+    let space = domain::id();
+    let ipc = domain::id();
+    let service = rpc_service(space.clone(), manager.clone(), move |peer, request| {
+        ensure!(peer == actor && matches!(request, Request::Lookup(_)));
+        Ok(Reply::Missing)
+    });
+    let pipe = crate::pipe::Pipe::bind(&ipc)?;
+    let task = tokio::spawn(pipe.run(String::new(), service));
+    let mut client = Client::new(
+        Link {
+            space,
+            peer: manager.public().clone(),
+            mailbox: domain::id(),
+            ipc: Some(ipc),
+            lan: None,
+            server: None,
+        },
+        device,
+    );
+    client.prepare().await?;
+    client.session.as_mut().unwrap().id = domain::id();
+    assert!(matches!(
+        client.call(Request::Lookup(domain::id())).await?,
+        Reply::Missing
+    ));
+    assert_eq!(client.route(), Some(Route::Local));
+
+    client.session.as_mut().unwrap().id = domain::id();
+    let write = Request::Join {
+        proof: domain::id(),
+        name: "Sample".into(),
+    };
+    let err = client.call(write).await.err().context("unexpected write")?;
+    assert_eq!(err.to_string(), "expired channel");
+
+    client.prepare().await?;
+    client.link.server = Some(Identity::create()?.endpoint("example.invalid:443".into()));
+    client.fail(&anyhow::anyhow!("read timed out"));
+    assert!(!client.prefer_local());
+    client.disconnect();
+    client.prepare().await?;
+    client.fail(&anyhow::anyhow!("IPC rejected"));
+    assert!(client.blocked());
+    assert!(client.call(Request::Lookup(domain::id())).await.is_err());
+    task.abort();
+    Ok(())
+}

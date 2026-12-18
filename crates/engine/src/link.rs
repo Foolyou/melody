@@ -534,7 +534,9 @@ impl Client {
     pub(crate) fn fail(&mut self, error: &anyhow::Error) {
         if trust_error(error) {
             self.blocked = true;
-        } else if self.path == Some(Route::Local) {
+        } else if self.path == Some(Route::Local)
+            && (self.link.lan.is_some() || self.link.server.is_some())
+        {
             self.retry_local = now() + 5;
         }
         self.reset_transport();
