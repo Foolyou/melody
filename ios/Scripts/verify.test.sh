@@ -24,10 +24,15 @@ xcodebuild() {
     if [[ "$action" != "" ]]; then echo "$action" >> "$TRACE"; fi
     if [[ "$CASE" == assertion && "$action" == test-without-building ]]; then return 1; fi
     if [[ "$CASE" == ax-* && "$action" == test-without-building ]]; then
-        if [[ "$CASE" == ax-once && "$bundle" == */Test-1-2.xcresult ]]; then return 0; fi
+        if [[ "$CASE" == ax-*-once && "$bundle" == */Test-1-2.xcresult ]]; then return 0; fi
         mkdir "$bundle"
-        echo 'Failed to initialize for UI testing: Error Domain=XCTDaemonErrorDomain Code=18 "Timed out waiting for AX loaded notification"'
+        case "$CASE" in
+            ax-future-*) echo 'Failed to initialize for UI testing: Error Domain=com.apple.dt.XCTest.XCTFuture Code=1000 "Timed out while loading Accessibility."' ;;
+            ax-other) echo 'Failed to initialize for UI testing: Error Domain=com.apple.dt.XCTest.XCTFuture Code=1000 "Timed out starting application."' ;;
+            *) echo 'Failed to initialize for UI testing: Error Domain=XCTDaemonErrorDomain Code=18 "Timed out waiting for AX loaded notification"' ;;
+        esac
         if [[ "$CASE" == ax-started ]]; then echo "Test Case started"; fi
+        if [[ "$CASE" == ax-future-started ]]; then echo "Test Suite started"; fi
         return 1
     fi
     return 0
@@ -42,10 +47,10 @@ xcrun() {
         'simctl shutdown'|'simctl privacy'|'simctl bootstatus') return 0 ;;
         'simctl get_app_container') echo "$RUNNER_TEMP/phone" ;;
         'xcresulttool get')
-            if [[ "$CASE" == ax-assertion ]]; then
+            if [[ "$CASE" == ax-assertion || "$CASE" == ax-future-assertion ]]; then
                 echo '{"passedTests":0,"failedTests":1,"skippedTests":0,"totalTestCount":1,"testFailures":[{}]}'
             elif [[ "$CASE" == ax-missing ]]; then return 1
-            elif [[ "$CASE" == ax-* && ( "$CASE" != ax-once || "$*" == *Test-1-1.xcresult ) ]]; then
+            elif [[ "$CASE" == ax-* && ( "$CASE" != ax-*-once || "$*" == *Test-1-1.xcresult ) ]]; then
                 echo '{"passedTests":0,"failedTests":0,"skippedTests":0,"totalTestCount":0}'
             elif [[ "$CASE" == empty ]]; then echo '{}'
             elif [[ "$CASE" == partial ]]; then echo '{"passedTests":2,"failedTests":0,"skippedTests":0}'
@@ -68,11 +73,13 @@ bash "$verify" simulator-test >/dev/null
 : > "$TRACE"
 CASE=pass bash "$verify" simulator 2 >/dev/null
 [[ "$(cat "$TRACE")" == $'build-for-testing\ncreate\ntest-without-building\ndelete\ncreate\ntest-without-building\ndelete' ]]
-: > "$TRACE"
-CASE=ax-once bash "$verify" simulator >"$RUNNER_TEMP/diagnostic"
-grep -q 'Retrying simulator setup with the same test build' "$RUNNER_TEMP/diagnostic"
-[[ "$(cat "$TRACE")" == $'build-for-testing\ncreate\ntest-without-building\ndelete\ncreate\ntest-without-building\ndelete' ]]
-for failure in offline ax-always ax-boot ax-started ax-assertion ax-missing assertion empty partial plaintext; do
+for setup in ax-daemon-once ax-future-once; do
+    : > "$TRACE"
+    CASE="$setup" bash "$verify" simulator >"$RUNNER_TEMP/diagnostic"
+    grep -q 'Retrying simulator setup with the same test build' "$RUNNER_TEMP/diagnostic"
+    [[ "$(cat "$TRACE")" == $'build-for-testing\ncreate\ntest-without-building\ndelete\ncreate\ntest-without-building\ndelete' ]]
+done
+for failure in offline ax-always ax-boot ax-started ax-future-started ax-assertion ax-future-assertion ax-other ax-missing assertion empty partial plaintext; do
     : > "$TRACE"
     if [[ "$failure" == plaintext ]]; then printf 'SQLite format 3\0' | dd of="$store/vault.sqlite" conv=notrunc 2>/dev/null; fi
     if CASE="$failure" bash "$verify" simulator >"$RUNNER_TEMP/diagnostic" 2>&1; then exit 1; fi
