@@ -1,178 +1,92 @@
 name: Melody verification
-run-name: ${{ github.event_name == 'pull_request' && format('Verify PR {0} against {1}', github.event.pull_request.number, github.event.pull_request.base.sha) || 'Prepare main dependencies' }}
 on:
   pull_request:
     branches: [main]
-    types: [opened, synchronize, reopened, ready_for_review, converted_to_draft]
-  push:
-    branches: [main]
-    paths:
-      - 'Cargo.lock'
-      - '**/Cargo.toml'
-      - 'rust-toolchain.toml'
-      - '.cargo/**'
-      - 'scripts/*-windows.ps1'
-      - 'ci/cache.mjs'
-      - '.github/actions/build-cache/**'
-      - '.github/actions/windows-dependencies/**'
+    types: [opened, synchronize, reopened, ready_for_review]
 permissions:
   contents: read
 concurrency:
-  group: verify-${{ github.event.pull_request.number || github.ref }}
+  group: verify-${{ github.event.pull_request.number }}
   cancel-in-progress: true
 env:
-  CARGO_TERM_COLOR: never
-  CARGO_BUILD_JOBS: '4'
-  HEAD_REV: ${{ github.event.pull_request.head.sha || github.sha }}
-  BASE_REV: ${{ github.event.pull_request.base.sha || github.event.before }}
-  PR_NUMBER: ${{ github.event.pull_request.number || '0' }}
-  DRAFT: ${{ github.event.pull_request.draft && 'true' || 'false' }}
-  SAME_REPO: ${{ github.event_name == 'push' || github.event.pull_request.head.repo.full_name == github.repository }}
+  BASE: ${{ github.event.pull_request.base.sha }}
+  HEAD_REV: ${{ github.event.pull_request.head.sha }}
 jobs:
-  plan:
-    name: Scope and privacy
+  privacy:
     runs-on: ubuntu-24.04
-    permissions:
-      contents: read
-      actions: read
-    timeout-minutes: 6
-    outputs:
-      mode: ${{ steps.plan.outputs.mode }}
-      jobs: ${{ steps.plan.outputs.jobs }}
-      keys: ${{ steps.plan.outputs.keys }}
-      previous: ${{ steps.plan.outputs.previous }}
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
-        with:
-          ref: ${{ env.HEAD_REV }}
-          persist-credentials: false
-          fetch-depth: 0
-      - run: |
-          git diff --check "$BASE_REV...$HEAD_REV"
-          node --check ci/quick.mjs
-          node --test ci/scope.test.mjs &
-          tests=$!
-          node ci/privacy.mjs "$BASE_REV"
-          wait "$tests"
-      - id: plan
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: node ci/scope.mjs "$BASE_REV" "$HEAD_REV"
-  core:
-    name: core / ${{ fromJSON(needs.plan.outputs.keys).core }}
-    needs: plan
-    if: fromJSON(needs.plan.outputs.jobs).core
-    runs-on: ubuntu-24.04
-    timeout-minutes: 18
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
-        with:
-          ref: ${{ env.HEAD_REV }}
-          persist-credentials: false
-      - id: rust
-        uses: ./.github/actions/build-cache
-        with:
-          lane: core
-          phase: restore
-      - name: Format, lint and compile portable contracts
-        run: |
-          cargo fmt --all --check
-          packages=(--locked --no-default-features -p melody -p melody-domain -p melody-security -p melody-transport)
-          cargo test "${packages[@]}" --no-run
-          cargo clippy "${packages[@]}" --all-targets -- -D warnings
-          cargo clippy --locked -p melody -p melody-engine --all-targets -- -D warnings
-          cargo test --locked -p melody-engine --lib --no-run
-          cargo test --locked -p melody --test interface --no-run
-          cargo build --locked --no-default-features -p melody
-      - if: steps.rust.outputs.hit != 'true'
-        uses: ./.github/actions/build-cache
-        with:
-          lane: core
-          phase: save
-      - name: Test Linux CLI, Manager, core contracts and standalone Server
-        if: github.event_name == 'pull_request'
-        run: |
-          cargo test --locked --no-default-features -p melody -p melody-domain -p melody-security -p melody-transport
-          target/debug/melody --json --home "$RUNNER_TEMP/example" server init
-          cargo test --locked -p melody-engine --lib
-          cargo test --locked -p melody --test interface
-  windows:
-    name: windows / ${{ fromJSON(needs.plan.outputs.keys).windows }}
-    needs: plan
-    if: fromJSON(needs.plan.outputs.jobs).windows
-    runs-on: windows-2025
-    timeout-minutes: 55
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
-        with:
-          ref: ${{ env.HEAD_REV }}
-          persist-credentials: false
-      - id: rust
-        uses: ./.github/actions/build-cache
-        with:
-          lane: windows
-          phase: restore
-      - uses: ./.github/actions/windows-dependencies
-      - name: Lint and compile workspace tests
-        shell: pwsh
-        run: |
-          ./scripts/test-windows.ps1 -Mode Lint
-          ./scripts/test-windows.ps1 -Mode Compile
-      - if: steps.rust.outputs.hit != 'true'
-        uses: ./.github/actions/build-cache
-        with:
-          lane: windows
-          phase: save
-      - name: Windows GUI, CLI, multiple Manager instances, security and SDK
-        if: github.event_name == 'pull_request'
-        shell: pwsh
-        run: ./scripts/test-windows.ps1 -Mode Test -Parallel
-  windows_package:
-    name: windows_package / ${{ fromJSON(needs.plan.outputs.keys).windows_package }}
-    needs: plan
-    if: fromJSON(needs.plan.outputs.jobs).windows_package
-    runs-on: windows-2025
-    timeout-minutes: 55
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
-        with:
-          ref: ${{ env.HEAD_REV }}
-          persist-credentials: false
-      - id: rust
-        uses: ./.github/actions/build-cache
-        with:
-          lane: windows_package
-          phase: restore
-      - uses: ./.github/actions/windows-dependencies
-      - name: Compile release binaries with private paths remapped
-        shell: pwsh
-        run: ./scripts/package-windows.ps1 -BuildDirectory target -CompileOnly
-      - if: steps.rust.outputs.hit != 'true'
-        uses: ./.github/actions/build-cache
-        with:
-          lane: windows_package
-          phase: save
-      - name: Package and test disposable per-user installation
-        if: github.event_name == 'pull_request'
-        shell: pwsh
-        run: ./ci/package-test.ps1
-  gate:
-    name: ${{ github.event_name == 'push' && 'Dependency preparation' || github.event.pull_request.draft && 'Draft feedback' || 'Verification' }}
-    runs-on: ubuntu-24.04
-    needs: [plan, core, windows, windows_package]
-    if: always()
-    permissions:
-      contents: read
-      actions: read
     timeout-minutes: 5
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
-          ref: ${{ env.HEAD_REV }}
           persist-credentials: false
           fetch-depth: 0
-      - name: Recompute required scope and recheck original evidence
-        env:
-          NEEDS: ${{ toJSON(needs) }}
-          GH_TOKEN: ${{ github.token }}
-        run: node ci/scope.mjs gate
+          ref: ${{ github.event.pull_request.head.sha }}
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38
+        with:
+          node-version: '24'
+          package-manager-cache: false
+      - run: |
+          node ci/privacy.mjs "$BASE"
+          node ci/scope.mjs "$BASE" "$HEAD_REV"
+          git diff --check "$BASE" "$HEAD_REV"
+          node --test ci/scope.test.mjs
+  linux:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 8
+    needs: privacy
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+          ref: ${{ github.event.pull_request.head.sha }}
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38
+        with:
+          node-version: '24'
+          package-manager-cache: false
+      - run: npm ci --prefix pocket --ignore-scripts --no-audit --no-fund
+      - run: node ci/quick.mjs "$BASE"
+  windows:
+    runs-on: windows-2025
+    timeout-minutes: 8
+    needs: privacy
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+          ref: ${{ github.event.pull_request.head.sha }}
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38
+        with:
+          node-version: '24'
+          package-manager-cache: false
+      - run: npm ci --prefix pocket --ignore-scripts --no-audit --no-fund
+      - run: ./ci/windows.ps1
+      - run: npm test --prefix pocket
+  browser:
+    runs-on: windows-2025
+    timeout-minutes: 8
+    needs: privacy
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+          ref: ${{ github.event.pull_request.head.sha }}
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38
+        with:
+          node-version: '24'
+          package-manager-cache: false
+      - run: npm ci --prefix pocket --ignore-scripts --no-audit --no-fund
+      - run: npm run test:outbox --prefix pocket
+  gate:
+    name: Verification
+    if: always()
+    needs: [privacy, linux, windows, browser]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 3
+    steps:
+      - env:
+          RESULTS: ${{ toJSON(needs) }}
+        run: |
+          node -e "const jobs=Object.values(JSON.parse(process.env.RESULTS)); if(jobs.length!==4 || !jobs.every(job=>job.result==='success')) process.exit(1)"

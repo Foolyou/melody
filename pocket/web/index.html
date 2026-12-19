@@ -1,0 +1,39 @@
+<!doctype html>
+<html lang="zh-CN">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<meta name="theme-color" content="#faf9f6">
+<link rel="icon" href="./icon.svg">
+<title>Melody · 私人对话</title>
+<link rel="stylesheet" href="./style.css">
+<body>
+<header><div class="bar">
+<svg class="mark" viewBox="0 0 40 40" aria-hidden="true"><rect width="40" height="40" rx="13"/><path d="M9 18v4m5-9v14m6-19v24m6-18v12m5-9v6"/></svg>
+<div><b>Melody</b><small id="state">私人对话</small></div>
+<button id="forget" hidden>断开配对</button>
+</div></header>
+<section id="setup" hidden>
+<form id="link">
+<div class="art" aria-hidden="true"></div>
+<h1>连接你的 Melody</h1>
+<p>输入电脑上的配对码，在这里继续和你的 Bot 聊天。配对码只在这台设备上使用。</p>
+<label for="code">配对码</label>
+<input id="code" type="password" autocomplete="off" placeholder="粘贴 43 位配对码" required maxlength="50" pattern="[A-Za-z0-9_\-]{43}">
+<button>连接 Bot <span>→</span></button>
+<p role="alert" id="error"></p>
+</form>
+</section>
+<main id="chat" hidden>
+<section id="feed" aria-live="polite"><div id="messages"></div></section>
+<div id="empty" hidden><div class="art"></div><h1>想聊点什么？</h1><p>随时发消息，即使我正在忙。</p></div>
+<footer>
+<div id="hint" role="status"></div>
+<form id="compose">
+<textarea placeholder="给 Melody 发消息…" rows="1" maxlength="4000" aria-label="消息"></textarea>
+<button disabled aria-label="发送"><svg viewBox="0 0 24 24"><path d="M12 20V4m-7 7 7-7 7 7"/></svg></button>
+</form>
+<div class="secure"><svg viewBox="0 0 24 24"><rect x="5" y="10" width="14" height="11" rx="3"/><path d="M8 10V7a4 4 0 0 1 8 0v3"/></svg>端到端加密 · 电脑保存聊天记录</div>
+</footer>
+</main>
+<script type="module" src="./app.mjs"></script>
+</body></html>
