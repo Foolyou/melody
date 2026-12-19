@@ -1,0 +1,22 @@
+{
+  "name": "melody-pocket",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "engines": {
+    "node": ">=24"
+  },
+  "scripts": {
+    "start": "node host.mjs",
+    "relay": "node relay.mjs",
+    "test": "node --test test.mjs relay.test.mjs codex.test.mjs",
+    "test:outbox": "node --test outbox.test.mjs"
+  },
+  "dependencies": {
+    "qrcode": "1.5.4",
+    "ws": "8.23.4"
+  },
+  "devDependencies": {
+    "playwright": "1.66.1"
+  }
+}

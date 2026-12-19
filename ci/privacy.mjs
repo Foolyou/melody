@@ -1,6 +1,10 @@
 import { execFileSync } from 'node:child_process'
 import { pathToFileURL } from 'node:url'
 
+const deployment = [
+  /\b(?!127\.0\.0\.1\b)(?:\d{1,3}\.){3}\d{1,3}\b/,
+  /\b[\w-]+\.workers\.dev\b/i
+]
 const patterns = [
   /(?:[a-z]:[\\/]+users[\\/]+[^\\/\s]+|\/(?:home|Users)\/[a-z0-9_.-]+\/|\/mnt\/[a-z]\/users\/)/i,
   /-{5}BEGIN (?:EC |RSA |OPENSSH |ENCRYPTED )?PRIVATE KEY-{5}/,
@@ -16,7 +20,7 @@ const patterns = [
 ]
 
 export function risky(value) {
-  return patterns.some(pattern => pattern.test(value))
+  return [...deployment,...patterns].some(pattern => pattern.test(value))
 }
 
 const git = args => execFileSync('git', args, { maxBuffer: 32 * 1024 * 1024, encoding: 'utf8' })
@@ -25,7 +29,8 @@ function check(base, staged) {
   const patches = git(['log', '--no-ext-diff', '--no-textconv', '--full-index', '--format=%B', '-p', base + '..HEAD'])
   const revision = staged ? git(['write-tree']).trim() : 'HEAD'
   const listing = git(['ls-tree', '--full-tree', '-r', '-z', revision]).split('\0').filter(Boolean)
-  if (risky(patches)) throw new Error('Remove sensitive commit text before publishing.')
+  const additions=patches.split('\n').filter(line=>!line.startsWith('-')).join('\n')
+  if (patterns.some(pattern=>pattern.test(patches)) || risky(additions)) throw new Error('Remove sensitive commit text before publishing.')
   const objects = []
   for (const row of listing) {
     const [, mode, oid, file] = row.match(/^(\d+) blob ([a-f0-9]+)\t(.+)$/) ?? []

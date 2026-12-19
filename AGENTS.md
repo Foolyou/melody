@@ -32,15 +32,8 @@
 
 ## 提交与验证入口
 
-- 按 [验证与交付流程](https://github.com/Foolyou/melody/wiki/验证与交付流程) 选择验证项。暂存拟提交的改动后运行 `node ci/privacy.mjs $(git rev-parse origin/main) --staged`。工具只覆盖既定模式，另行检查附件、机器相关数据和生成物。
-- MVP 迭代先在本地取得结果。暂存后用 `node ci/quick.mjs`，Windows 客户端加 `--app`。可信新工作树可按[快速反馈](docs/build.md#快速反馈)加 `--seed`，只复用本地构建依赖。向用户先给可用版本或复测结果，分列候选和交付进度。多个 PR 存在包含关系时，用 `git merge-base --is-ancestor` 核实，逐项对照验收条件，仅对覆盖全部目标的最新候选启动完整验证。独立变更分别处理。
-- 按[构建与复测](docs/build.md)区分本地开发、草稿和待评审候选。草稿的 `Draft feedback` 不能替代候选的 `Verification`。本地用 `node --test ci/scope.test.mjs` 验证范围、缓存与验收证据，提交后用 `node ci/scope.mjs $(git rev-parse origin/main) $(git rev-parse HEAD)` 复核范围。改名、删除和未知输入按工具结果执行。记录真实 PR 上的范围、耗时、复用来源及未验证项。检查失败、取消或缺失时先排查原因。
-- 按[当前开发范围](https://github.com/Foolyou/melody/wiki/MVP-需求基准#当前开发范围)，GUI 只开发和测试 Windows。CLI 同时开发和测试 Windows 与 Linux。Windows 验证原生界面、命令行、工作区和安装包。Linux 只验证 CLI、无界面 Manager、独立 Server 和共享核心。按[构建与复测](docs/build.md)选择包，不在 Linux 构建或测试 GUI。
-- 暂停 Android、iOS、Linux GUI 和 macOS 客户端开发与测试。保留已有客户端，日常迭代、PR 与主分支不安排移动端打包、iOS 工程检查、手机界面模拟、模拟器、真机或云端 Mac 任务。不得将设备、签名材料或私人数据接入公开 CI。共享安全、权限、数据保护与隐私扫描照常验证。
-- Melody 不在法国分发。获准填写 App Store Connect 出口合规问卷时，法国分发项直接选「否」，无需重复确认。除非项目负责人变更分发范围，后续版本沿用。依据当前构建及其依赖和 [Apple 加密文稿要求](https://developer.apple.com/cn/help/app-store-connect/reference/app-information/export-compliance-documentation-for-encryption/)核实加密分类，分发范围与加密分类分别判断。
-
-## 验证与架构演进
-
-- 每项改动都要有与风险相称的验证，包括文档、配置和规约。通过正常使用入口核验，在 PR 记录版本、环境、步骤、预期、实际结果及可复核的输出或链接。分清通过、失败和未执行，说明遗漏的影响。关键条件未验证或验证失败时不合并。
-- 标明受影响的架构边界，验证必须保持的行为。例如涉及委派时，对照 [Space 与授权](https://github.com/Foolyou/melody/wiki/Space-与授权)，同时验证获准操作能完成、越权操作会被拒绝。
-- 收益明确时可以重构或替换现有架构。在 Issue 或 PR 里给出改动前后的对照，说明哪些约束保留、哪些调整，以及兼容、迁移和回退方式。同步更新受影响的规约和验证，证明收益及新旧边界符合预期，验证通过后再合并。不得为迁就实现而跳过或削弱验证。
+- [当前基准](https://github.com/Foolyou/melody/wiki/MVP-需求基准)只维护 pocket 目录下的网页、Windows Bot、Linux 中继和配套脚本。旧原生代码与构建流程已退役，按历史修订查阅。不要将真实设备、签名材料、账号或私人数据接入 CI。
+- 按[交付流程](https://github.com/Foolyou/melody/wiki/验证与交付流程)执行。安装 Node.js 24，在仓库根目录运行 `npm ci --prefix pocket --ignore-scripts`。暂存拟提交内容后运行 `node ci/privacy.mjs $(git rev-parse origin/main) --staged` 和 `node ci/quick.mjs`。Windows 需 PowerShell 7 和桌面 Chrome。
+- 提交后运行 `node ci/scope.mjs $(git rev-parse origin/main) $(git rev-parse HEAD)`。每个 PR 使用最新提交跑完整隐私、Linux、Windows 和桌面浏览器检查。记录时长、链接、失败与未执行项。仅在 Verification 成功且评审讨论解决后合并。
+- 架构调整须说明兼容、迁移、回退和未覆盖风险。对照[安全与信任边界](https://github.com/Foolyou/melody/wiki/安全与信任边界)验证成功与拒绝路径。不得用真实用户内容做联调。不要将可信网页与不可信转发混为一谈。
+- 保留既有分发范围约定，Melody 不在法国分发。
